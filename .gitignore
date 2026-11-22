@@ -1,5 +1,7 @@
 # Build output
 /target/
+# Release archives assembled from target/ for distribution.
+/dist/
 __pycache__/
 *.py[cod]
 *.pdb
