@@ -1341,6 +1341,31 @@ record evidence-intake-project.inference.evidence.workspace-tests-ocr-pass/1 : e
         """
 }
 
+record evidence-intake-project.office.linux-install-check/1 : evidence {
+    title "Linux build, strict clippy, install and uninstall pass on Ubuntu 26.04 (WSL)"
+    state verified
+    result pass
+    method command
+    observed_at git:991ef0f5dc5118d41a1fca24d2276d8b846317ae
+    command "PREFIX=/tmp/gprefix GIDEON_DATA_DIR=/tmp/gdata sh scripts/install_linux.sh; sh scripts/install_linux.sh --uninstall (WSL Ubuntu 26.04)"
+    summary """
+        Debug build of both binaries with gui-liminal: 0 warnings; clippy -D warnings with gui-liminal clean. Release install placed gideon and gideon-desktop, the desktop entry with substituted Exec/Path, and 8 hicolor sizes (16-512) named by app id; installed CLI ran. --uninstall removed all of them and left the data directory. desktop-file-validate was not installed, so the entry was not linted. macOS was not tested: no Mac available.
+        """
+    author "dk"
+}
+
+record evidence-intake-project.office.windows-icon-check/1 : evidence {
+    title "Windows executables carry the icon resource and the running desktop window reports both icons"
+    state verified
+    result pass
+    method observation
+    observed_at git:991ef0f5dc5118d41a1fca24d2276d8b846317ae
+    summary """
+        ExtractAssociatedIcon on gideon-desktop.exe returned the emblem at 32x32; the generated ICO rendered cleanly at 16-128 px after forcing BMP entries below 256. WM_GETICON on the running window returned a 16x16 small and 32x32 big icon at 100% scale, both the emblem.
+        """
+    author "dk"
+}
+
 record evidence-intake-project.scope.owner-feature-lock/1 : evidence {
     title "Owner locked the three intake modalities"
     state verified

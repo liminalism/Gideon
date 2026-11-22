@@ -1409,6 +1409,62 @@ record evidence-intake-project.office.office-core-crate/1 : work {
     part_of [ @evidence-intake-project.office.court-office-foundation ]
 }
 
+record evidence-intake-project.office.program-icon-and-unix-builds/1 : work {
+    title "Program icon from one PNG, and cursory Linux and macOS builds for people who compile Gideon"
+    state completed
+    scope [
+        path "build.rs",
+        path "icon/**",
+        path "packaging/**",
+        path "scripts/bundle_macos.sh",
+        path "scripts/install_linux.sh",
+        path "src/gui/liminal/mod.rs"
+    ]
+    intent """
+        Give Gideon a recognisable icon on every platform, derived at compile time from one committed artwork so the sizes never drift from the source, and let people who build from source on Linux or macOS get a launcher, an icon and a writable data directory rather than a bare binary.
+        """
+    trace [
+        "User asked for icon/icon.png as the program icon with a resolution series generated at compile time, plus cursory Linux and macOS support for self-builders.",
+        "User then supplied a transparent RGBA version mid-task; it became the source as icon/gideon.png, leaving the opaque icon.png untouched.",
+        "build.rs resamples by exact area average using only the ico crate, avoiding the image crate; the target OS, not cfg!, picks ico, hicolor PNGs or iconset.",
+        "ico's encode() chose PNG for every anti-aliased entry and GDI+ decoded those as noise; small entries are now forced to BMP, PNG kept only at 256.",
+        "winit registers its window class with no icon, so an exe resource alone leaves the title bar generic; liminalkit WindowConfig gained an additive WindowIcon field.",
+        "Windows loads icon resource 1 at 16 and 32 logical px times the window scale, so the system picks the matching image instead of stretching one.",
+        "Default database is evidence.sqlite in the working directory; Finder starts apps in /, so the desktop entry and macOS launcher set per-user data directories.",
+        "App id io.github.liminalism.Gideon follows the GitHub remote; it ties the Wayland app_id, WM_CLASS, desktop entry, icon name and bundle id together.",
+        "Black mark on transparent nearly vanishes on dark taskbars; left as supplied art, flagged to the user rather than altered.",
+        "User then chose a light outline for dark taskbars; build.rs now draws a white halo per size, 1/40 of the edge, at least one pixel.",
+        "The halo is drawn per output size from a once-computed exact distance transform; one drawn at full size would vanish at 16 px.",
+        "Pure white rather than off-white: an off-white ring showed as a faint grey edge on white backgrounds at 128 px."
+    ]
+    acceptance {
+        check clippy {
+            statement """
+                Strict clippy passes with all features.
+                """
+            method command
+            command "cargo clippy --all-targets --all-features -- -D warnings"
+            passed_at git:991ef0f5dc5118d41a1fca24d2276d8b846317ae
+        }
+        check linux-install {
+            statement """
+                On Linux, scripts/install_linux.sh builds release binaries and installs them with a valid desktop entry and the hicolor icon series; --uninstall removes them.
+                """
+            method observation
+            verified_by [ @evidence-intake-project.office.linux-install-check/1 ]
+        }
+        check windows-icon-embedded {
+            statement """
+                Both Windows executables carry the multi-size icon resource and the desktop shell shows it in its title bar and taskbar.
+                """
+            method observation
+            verified_by [ @evidence-intake-project.office.windows-icon-check/1 ]
+        }
+    }
+    part_of [ @evidence-intake-project.office.daily-driver-desktop ]
+    author "dk"
+}
+
 record evidence-intake-project.performance.read-path-optimization/1 : work {
     title "Optimize the kernel's read and write paths without changing what it stores"
     state completed

@@ -35,7 +35,7 @@ use std::time::Duration;
 use liminalkit::prelude::*;
 use liminalkit::text::TextStyle;
 use liminalkit::ui::Menu;
-use liminalkit::windowing::{Waker, WindowConfig};
+use liminalkit::windowing::{Waker, WindowConfig, WindowIcon};
 use office_core::NoteScope;
 
 use crate::gui::Workspace;
@@ -715,10 +715,48 @@ fn file_dialog_worker(
     }
 }
 
+/// The reverse-DNS application id: Wayland `app_id`, X11 `WM_CLASS`, the
+/// freedesktop desktop-entry and icon name, and the macOS bundle identifier.
+/// `packaging/` and `scripts/` repeat it; change them together.
+pub const APP_ID: &str = "io.github.liminalism.Gideon";
+
+/// The window icon `build.rs` derived from `icon/gideon.png` for this target.
+///
+/// Windows loads icon resource 1 from the executable at the exact sizes it
+/// draws; X11 takes raw pixels; Wayland and macOS read the icon from the
+/// installed desktop entry or app bundle instead, so there is none to give.
+#[allow(clippy::unnecessary_wraps)] // `None` on macOS, `Some` everywhere else.
+fn window_icon() -> Option<WindowIcon> {
+    #[cfg(target_os = "windows")]
+    {
+        Some(WindowIcon::WindowsResource(1))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        const EDGE: u32 = 128; // build.rs: X11_WINDOW_ICON
+        let rgba = include_bytes!(concat!(env!("OUT_DIR"), "/gideon-window.rgba"));
+        Some(WindowIcon::Rgba {
+            rgba: rgba.to_vec(),
+            width: EDGE,
+            height: EDGE,
+        })
+    }
+    #[cfg(not(any(target_os = "windows", all(unix, not(target_os = "macos")))))]
+    {
+        None
+    }
+}
+
 /// Starts the cross-platform `liminalkit` desktop workspace for one database path.
 pub fn run(database: &Path) {
     let screen = GideonDesktop::new(database);
-    let config = WindowConfig::new("Gideon", 1280.0, 820.0);
+    let mut config = WindowConfig::new("Gideon", 1280.0, 820.0);
+    // Names the window to Wayland and X11 so the taskbar groups it with the
+    // desktop entry `scripts/install_linux.sh` installs under the same id.
+    config.app_id = Some(APP_ID.to_owned());
+    if let Some(icon) = window_icon() {
+        config = config.icon(icon);
+    }
     let app = App::new(screen, theme::desktop_fonts()).theme(theme::desktop_theme());
     if let Err(error) = app.run(config) {
         eprintln!("Gideon Desktop error: {error}");
