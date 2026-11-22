@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Gideon
+GenericName=Evidence Collation
+Comment=Local-first, defender-oriented evidence collation
+# scripts/install_linux.sh replaces @BINDIR@ and @DATADIR@. The working
+# directory matters: with no argument the desktop shell opens evidence.sqlite
+# (and office.sqlite beside it) in the current directory.
+Exec=@BINDIR@/gideon-desktop
+TryExec=@BINDIR@/gideon-desktop
+Path=@DATADIR@
+# Matches APP_ID in src/gui/liminal/mod.rs: the Wayland app_id / X11 WM_CLASS
+# the window reports, so the shell groups the window with this launcher.
+Icon=io.github.liminalism.Gideon
+StartupWMClass=io.github.liminalism.Gideon
+Terminal=false
+Categories=Office;Utility;
+Keywords=evidence;discovery;defense;court;case;

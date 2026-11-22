@@ -65,6 +65,8 @@ The standing view reports **structure**, not a verdict—for example, that a sol
 - [Rust](https://rustup.rs) (nightly toolchain pinned in `rust-toolchain.toml`)
 - A C compiler (for bundled SQLite)
 - On Windows: Visual Studio Build Tools with C++
+- On Linux (Debian/Ubuntu names): `build-essential pkg-config libasound2-dev libxkbcommon-dev libwayland-dev`
+- On macOS: the Xcode command line tools (`xcode-select --install`)
 
 You do **not** need a system SQLite package, WebView/Chromium, or a GPU to build or run `gideon` or `gideon-desktop`.
 A GPU and TensorRT runtime are only needed if you run the optional OCR or video adapters.
@@ -94,6 +96,32 @@ Key desktop workflows:
   - *Case Analysis* — zero-JSON charges, evidence links, privileged issues, standing/gaps, and competing timelines
   - *Brief & Export* — one-click printable HTML or canonical JSON (disclosable or work-file).
 - **Enrichment Sweep:** keyboard-driven passage classification beside the live embedded PDF viewer.
+
+### Program icon
+
+`icon/gideon.png` is the one source for the program icon. `build.rs` resamples it at compile time
+into what the target platform asks for: on Windows a 16–256 px `.ico` embedded in both executables
+(with version info), on Linux the freedesktop hicolor PNG series, on macOS an `.iconset` for
+`iconutil`. Each size gets a thin white outline, about 1/40 of its edge and never under one pixel, so
+the black mark stays legible on dark taskbars and docks. Replace the PNG (square, transparent
+background) and rebuild to change it everywhere.
+
+### Linux and macOS
+
+Windows is the primary platform; Linux and macOS are supported for people who build from source.
+The kernel and CLI are portable as they stand. These scripts build a release and install the
+desktop shell with its launcher and icon:
+
+```sh
+sh scripts/install_linux.sh               # ~/.local: binaries, .desktop launcher, hicolor icons
+sh scripts/install_linux.sh --uninstall   # removes them; data stays
+sh scripts/bundle_macos.sh                # dist/Gideon.app (unsigned) with Gideon.icns
+```
+
+Started from the launcher, the desktop shell keeps `evidence.sqlite` and `office.sqlite` in
+`~/.local/share/gideon` (Linux) or `~/Library/Application Support/Gideon` (macOS). Started from a
+terminal, it uses the current directory, as on Windows. The macOS bundle is unsigned, so open it
+with right-click → Open the first time.
 
 ### Command-line interface (`gideon`)
 
