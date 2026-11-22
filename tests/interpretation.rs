@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use evidence_intake::{
+use gideon::{
     CaseId, ContentForm, ContentKind, DemoFixture, ExtractionProvenance, InterpretationBatch,
     InterpretationTarget, Materiality, NormalizedBatch, NormalizedContent, NormalizedSegment,
     NormalizedSource, PerceptionBasis, ProposedContentGroup, ProposedInterpretation,

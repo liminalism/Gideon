@@ -3,10 +3,10 @@
 use std::fs;
 use std::path::Path;
 
-use evidence_intake::gui::{
+use gideon::gui::{
     ClientDraft, CourtOutcomeDraft, EvidenceLink, MatterDraft, NoteDraft, SettingDraft, Workspace,
 };
-use evidence_intake::{
+use gideon::{
     AdvocacyKind, DemoFixture, DropModality, EdgeKind, ElementAssessment, ExportAudience, NodeKind,
     NodeRef, ReviewState,
 };
@@ -331,7 +331,7 @@ fn drop_folder_intake_extracts_native_pdf_text_and_registers_audio_without_gpu()
     })
     .expect("open matter");
     let matter_id = ws.office_matters().expect("matters")[0].0.clone();
-    ws.record_office_deadline(&evidence_intake::gui::DeadlineDraft {
+    ws.record_office_deadline(&gideon::gui::DeadlineDraft {
         matter_id: matter_id.clone(),
         description: "File motion to suppress".to_owned(),
         due_date: "2026-12-01".to_owned(),
@@ -364,7 +364,7 @@ fn drop_folder_intake_extracts_native_pdf_text_and_registers_audio_without_gpu()
 fn exprim_pdf_viewer_renders_page_to_prepared_image() {
     let pdf_bytes = make_minimal_text_pdf("Exhibit A: bodycam sync check 21:07");
     let session = exprim::RenderSession::open(pdf_bytes.into(), None).expect("open synthetic pdf");
-    let image = evidence_intake::gui::liminal::pdf_viewer::render_pdf_page(&session, 0, 480)
+    let image = gideon::gui::liminal::pdf_viewer::render_pdf_page(&session, 0, 480)
         .expect("render page");
     assert_eq!(image.width(), 480);
     assert!(image.height() > 500);

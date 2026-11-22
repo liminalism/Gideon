@@ -15,7 +15,7 @@ pub use map::{DocumentIdentity, EXTRACTOR_DOCUMENT, document_to_batch};
 
 use std::path::{Path, PathBuf};
 
-use evidence_intake::{CaseId, NormalizedBatch, TemporalRelation};
+use gideon::{CaseId, NormalizedBatch, TemporalRelation};
 
 /// Inputs for one PDF to one normalized batch.
 #[derive(Debug, Clone)]

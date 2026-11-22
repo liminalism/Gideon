@@ -257,6 +257,19 @@ record evidence-intake-project.evidence.court-office-pane-split-20260830/1 : evi
     author "GitHub Uploader"
 }
 
+record evidence-intake-project.evidence.daily-driver-desktop-verification-20261122/1 : evidence {
+    title "cargo fmt --check, clippy (--lib --bins --all-features and --test…"
+    state verified
+    result pass
+    method command
+    observed_at git:1b10efb1d09a487bb6149cb6659ef8ddba77b52b
+    command "cargo fmt --check && cargo clippy --lib --bins --all-features -- -D warnings && cargo test --all-features && cargo build --profile debug-release --features gui-liminal --bin evidence-desktop"
+    summary """
+        cargo fmt --check, clippy (--lib --bins --all-features and --test daily_workflow with -D warnings), cargo test --all-features (211 passed, 0 failed across lib + 17 integration suites including 6 daily_workflow tests), and debug-release build of evidence-desktop.exe (13,585,408 bytes) all exited 0.
+        """
+    author "dk"
+}
+
 record evidence-intake-project.evidence.docket-first-court-pane-20260830/1 : evidence {
     title "The Court pane answers the day without opening another program"
     state verified

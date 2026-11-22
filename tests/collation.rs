@@ -1,6 +1,6 @@
 #![allow(missing_docs)]
 
-use evidence_intake::{
+use gideon::{
     CaseId, ContentKind, DemoFixture, ExtractionProvenance, NormalizedBatch, NormalizedContent,
     NormalizedSegment, NormalizedSource, ReviewDecision, ReviewState, ReviewTarget, SourceKind,
     Store, TemporalRelation,

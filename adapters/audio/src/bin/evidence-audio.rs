@@ -11,7 +11,7 @@ use evidence_adapter_protocol::{
     TemporalRelationArg,
 };
 use evidence_audio::{IntakeRequest, TrtSpeechBackend, map_json_file, transcribe};
-use evidence_intake::{CaseId, TemporalRelation};
+use gideon::{CaseId, TemporalRelation};
 use sha2::{Digest, Sha256};
 
 #[derive(Debug, Parser)]

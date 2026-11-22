@@ -3,7 +3,7 @@
 
 #![allow(missing_docs)]
 
-use evidence_intake::{
+use gideon::{
     CaseId, ContentKind, EdgeKind, ExtractionProvenance, NodeKind, NormalizedBatch,
     NormalizedContent, NormalizedEdge, NormalizedSegment, NormalizedSource, ProposedCase,
     ReviewQueueItem, ReviewState, SourceKind, Store, TemporalRelation,

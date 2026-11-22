@@ -1,6 +1,6 @@
 //! What full-text search over the case may and may not reach.
 
-use evidence_intake::{
+use gideon::{
     AdvocacyKind, CaseId, ContentKind, DemoFixture, Error, ExtractionProvenance, NormalizedBatch,
     NormalizedContent, NormalizedSegment, NormalizedSource, ProposedAdvocacyItem, ProposedBrief,
     ReviewState, SourceKind, Store, TemporalRelation,

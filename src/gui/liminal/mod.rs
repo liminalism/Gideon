@@ -1,6 +1,6 @@
 //! Cross-platform `liminalkit` + `exprim` + `rodio` desktop workspace.
 //!
-//! Built behind `--features gui-liminal` (`evidence-desktop`).
+//! Built behind `--features gui-liminal` (`gideon-desktop`).
 //!
 //! - Zero `WebView` / browser memory overhead; 0% CPU when idle.
 //! - Batched multi-file/folder OS drag-and-drop matching `lege-process`
@@ -66,7 +66,7 @@ enum PickerResult {
     SaveJsonPath(ExportAudience, PathBuf),
 }
 
-struct EvidenceDesktop {
+struct GideonDesktop {
     workspace: Workspace,
     _coordinator: Option<IntakeCoordinator>,
     active_screen: TopScreen,
@@ -85,7 +85,7 @@ struct EvidenceDesktop {
     last_title: String,
 }
 
-impl EvidenceDesktop {
+impl GideonDesktop {
     fn new(database: &Path) -> Self {
         let mut workspace = Workspace::open(database)
             .or_else(|_| Workspace::in_memory())
@@ -325,9 +325,9 @@ const TOOLS_ITEMS: [&str; 7] = [
     "Switch Acting User",
 ];
 
-impl Screen for EvidenceDesktop {
+impl Screen for GideonDesktop {
     fn title(&self) -> &'static str {
-        "Evidence Intake"
+        "Gideon"
     }
 
     fn attach(&mut self, waker: Waker) {
@@ -377,8 +377,8 @@ impl Screen for EvidenceDesktop {
         self.poll_file_dialogs();
 
         let title = match self.workspace.active_case() {
-            Some((_, name)) => format!("Evidence Intake - {name}"),
-            None => "Evidence Intake".to_owned(),
+            Some((_, name)) => format!("Gideon - {name}"),
+            None => "Gideon".to_owned(),
         };
         if title != self.last_title {
             self.last_title.clone_from(&title);
@@ -717,10 +717,10 @@ fn file_dialog_worker(
 
 /// Starts the cross-platform `liminalkit` desktop workspace for one database path.
 pub fn run(database: &Path) {
-    let screen = EvidenceDesktop::new(database);
-    let config = WindowConfig::new("Evidence Intake", 1280.0, 820.0);
+    let screen = GideonDesktop::new(database);
+    let config = WindowConfig::new("Gideon", 1280.0, 820.0);
     let app = App::new(screen, theme::desktop_fonts()).theme(theme::desktop_theme());
     if let Err(error) = app.run(config) {
-        eprintln!("Evidence Desktop error: {error}");
+        eprintln!("Gideon Desktop error: {error}");
     }
 }

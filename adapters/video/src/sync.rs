@@ -16,7 +16,7 @@
 use std::path::PathBuf;
 
 use evidence_audio::DecodedAudio;
-use evidence_intake::{
+use gideon::{
     CaseId, EdgeKind, ExtractionProvenance, NodeKind, NormalizedBatch, NormalizedEdge, ReviewState,
 };
 use rustfft::FftPlanner;

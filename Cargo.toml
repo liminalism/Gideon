@@ -3,14 +3,14 @@ members = [".", "adapters/audio", "adapters/document", "adapters/protocol", "ada
 resolver = "2"
 
 [package]
-name = "evidence-intake"
+name = "gideon"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.94"
 description = "Local-first, defender-oriented evidence collation kernel"
 license = "AGPL-3.0-or-later"
 publish = false
-default-run = "evidence"
+default-run = "gideon"
 
 [features]
 default = []
@@ -19,16 +19,16 @@ default = []
 gui-liminal = ["dep:exprim", "dep:liminalkit", "dep:rfd", "dep:rodio"]
 
 [lib]
-name = "evidence_intake"
+name = "gideon"
 path = "src/lib.rs"
 
 [[bin]]
-name = "evidence"
+name = "gideon"
 path = "src/main.rs"
 
 [[bin]]
-name = "evidence-desktop"
-path = "src/bin/evidence_desktop.rs"
+name = "gideon-desktop"
+path = "src/bin/gideon_desktop.rs"
 required-features = ["gui-liminal"]
 
 [dependencies]

@@ -1,6 +1,6 @@
 #![allow(missing_docs)]
 
-use evidence_intake::{
+use gideon::{
     ContentForm, DemoFixture, EntityKind, InterpretationBatch, PerceptionBasis,
     ProposedSourceProfile, ReviewState, SourceRole, TemporalStance,
     gui::{Workspace, WorkspaceView},
@@ -12,7 +12,7 @@ fn workspace() -> Workspace {
     workspace
         .import_interpretations_json(
             &serde_json::to_string(&InterpretationBatch {
-                case_id: evidence_intake::CaseId("case-vehicle-stop-001".to_owned()),
+                case_id: gideon::CaseId("case-vehicle-stop-001".to_owned()),
                 source_profiles: vec![ProposedSourceProfile {
                     id: Some("profile-report-v1".to_owned()),
                     source_id: "src-report-v1".to_owned(),

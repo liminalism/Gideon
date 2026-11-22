@@ -3,7 +3,7 @@ name = "evidence-adapter-protocol"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.94"
-description = "Versioned local job contract shared by Evidence intake adapters and frontends"
+description = "Versioned local job contract shared by Gideon adapters and frontends"
 license = "AGPL-3.0-or-later"
 publish = false
 

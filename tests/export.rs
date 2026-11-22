@@ -1,6 +1,6 @@
 #![allow(missing_docs)]
 
-use evidence_intake::{
+use gideon::{
     AdvocacyKind, CaseExport, CaseId, DemoFixture, ExportAudience, NodeKind, NodeRef,
     ProposedAdvocacyItem, ProposedAnnotation, ProposedBrief, ProposedProposition, Store,
 };
@@ -182,10 +182,10 @@ fn evidence_a_reviewer_rejected_is_omitted_but_counted() {
     store
         .apply_review(
             &case_id,
-            &evidence_intake::ReviewDecision {
-                target: evidence_intake::ReviewTarget::Edge,
+            &gideon::ReviewDecision {
+                target: gideon::ReviewTarget::Edge,
                 target_id: edge.target_id.clone(),
-                to_state: evidence_intake::ReviewState::Rejected,
+                to_state: gideon::ReviewState::Rejected,
                 actor: "A. Reyes".to_owned(),
                 basis: Some("The excerpt does not say this.".to_owned()),
                 verified_against_locator: None,
@@ -292,10 +292,10 @@ fn unreviewed_evidence_is_counted_so_it_is_never_attached_unnoticed() {
     store
         .apply_review(
             &case_id,
-            &evidence_intake::ReviewDecision {
-                target: evidence_intake::ReviewTarget::Edge,
+            &gideon::ReviewDecision {
+                target: gideon::ReviewTarget::Edge,
                 target_id: edge.target_id,
-                to_state: evidence_intake::ReviewState::Verified,
+                to_state: gideon::ReviewState::Verified,
                 actor: "A. Reyes".to_owned(),
                 basis: Some("Compared both cited excerpts.".to_owned()),
                 verified_against_locator: None,

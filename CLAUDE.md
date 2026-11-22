@@ -29,7 +29,7 @@ cargo run -- review case-hit-run-001 queue
 ## Architecture
 
 A local-first, defender-oriented **evidence collation kernel**: one library crate
-(`evidence_intake`) plus a thin `evidence` CLI. There is no server, no network, no OCR/ASR/video
+(`gideon`) plus a thin `evidence` CLI. There is no server, no network, no OCR/ASR/video
 model — those are external adapters that feed the kernel through a normalized contract.
 Live model inference for the adapters goes through `runtime/tensorrt` (`evidence-trt-broker`),
 which serves checksum-pinned model packs. The default `transcribe_audio` pack is Phonon-2
@@ -115,7 +115,7 @@ tables, numbered idempotent migrations behind a `SCHEMA_VERSION`/`PRAGMA user_ve
 Dates are TEXT `YYYY-MM-DD` with a hand-rolled `civil_date` module (no date crate); business
 dates are local, audit timestamps UTC.
 
-- **`office-core` must never depend on `evidence-intake`.** That dependency edge is what makes
+- **`office-core` must never depend on `gideon`.** That dependency edge is what makes
   the privileged boundary structural: a docket row is built by code that cannot open an evidence
   database, so `advocacy_items`, `annotations`, and `decision_briefs` are unreachable rather than
   filtered. `the_office_layer_cannot_reach_privileged_kernel_material` asserts it from above.

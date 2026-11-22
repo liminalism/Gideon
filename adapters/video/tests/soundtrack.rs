@@ -6,7 +6,7 @@ use evidence_audio::{
     EXTRACTOR_DIARIZE, MappingOptions, SourceIdentity, WhisperxTranscript, format_locator,
     transcript_to_batch,
 };
-use evidence_intake::{
+use gideon::{
     CaseId, ContentKind, DemoFixture, NormalizedBatch, ReviewState, SourceKind, Store,
     TemporalRelation,
 };

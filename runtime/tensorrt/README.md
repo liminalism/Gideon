@@ -108,7 +108,7 @@ thread count. The resulting directory is handed to
 ## Windows package
 
 First build the self-contained Lege OCR TensorRT payload with its own
-`package_windows_tensorrt.ps1`. Evidence Intake converts that payload into the
+`package_windows_tensorrt.ps1`. Gideon converts that payload into the
 checksummed `turbo-ocr` broker pack automatically; pass only the other exported
 model packs:
 

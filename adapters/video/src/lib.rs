@@ -57,7 +57,7 @@ pub use vision::{
 use std::path::Path;
 
 use evidence_audio::{MediaClass, classify, media_type};
-use evidence_intake::{CaseId, KeyframeIndex, NormalizedBatch, TemporalRelation};
+use gideon::{CaseId, KeyframeIndex, NormalizedBatch, TemporalRelation};
 use sha2::{Digest, Sha256};
 
 /// Inputs for one video → one [`NormalizedBatch`].

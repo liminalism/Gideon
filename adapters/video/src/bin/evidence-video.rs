@@ -11,8 +11,8 @@ use evidence_adapter_protocol::{
     TemporalRelationArg, VideoTier,
 };
 use evidence_audio::TrtSpeechBackend;
-use evidence_intake::NormalizedBatch;
-use evidence_intake::{CaseId, Store, TemporalRelation};
+use gideon::NormalizedBatch;
+use gideon::{CaseId, Store, TemporalRelation};
 use evidence_video::{
     CaptionInput, ClockInput, DEFAULT_GAP_MS, DEFAULT_PROMPT, DEFAULT_SAMPLE_DEDUP_MS,
     DEFAULT_SAMPLE_GAP_MS, DEFAULT_THRESHOLD, DetectionInput, EmbeddingBackend,

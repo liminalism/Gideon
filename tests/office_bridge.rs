@@ -1,6 +1,6 @@
 //! Where the office layer meets the kernel, and what may not cross.
 
-use evidence_intake::{
+use gideon::{
     AdvocacyKind, CaseId, DemoFixture, NodeKind, NodeRef, OfficeDesk, ProposedAdvocacyItem,
     ProposedAnnotation, ProposedBrief, Store,
 };

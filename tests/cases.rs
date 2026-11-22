@@ -2,7 +2,7 @@
 
 #![allow(missing_docs)]
 
-use evidence_intake::{
+use gideon::{
     CaseId, ContentKind, DemoFixture, ExtractionProvenance, NormalizedBatch, NormalizedContent,
     NormalizedSegment, NormalizedSource, ProposedCase, ProposedEntity, ProposedProduction,
     ReviewState, SourceKind, Store, TemporalRelation,
@@ -228,7 +228,7 @@ fn the_docket_lists_each_case_without_the_others_counts() {
             &hit_run,
             &ProposedEntity {
                 id: None,
-                kind: evidence_intake::EntityKind::Person,
+                kind: gideon::EntityKind::Person,
                 display_name: "Unused".to_owned(),
                 is_client: false,
                 notes: None,

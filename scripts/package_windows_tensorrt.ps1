@@ -70,7 +70,7 @@ if (-not $SkipBuild) {
     try {
         cargo build --release -p evidence-trt -p evidence-document -p evidence-audio -p evidence-video
         if ($LASTEXITCODE -eq 0) {
-            cargo build --release -p evidence-intake --features gui-winsafe --bin evidence-gui
+            cargo build --release -p gideon --features gui-winsafe --bin evidence-gui
         }
         if ($LASTEXITCODE -ne 0) {
             throw "Evidence release build failed with exit code $LASTEXITCODE"
@@ -277,7 +277,7 @@ $files = Get-ChildItem -LiteralPath $OutputDirectory -File -Recurse | Sort-Objec
 }
 $packageManifest = [ordered]@{
     schema_version = 1
-    product = 'Evidence Intake TensorRT Runtime'
+    product = 'Gideon TensorRT Runtime'
     target = 'windows-x86_64-nvidia'
     model_ids = @($seenIds.Keys | Sort-Object)
     python_runtime = $false

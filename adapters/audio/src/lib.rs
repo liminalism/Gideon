@@ -2,7 +2,7 @@
 //!
 //! Decode a discovery recording, form channel/level hypotheses from the
 //! original PCM, clean a working copy, transcribe it, and emit a
-//! [`NormalizedBatch`](evidence_intake::NormalizedBatch) whose locators address
+//! [`NormalizedBatch`](gideon::NormalizedBatch) whose locators address
 //! the original timeline. The kernel crate never depends on this one.
 //!
 //! Live transcription goes through the Evidence inference broker. The default
@@ -44,7 +44,7 @@ pub use whisperx::{WhisperxSegment, WhisperxTranscript, WhisperxWord};
 
 use std::path::Path;
 
-use evidence_intake::{CaseId, NormalizedBatch, TemporalRelation};
+use gideon::{CaseId, NormalizedBatch, TemporalRelation};
 
 /// Inputs for one recording → one [`NormalizedBatch`].
 #[derive(Debug, Clone)]

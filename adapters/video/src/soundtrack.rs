@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use evidence_audio::{IntakeRequest, TranscriptBackend};
-use evidence_intake::NormalizedBatch;
+use gideon::NormalizedBatch;
 
 use crate::map::VideoIdentity;
 use crate::{Error, Result, SceneRequest};

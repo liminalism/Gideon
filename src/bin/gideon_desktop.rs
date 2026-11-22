@@ -3,8 +3,8 @@
 
 fn main() {
     let database = std::env::args_os().nth(1).map_or_else(
-        evidence_intake::gui::Workspace::default_database_path,
+        gideon::gui::Workspace::default_database_path,
         std::path::PathBuf::from,
     );
-    evidence_intake::gui::liminal::run(&database);
+    gideon::gui::liminal::run(&database);
 }

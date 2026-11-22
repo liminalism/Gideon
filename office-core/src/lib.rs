@@ -7,7 +7,7 @@
 //!
 //! The two are joined by exactly one thing: a matter may carry an
 //! `evidence_case_id`, a bare identifier with no foreign key. This crate never
-//! resolves it and has no dependency on `evidence_intake` at all. That is the
+//! resolves it and has no dependency on `gideon` at all. That is the
 //! whole of the privileged boundary — advocacy items, annotations and decision
 //! briefs are not filtered out of these reads, they are unreachable from here.
 //! Joining a matter to its evidence is the job of an application layer above

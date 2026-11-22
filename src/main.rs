@@ -5,7 +5,7 @@ use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand, ValueEnum};
-use evidence_intake::{
+use gideon::{
     AdvocacyKind, CaseId, ChargePosture, DemoFixture, EdgeKind, ElementAssessment, EntityKind,
     ExportAudience, KeyframeIndex, NodeKind, NodeRef, NormalizedBatch, OfficeDesk,
     ProposedAdvocacyItem, ProposedAnnotation, ProposedBrief, ProposedCase, ProposedCharge,
@@ -1989,10 +1989,10 @@ fn main() {
 }
 
 /// Returns whether the command failed only because its output had nowhere to go.
-fn reader_stopped_listening(error: &evidence_intake::Error) -> bool {
+fn reader_stopped_listening(error: &gideon::Error) -> bool {
     matches!(
         error,
-        evidence_intake::Error::Serialization(failure)
+        gideon::Error::Serialization(failure)
             if failure.io_error_kind() == Some(io::ErrorKind::BrokenPipe)
     )
 }
@@ -2304,7 +2304,7 @@ fn run() -> Result<()> {
             let json = read_batch_json(&path)?;
             let batch: NormalizedBatch = serde_json::from_str(&json)?;
             if batch.case_id.0 != case_id {
-                return Err(evidence_intake::Error::InvalidFixture(format!(
+                return Err(gideon::Error::InvalidFixture(format!(
                     "batch is for case `{}`, not `{case_id}`",
                     batch.case_id
                 )));
@@ -2316,7 +2316,7 @@ fn run() -> Result<()> {
             let json = read_batch_json(&path)?;
             let index: KeyframeIndex = serde_json::from_str(&json)?;
             if index.case_id.0 != case_id {
-                return Err(evidence_intake::Error::InvalidFixture(format!(
+                return Err(gideon::Error::InvalidFixture(format!(
                     "index is for case `{}`, not `{case_id}`",
                     index.case_id
                 )));
@@ -2349,12 +2349,12 @@ fn read_batch_json(path: &std::path::Path) -> Result<String> {
     if path.as_os_str() == "-" {
         let mut json = String::new();
         io::stdin().read_to_string(&mut json).map_err(|error| {
-            evidence_intake::Error::InvalidFixture(format!("could not read stdin: {error}"))
+            gideon::Error::InvalidFixture(format!("could not read stdin: {error}"))
         })?;
         return Ok(json);
     }
     fs::read_to_string(path).map_err(|error| {
-        evidence_intake::Error::InvalidFixture(format!(
+        gideon::Error::InvalidFixture(format!(
             "could not read {}: {error}",
             path.display()
         ))

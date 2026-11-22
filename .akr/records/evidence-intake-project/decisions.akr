@@ -277,27 +277,31 @@ record evidence-intake-project.decision.painted-window-chrome/1 : decision {
     }
 }
 
-record evidence-intake-project.decision.phonon-2-default-speech-pack/1 : decision {
-    title "Phonon-2 is the default speech pack, served as a native CPU worker in the broker"
-    state proposed
-    scope [
-        path "adapters/audio/**",
-        path "adapters/protocol/**",
-        path "adapters/video/**",
-        path "runtime/tensorrt/**",
-        path "src/gui/**"
-    ]
-    decision """
-        The default `transcribe_audio` model pack is Phonon-2 (`FermionResearch/Phonon-2`, pack id `phonon-2`, `DEFAULT_SPEECH_MODEL` in `adapters/protocol`), not Whisper. It is served inside the same fail-closed Evidence broker by `evidence-trt-phonon-worker`, a `native_cpu` pack family added beside `tensor_rt` and `tensor_rt_llm`: checksummed, revision-pinned to the SHA-256 of `phonon-2.bps.tar.zst`, probed with a real one-second decode before admission, and supervised like every other worker. The worker bridges the framed protocol to one `fermion transcribe <model> <wav> --json` call per request with the engine cache pinned inside the pack and network model lookups forbidden. Phonon-2 is English-only, word-timed, undiarized and reports no confidence, so the worker refuses a non-English hint with `unsupported_language`, refuses a transcript the engine marks truncated, and returns `speaker: None` and `confidence: None` rather than inventing either; speaker hypotheses come from the audio adapter's deterministic channel and level analysis, and a `whisperx_diarize` observation appears only when an installed pack really produces anonymous `SPEAKER_nn` labels. Broker speech is stamped `broker_asr@<pack>/<revision>` (older rows keep `tensorrt_whisper`), and the durable job contract field is `speech` with `whisper` kept as a read alias so queued requests still parse. A Whisper pack with the same typed contract may still be installed and selected by id.
-        """
-    context """
-        Phonon-2 is a five-value (about 2.1 bits per weight) quantization of NVIDIA parakeet-tdt-0.6b-v3: a 164 MB download against 1,618 MB for Whisper large-v3-turbo, with a lower average word error rate over the seven Open ASR Leaderboard English sets (5.21 % against 6.58 %, winning five of seven) and CPU throughput of well over 100x realtime, so transcription no longer needs a GPU or a TensorRT Whisper export that this repository never had. The CLI and container are Apache-2.0; the weights are CC-BY-4.0 and the pack carries the NOTICE and licence files.
-        """
-    consequences """
-        The GUI, the audio CLI and the video CLI prefer `phonon-2` when the broker lists several `transcribe_audio` packs. Diarization-driven `speaker_candidate` edges stop appearing on new audio intake until a diarizing pack is installed; the review queue and enrichment rules already tolerate their absence. The real-engine path is covered by an ignored integration test (`the_real_phonon_engine_transcribes_through_the_broker`) that needs the `fermion-research` package and the Hugging Face download; the fixture tests prove the protocol, the pin check, the pack builder and the fail-closed language rule without them.
-        """
     depends_on [ @evidence-intake-project.decision.single-broker-inference/1 ]
     author "Claude"
+}
+
+record evidence-intake-project.decision.rename-to-gideon/1 : decision {
+    title "Rename the open-source public defender program to Gideon"
+    state proposed
+    scope [
+        path "CLAUDE.md",
+        path "Cargo.toml",
+        path "README.md",
+        path "adapters/**",
+        path "src/**",
+        path "tests/**"
+    ]
+    decision """
+        Rename the program, root crate, and desktop/CLI binaries from Evidence Intake to Gideon (`gideon`, `gideon-desktop`, display title "Gideon").
+        """
+    context """
+        The project will remain a non-commercial, AGPL-3.0-or-later open-source tool for public defenders rather than a commercial product. "Gideon" (after Gideon v. Wainwright) gives the tool a clear, memorable identity for public-defender offices while keeping the existing `evidence.sqlite` / `office.sqlite` file layout and `office-core` / adapter crate boundaries intact.
+        """
+    consequences """
+        The root Cargo package, library crate, and default CLI binary are `gideon`, and the liminalkit desktop shell is `gideon-desktop`. Historical AKR record keys remain under the `evidence-intake-project` namespace so existing ledger references stay unbroken.
+        """
+    author "dk"
 }
 
 record evidence-intake-project.decision.single-broker-inference/1 : decision {

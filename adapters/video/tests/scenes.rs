@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use evidence_intake::{
+use gideon::{
     CaseId, ContentKind, DemoFixture, EdgeKind, NodeKind, ReviewState, SourceKind, Store,
     TemporalRelation,
 };

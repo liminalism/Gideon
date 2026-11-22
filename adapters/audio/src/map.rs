@@ -1,6 +1,6 @@
 //! Pure mapping from a WhisperX transcript plus speaker hypotheses to a batch.
 
-use evidence_intake::{
+use gideon::{
     CaseId, ContentKind, EdgeKind, ExtractionProvenance, NodeKind, NormalizedBatch,
     NormalizedContent, NormalizedEdge, NormalizedSegment, NormalizedSource, ReviewState,
     SourceKind, TemporalRelation,

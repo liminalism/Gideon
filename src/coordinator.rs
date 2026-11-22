@@ -37,7 +37,7 @@ impl IntakeCoordinator {
 
         let (sender, receiver) = mpsc::channel();
         std::thread::Builder::new()
-            .name("evidence-intake-coordinator".to_owned())
+            .name("gideon-coordinator".to_owned())
             .spawn(move || {
                 let Ok(mut store) = Store::open(&database) else {
                     return;

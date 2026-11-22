@@ -19,7 +19,7 @@ path = "src/bin/evidence-video.rs"
 clap = { version = "4.6.2", features = ["derive"] }
 evidence-audio = { path = "../audio" }
 evidence-adapter-protocol = { path = "../protocol" }
-evidence-intake = { path = "../.." }
+gideon = { path = "../.." }
 evidence-trt = { path = "../../runtime/tensorrt" }
 hex = "0.4.3"
 rustfft = "6.4.1"

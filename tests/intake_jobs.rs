@@ -6,7 +6,7 @@ use evidence_adapter_protocol::{
     ADAPTER_PROTOCOL_VERSION, AdapterArtifact, AdapterJobRequest, AdapterProfile,
     AdapterResultManifest, AdapterSourceLocation, ModelRef, TemporalRelationArg,
 };
-use evidence_intake::{
+use gideon::{
     CaseId, IntakeJobState, NewIntakeJob, NormalizedBatch, NormalizedSource, ProposedCase,
     SourceKind, Store, TemporalRelation,
 };

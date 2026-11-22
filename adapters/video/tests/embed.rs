@@ -4,8 +4,8 @@
 
 use std::path::PathBuf;
 
-use evidence_intake::CaseId;
-use evidence_intake::TemporalRelation;
+use gideon::CaseId;
+use gideon::TemporalRelation;
 use evidence_video::{
     EXTRACTOR_EMBED, EmbeddingBackend, EmbeddingDocument, JsonEmbeddingBackend, Keyframe,
     QueryEmbedding, Scene, SceneAnalysis, StillEmbedding, VideoIdentity, embed_from_document,

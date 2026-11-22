@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use evidence_intake::{IndexedKeyframe, KeyframeIndex};
+use gideon::{IndexedKeyframe, KeyframeIndex};
 use serde::{Deserialize, Serialize};
 
 use crate::map::VideoIdentity;

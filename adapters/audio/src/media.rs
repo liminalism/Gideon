@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use evidence_intake::SourceKind;
+use gideon::SourceKind;
 use sha2::{Digest, Sha256};
 
 use crate::decode::{DecodedAudio, decode_wav};

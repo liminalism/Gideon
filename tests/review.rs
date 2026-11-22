@@ -1,6 +1,6 @@
 #![allow(missing_docs)]
 
-use evidence_intake::{CaseId, DemoFixture, ReviewDecision, ReviewState, ReviewTarget, Store};
+use gideon::{CaseId, DemoFixture, ReviewDecision, ReviewState, ReviewTarget, Store};
 
 fn hit_and_run() -> (Store, CaseId) {
     let mut store = Store::in_memory().expect("create in-memory store");

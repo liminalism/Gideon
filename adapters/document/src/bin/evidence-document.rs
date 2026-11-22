@@ -11,7 +11,7 @@ use evidence_adapter_protocol::{
 use evidence_document::{
     BrokeredLegeOcrCliBackend, DocumentRequest, LegeOcrCliBackend, from_docir, process,
 };
-use evidence_intake::{CaseId, TemporalRelation};
+use gideon::{CaseId, TemporalRelation};
 use sha2::{Digest, Sha256};
 
 #[derive(Debug, Parser)]

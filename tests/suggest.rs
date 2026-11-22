@@ -1,6 +1,6 @@
 #![allow(missing_docs)]
 
-use evidence_intake::{
+use gideon::{
     CaseId, DemoFixture, ReviewDecision, ReviewState, ReviewTarget, Store, SuggestionKind,
     SuggestionRun,
 };
@@ -317,9 +317,9 @@ fn person(store: &mut Store, case_id: &CaseId, name: &str) -> String {
     store
         .record_entity(
             case_id,
-            &evidence_intake::ProposedEntity {
+            &gideon::ProposedEntity {
                 id: None,
-                kind: evidence_intake::EntityKind::Person,
+                kind: gideon::EntityKind::Person,
                 display_name: name.to_owned(),
                 is_client: false,
                 notes: None,
@@ -397,9 +397,9 @@ fn only_people_are_compared_for_duplication() {
         store
             .record_entity(
                 &case_id,
-                &evidence_intake::ProposedEntity {
+                &gideon::ProposedEntity {
                     id: None,
-                    kind: evidence_intake::EntityKind::Object,
+                    kind: gideon::EntityKind::Object,
                     display_name: "Recovered handgun".to_owned(),
                     is_client: false,
                     notes: None,
@@ -459,13 +459,13 @@ fn a_finding_stops_appearing_once_the_work_is_done() {
     let charge = store
         .record_charge(
             &case_id,
-            &evidence_intake::ProposedCharge {
+            &gideon::ProposedCharge {
                 id: None,
                 label: "Charge under review".to_owned(),
                 citation: None,
-                posture: evidence_intake::ChargePosture::Charged,
+                posture: gideon::ChargePosture::Charged,
                 grade: None,
-                elements: vec![evidence_intake::ProposedElement {
+                elements: vec![gideon::ProposedElement {
                     id: None,
                     text: "The search was lawful.".to_owned(),
                 }],
@@ -475,11 +475,11 @@ fn a_finding_stops_appearing_once_the_work_is_done() {
     store
         .map_element(
             &case_id,
-            &evidence_intake::ProposedElementMapping {
+            &gideon::ProposedElementMapping {
                 id: None,
                 element_id: charge.elements[0].id.clone(),
                 proposition_id: gap.subject_id.clone(),
-                assessment: evidence_intake::ElementAssessment::Uncertain,
+                assessment: gideon::ElementAssessment::Uncertain,
                 notes: None,
                 author: "A. Reyes".to_owned(),
             },
@@ -505,7 +505,7 @@ fn a_proposition_resting_on_nothing_is_reported_as_a_gap() {
     let bare = store
         .author_proposition(
             &case_id,
-            &evidence_intake::ProposedProposition {
+            &gideon::ProposedProposition {
                 id: None,
                 text: "Nothing in the file bears on this yet.".to_owned(),
                 author: "A. Reyes".to_owned(),

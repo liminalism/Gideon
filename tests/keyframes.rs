@@ -2,7 +2,7 @@
 
 #![allow(missing_docs)]
 
-use evidence_intake::{
+use gideon::{
     CaseId, ContentKind, EdgeKind, ExportAudience, ExtractionProvenance, IndexedKeyframe,
     KeyframeIndex, NodeKind, NormalizedBatch, NormalizedContent, NormalizedEdge, NormalizedSegment,
     NormalizedSource, ProposedCase, ReviewState, SourceKind, Store, TemporalRelation,

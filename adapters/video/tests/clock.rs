@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use evidence_intake::{
+use gideon::{
     CaseId, ContentKind, DemoFixture, NormalizedContent, ReviewState, SourceKind, Store,
     TemporalRelation,
 };
@@ -108,7 +108,7 @@ fn seeded() -> (Store, CaseId) {
     (store, case_id)
 }
 
-fn clock_content(batch: &evidence_intake::NormalizedBatch) -> Vec<&NormalizedContent> {
+fn clock_content(batch: &gideon::NormalizedBatch) -> Vec<&NormalizedContent> {
     batch
         .sources
         .iter()

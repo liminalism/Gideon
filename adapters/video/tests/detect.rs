@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use evidence_intake::{
+use gideon::{
     CaseId, ContentKind, DemoFixture, ReviewState, SourceKind, Store, TemporalRelation,
 };
 use evidence_video::{

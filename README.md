@@ -1,6 +1,6 @@
-# Evidence Intake
+# Gideon
 
-Evidence Intake is a program for public defenders.
+Gideon is a program for public defenders.
 The program keeps a case file on your computer.
 It does not send case data to a network.
 
@@ -74,7 +74,7 @@ It does not say that an element is weak, and it does not estimate an outcome.
 The repository has these parts:
 
 - `evidence` — the command program for the evidence file and the office file
-- `evidence-desktop` — the cross-platform `liminalkit` daily-driver desktop workspace (`--features gui-liminal`, with embedded `exprim` PDF viewer and `rodio` audio player)
+- `gideon-desktop` — the cross-platform `liminalkit` daily-driver desktop workspace (`--features gui-liminal`, with embedded `exprim` PDF viewer and `rodio` audio player)
 - `office-core` — the office library (clients, matters, calendar, notes)
 - `evidence-document`, `evidence-audio`, `evidence-video` — optional adapters
 - `evidence-trt-broker` — optional local inference broker for the adapters
@@ -110,19 +110,19 @@ Do these steps:
 3. Build the daily test binary.
 
 ```sh
-cargo build --profile debug-release --bin evidence
+cargo build --profile debug-release --bin gideon
 ```
 
-The binary is `target/debug-release/evidence`.
-On Windows the name is `evidence.exe`.
+The binary is `target/debug-release/gideon`.
+On Windows the name is `gideon.exe`.
 
 4. Build the release binary when you want the smaller program.
 
 ```sh
-cargo build --profile release-final --bin evidence
+cargo build --profile release-final --bin gideon
 ```
 
-The binary is `target/release-final/evidence`.
+The binary is `target/release-final/gideon`.
 
 `debug-release` is the daily build.
 It uses release speed and keeps debug data.
@@ -133,24 +133,24 @@ The compile time is longer.
 You can also start a command without a build first:
 
 ```sh
-cargo run --bin evidence -- init
+cargo run --bin gideon -- init
 ```
 
-Always name the binary with `--bin evidence`.
+Always name the binary with `--bin gideon`.
 The repository has more than one binary.
 
-## How to build the desktop workspace (`evidence-desktop`)
+## How to build the desktop workspace (`gideon-desktop`)
 
 The daily-driver desktop workspace uses `liminalkit` (zero WebView/Chromium overhead), `exprim` (embedded pure-CPU PDF page viewer + instant native text-layer extraction), and `rodio` (embedded seekable audio player).
 
 ```powershell
-cargo build --profile debug-release --features gui-liminal --bin evidence-desktop
+cargo build --profile debug-release --features gui-liminal --bin gideon-desktop
 ```
 
 Start it with an optional database path (defaults to `evidence.sqlite` in your local app-data folder, matching `evidence`):
 
 ```powershell
-.\target\debug-release\evidence-desktop.exe evidence.sqlite
+.\target\debug-release\gideon-desktop.exe evidence.sqlite
 ```
 
 Key daily workflows:
@@ -202,16 +202,16 @@ The command program prints JSON.
 3. Open the standing view.
 
 ```sh
-./target/debug-release/evidence init
-./target/debug-release/evidence seed hit-and-run
-./target/debug-release/evidence view case-hit-run-001 standing
+./target/debug-release/gideon init
+./target/debug-release/gideon seed hit-and-run
+./target/debug-release/gideon view case-hit-run-001 standing
 ```
 
 For the vehicle-stop case:
 
 ```sh
-./target/debug-release/evidence seed vehicle-stop
-./target/debug-release/evidence view case-vehicle-stop-001 standing
+./target/debug-release/gideon seed vehicle-stop
+./target/debug-release/gideon view case-vehicle-stop-001 standing
 ```
 
 `seed` is safe to run more than one time.
@@ -221,7 +221,7 @@ That view shows what each charge element rests on.
 To use a different evidence file, put `--database PATH` before the subcommand:
 
 ```sh
-./target/debug-release/evidence --database /path/to/case.sqlite init
+./target/debug-release/gideon --database /path/to/case.sqlite init
 ```
 
 Git ignores SQLite files.
@@ -231,30 +231,30 @@ Git ignores SQLite files.
 Show all commands:
 
 ```sh
-./target/debug-release/evidence --help
-./target/debug-release/evidence view --help
+./target/debug-release/gideon --help
+./target/debug-release/gideon view --help
 ```
 
 ### Cases and productions
 
 ```sh
-./target/debug-release/evidence new-case --name "State v. Hall" --reference PD-2026-0900
-./target/debug-release/evidence new-production CASE_ID --label "Brady disk 1" --from Prosecution
-./target/debug-release/evidence cases
-./target/debug-release/evidence productions CASE_ID
+./target/debug-release/gideon new-case --name "State v. Hall" --reference PD-2026-0900
+./target/debug-release/gideon new-production CASE_ID --label "Brady disk 1" --from Prosecution
+./target/debug-release/gideon cases
+./target/debug-release/gideon productions CASE_ID
 ```
 
 ### Views
 
 ```sh
-./target/debug-release/evidence view CASE_ID overview
-./target/debug-release/evidence view CASE_ID standing
-./target/debug-release/evidence view CASE_ID discovery
-./target/debug-release/evidence view CASE_ID elements
-./target/debug-release/evidence view CASE_ID timeline
-./target/debug-release/evidence view CASE_ID collation
-./target/debug-release/evidence view CASE_ID issues
-./target/debug-release/evidence view CASE_ID offenses
+./target/debug-release/gideon view CASE_ID overview
+./target/debug-release/gideon view CASE_ID standing
+./target/debug-release/gideon view CASE_ID discovery
+./target/debug-release/gideon view CASE_ID elements
+./target/debug-release/gideon view CASE_ID timeline
+./target/debug-release/gideon view CASE_ID collation
+./target/debug-release/gideon view CASE_ID issues
+./target/debug-release/gideon view CASE_ID offenses
 ```
 
 Other views take an extra identifier (`witness`, `proposition`, `brief`, `notes`, `work-history`).
@@ -263,12 +263,12 @@ See [`docs/standing.md`](docs/standing.md).
 ### Search, suggestions, review, and export
 
 ```sh
-./target/debug-release/evidence search CASE_ID 'hatchback'
-./target/debug-release/evidence suggest CASE_ID
-./target/debug-release/evidence review CASE_ID queue
-./target/debug-release/evidence review CASE_ID apply --target content --id CONTENT_ID --state verified --actor "A. Reyes" --locator "LOCATOR"
-./target/debug-release/evidence export CASE_ID
-./target/debug-release/evidence export CASE_ID --audience work-file
+./target/debug-release/gideon search CASE_ID 'hatchback'
+./target/debug-release/gideon suggest CASE_ID
+./target/debug-release/gideon review CASE_ID queue
+./target/debug-release/gideon review CASE_ID apply --target content --id CONTENT_ID --state verified --actor "A. Reyes" --locator "LOCATOR"
+./target/debug-release/gideon export CASE_ID
+./target/debug-release/gideon export CASE_ID --audience work-file
 ```
 
 `export` without `--audience` is the disclosable file.
@@ -279,8 +279,8 @@ See [`docs/export.md`](docs/export.md), [`docs/search.md`](docs/search.md), [`do
 ### Authoring
 
 ```sh
-./target/debug-release/evidence author CASE_ID proposition --text "Morgan did not perceive the impact." --author "A. Reyes"
-./target/debug-release/evidence author CASE_ID link \
+./target/debug-release/gideon author CASE_ID proposition --text "Morgan did not perceive the impact." --author "A. Reyes"
+./target/debug-release/gideon author CASE_ID link \
   --from-kind content --from CONTENT_ID --relation supports \
   --to-kind proposition --to PROPOSITION_ID \
   --rationale "Morgan disputes awareness of any impact." \
@@ -293,7 +293,7 @@ See [`docs/authoring.md`](docs/authoring.md).
 ### Import
 
 ```sh
-./target/debug-release/evidence ingest CASE_ID batch.json
+./target/debug-release/gideon ingest CASE_ID batch.json
 ```
 
 The case identifier in the command must match the case identifier in the batch.
@@ -305,10 +305,10 @@ The office commands operate on `office.sqlite`.
 They do not open the evidence file, except `docket` and `matter show`.
 
 ```sh
-./target/debug-release/evidence office init
-./target/debug-release/evidence office seed
-./target/debug-release/evidence office docket
-./target/debug-release/evidence office --help
+./target/debug-release/gideon office init
+./target/debug-release/gideon office seed
+./target/debug-release/gideon office docket
+./target/debug-release/gideon office --help
 ```
 
 Use `--office-database PATH` to select a different office file.

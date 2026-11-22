@@ -1,6 +1,6 @@
 #![allow(missing_docs)]
 
-use evidence_intake::{
+use gideon::{
     CaseId, ChargePosture, DemoFixture, EdgeKind, ElementAssessment, NodeKind, NodeRef,
     ProposedCharge, ProposedElement, ProposedElementMapping, ProposedLink, ProposedProposition,
     Store,
@@ -587,9 +587,9 @@ fn two_people_may_share_a_name_without_being_one_person() {
     let first = store
         .record_entity(
             &case_id,
-            &evidence_intake::ProposedEntity {
+            &gideon::ProposedEntity {
                 id: None,
-                kind: evidence_intake::EntityKind::Person,
+                kind: gideon::EntityKind::Person,
                 display_name: "Casey Morgan".to_owned(),
                 is_client: false,
                 notes: Some("Named in the supplemental report; may be the client.".to_owned()),
@@ -619,9 +619,9 @@ fn an_entity_must_have_a_name() {
     let error = store
         .record_entity(
             &case_id,
-            &evidence_intake::ProposedEntity {
+            &gideon::ProposedEntity {
                 id: None,
-                kind: evidence_intake::EntityKind::Person,
+                kind: gideon::EntityKind::Person,
                 display_name: "   ".to_owned(),
                 is_client: false,
                 notes: None,

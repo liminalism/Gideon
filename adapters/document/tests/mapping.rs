@@ -5,7 +5,7 @@ use std::fs;
 use evidence_document::{DocumentRequest, Error, from_docir};
 #[cfg(unix)]
 use evidence_document::{LegeOcrCliBackend, process};
-use evidence_intake::{
+use gideon::{
     CaseId, ContentKind, EdgeKind, ExportAudience, NodeKind, NodeRef, ProposedCase, ProposedLink,
     ProposedProposition, ReviewDecision, ReviewState, ReviewTarget, SourceKind, Store,
     TemporalRelation,

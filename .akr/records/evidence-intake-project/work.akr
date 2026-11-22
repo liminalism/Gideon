@@ -1268,6 +1268,36 @@ record evidence-intake-project.office.court-office-gui/1 : work {
     part_of [ @evidence-intake-project.office.court-office-foundation ]
 }
 
+record evidence-intake-project.office.desktop-app-layer/1 : work {
+    title "Platform-neutral daily-workflow Workspace API, drop-folder exprim intake, and printable HTML export"
+    state completed
+    scope [
+        path "Cargo.toml",
+        path "src/export_html.rs",
+        path "src/gui/mod.rs",
+        path "src/intake_drop.rs",
+        path "tests/daily_workflow.rs"
+    ]
+    intent """
+        Extend platform-neutral Workspace with unified acting-user identity, structured read models for Court/Matter/Analysis/Search, office-core lifecycle writes (custody, offer, status, contact, satisfy deadline, revise note, record outcome and continue), typed non-JSON evidence review/authoring helpers with Rule 17 locator enforcement, drop-folder discovery scanning with fast-path zero-GPU exprim PDF text extraction, and structurally privilege-isolated printable HTML exports.
+        """
+    trace [
+        "Implemented platform-neutral Workspace lifecycle writes, Rule 17 in-context review/authoring, exprim fast-path drop-folder PDF intake, and structurally privilege-isolated printable HTML exports."
+    ]
+    acceptance {
+        check headless-workflow-tests {
+            statement """
+                Headless integration tests cover courtroom outcome-and-continue, global search with conservative conflict hints, Rule 17 verify-in-context, drop-folder native PDF intake, and privilege-free disclosable HTML export.
+                """
+            method command
+            command "cargo test --features gui-liminal --test daily_workflow"
+            passed_at git:1b10efb1d09a487bb6149cb6659ef8ddba77b52b
+        }
+    }
+    part_of [ @evidence-intake-project.office.daily-driver-desktop/1 ]
+    author "dk"
+}
+
 record evidence-intake-project.office.entry-forms/1 : work {
     title "Keyboard-first office entry forms in the Office pane"
     state superseded
@@ -1302,6 +1332,52 @@ record evidence-intake-project.office.entry-forms/2 : work {
         @evidence-intake-project.evidence.office-entry-forms-source-verified-20260908/1
     ]
     author "GitHub Uploader"
+}
+
+record evidence-intake-project.office.liminal-analysis-and-sweep/1 : work {
+    title "Interactive Case Analysis, Printable Brief/Export, and embedded-viewer Enrichment Sweep"
+    state proposed
+    scope [ path "src/gui/liminal/analysis.rs", path "src/gui/liminal/sweep.rs" ]
+    intent """
+        Complete the daily-driver migration with structured clickable Case Analysis views (Standing & Gaps, Competing Timelines, Charges & Proposition Packets, Privileged Issues), Brief & Printable HTML/JSON Export, and the keyboard-driven Enrichment Sweep rendered beside the live embedded exprim PDF page.
+        """
+    depends_on [ @evidence-intake-project.office.liminal-matter-and-viewers/1 ]
+    part_of [ @evidence-intake-project.office.daily-driver-desktop/1 ]
+    author "dk"
+}
+
+record evidence-intake-project.office.liminal-court-and-search/1 : work {
+    title "liminalkit desktop shell, actionable Today/Court screen, and Ctrl+K office/conflict palette"
+    state proposed
+    scope [
+        path "src/bin/evidence_desktop.rs",
+        path "src/gui/liminal/command_palette.rs",
+        path "src/gui/liminal/court.rs",
+        path "src/gui/liminal/dialogs.rs",
+        path "src/gui/liminal/mod.rs"
+    ]
+    intent """
+        Create the evidence-desktop binary behind feature gui-liminal using liminalkit with cross-platform TrueType font discovery, Waker-driven zero-poll updates, batched multi-file drag-and-drop, vendored rfd file/folder dialogs, an actionable Today/Court docket screen with live context panel and Log Outcome & Next Date modal, and a global Ctrl+K office search and conservative conflict-check palette.
+        """
+    depends_on [ @evidence-intake-project.office.desktop-app-layer/1 ]
+    part_of [ @evidence-intake-project.office.daily-driver-desktop/1 ]
+    author "dk"
+}
+
+record evidence-intake-project.office.liminal-matter-and-viewers/1 : work {
+    title "Unified Client & Matter workspace with embedded exprim PDF viewer and rodio audio player"
+    state proposed
+    scope [
+        path "src/gui/liminal/audio_player.rs",
+        path "src/gui/liminal/matter.rs",
+        path "src/gui/liminal/pdf_viewer.rs"
+    ]
+    intent """
+        Build the unified Client & Matter screen (File & Notes tab with unified chronological notes and append-only revisions; Discovery & Viewer tab with drop-folder intake, arrival summary cards, searchable passages, embedded pure-CPU exprim PDF viewer with locator highlight boxes, embedded rodio/Symphonia audio player with exact millisecond seeking, video still strips, and 1-click contextual Verify/Review/Link actions).
+        """
+    depends_on [ @evidence-intake-project.office.liminal-court-and-search/1 ]
+    part_of [ @evidence-intake-project.office.daily-driver-desktop/1 ]
+    author "dk"
 }
 
 record evidence-intake-project.office.notes-and-office-search/1 : work {

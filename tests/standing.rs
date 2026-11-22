@@ -1,6 +1,6 @@
 //! What the case-standing view may and may not say.
 
-use evidence_intake::{
+use gideon::{
     CaseId, CaseStanding, DemoFixture, ElementAssessment, ElementStanding, ProposedElementMapping,
     ProposedProposition, Store,
 };

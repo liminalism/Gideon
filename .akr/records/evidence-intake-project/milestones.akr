@@ -224,3 +224,58 @@ record evidence-intake-project.office.court-office-foundation/1 : milestone {
             """
     }
 }
+
+record evidence-intake-project.office.daily-driver-desktop/1 : milestone {
+    title "Daily-driver public defender desktop workspace on liminalkit, exprim, and rodio"
+    state active
+    scope [
+        path "Cargo.toml",
+        path "src/bin/evidence_desktop.rs",
+        path "src/export_html.rs",
+        path "src/gui/**",
+        path "src/intake_drop.rs",
+        path "tests/daily_workflow.rs"
+    ]
+    intent """
+        Make Evidence Intake usable day-to-day by a working public defender instead of DefenderData, without a browser/WebView runtime. Build a careful parallel migration behind feature `gui-liminal` (binary `evidence-desktop`, leaving `gui-winsafe` intact) using `liminalkit` for the cross-platform software-rendered UI, `exprim` for embedded pure-CPU PDF viewing with locator bounding-box highlights and instant zero-GPU text-layer intake, vendored `rfd` plus batched drag-and-drop (matching lege-process), and `rodio` (Symphonia) for embedded millisecond-seeking audio playback. Wire `office-core`'s lifecycle operations into an actionable Today/Court screen, a unified Client & Matter workspace, a global Ctrl+K office/conflict palette, and printable HTML briefs while preserving every kernel epistemic and structural-privilege invariant.
+        """
+    acceptance {
+        check courtroom-loop {
+            statement """
+                From the Today/Court screen a defender can view a docket row's full context, update custody or offer inline, log a courtroom outcome plus next setting in one action, satisfy deadlines, and jump directly into the matter workspace.
+                """
+            method command
+            command "cargo test --features gui-liminal --test daily_workflow courtroom_outcome_and_continue"
+        }
+        check drop-folder-and-viewers {
+            statement """
+                Dropping a mixed discovery folder or picking files via rfd registers originals immediately, extracts native PDF text layers via exprim as unreviewed without requiring a GPU broker, renders PDF pages with locator highlight boxes inside liminalkit, and plays audio with millisecond seeking via rodio.
+                """
+            method command
+            command "cargo test --features gui-liminal --test daily_workflow drop_folder_intake"
+        }
+        check no-json-or-uuid-review {
+            statement """
+                Verifying, reviewing, annotating, and linking passages to propositions or charge elements work through typed UI actions with automatic verbatim locator resolution when verified context is visible, never requiring manual JSON editing or UUID copy-pasting.
+                """
+            method command
+            command "cargo test --features gui-liminal --test daily_workflow verify_in_context"
+        }
+        check privilege-and-no-scoring {
+            statement """
+                Disclosable HTML and JSON exports structurally exclude all privileged tables, nothing in standing/packets/office views introduces scoring, and workspace tests plus strict clippy pass with both gui-winsafe and gui-liminal.
+                """
+            method command
+            command "cargo test --features gui-liminal --test daily_workflow disclosable_html_export"
+        }
+        check workspace-green {
+            statement """
+                Formatting, strict clippy, and all unit/integration tests pass for both existing features and gui-liminal without regressing gui-winsafe.
+                """
+            method command
+            command "cargo test --all-features"
+        }
+    }
+    after [ @evidence-intake-project.office.court-office-foundation/1 ]
+    author "dk"
+}

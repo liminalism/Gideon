@@ -11,7 +11,7 @@ use evidence_audio::{
     file_rms, format_locator, level_split, prepare_working_copy, transcript_to_batch, write_wav,
 };
 use evidence_audio::{MediaClass, classify, ffmpeg_available, media_type, open_media};
-use evidence_intake::{
+use gideon::{
     CaseId, ContentKind, DemoFixture, EdgeKind, ReviewState, SourceKind, Store, TemporalRelation,
 };
 use hound::{SampleFormat, WavSpec, WavWriter};

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use evidence_intake::{
+use gideon::{
     CaseId, ContentKind, ExtractionProvenance, NormalizedBatch, NormalizedContent,
     NormalizedSegment, NormalizedSource, ReviewState, SourceKind, TemporalRelation,
 };

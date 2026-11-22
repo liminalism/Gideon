@@ -1,6 +1,6 @@
 #![allow(missing_docs)]
 
-use evidence_intake::{
+use gideon::{
     AdvocacyKind, CaseId, DemoFixture, NodeKind, NodeRef, ProposedAdvocacyItem, ProposedAnnotation,
     ProposedBrief, Store,
 };

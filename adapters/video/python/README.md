@@ -1,6 +1,6 @@
 # Retired Python parity tools
 
-These scripts are not runtime backends for Evidence Intake. Live SigLIP and
+These scripts are not runtime backends for Gideon. Live SigLIP and
 Qwen inference is accepted only through the checksum-pinned `evidence-trt`
 broker. The Python implementations remain temporarily as offline benchmark
 oracles for TensorRT export parity and are not included in the Windows runtime

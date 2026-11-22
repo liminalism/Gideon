@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use evidence_audio::format_locator;
-use evidence_intake::{
+use gideon::{
     ContentKind, ExtractionProvenance, NormalizedBatch, NormalizedContent, NormalizedSegment,
     ReviewState,
 };

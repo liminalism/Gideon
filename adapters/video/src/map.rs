@@ -1,7 +1,7 @@
 //! Map scene cuts onto a kernel `NormalizedBatch`.
 
 use evidence_audio::{format_clock, format_locator};
-use evidence_intake::{
+use gideon::{
     CaseId, ContentKind, EdgeKind, ExtractionProvenance, NodeKind, NormalizedBatch,
     NormalizedContent, NormalizedEdge, NormalizedSegment, NormalizedSource, ReviewState,
     SourceKind, TemporalRelation,

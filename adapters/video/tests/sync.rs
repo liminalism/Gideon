@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use evidence_audio::DecodedAudio;
-use evidence_intake::{
+use gideon::{
     CaseId, DemoFixture, EdgeKind, NodeKind, ReviewState, Store, TemporalRelation,
 };
 use evidence_video::{

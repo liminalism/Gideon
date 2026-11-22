@@ -19,7 +19,7 @@ path = "src/bin/evidence-audio.rs"
 [dependencies]
 audio = "0.2.1"
 clap = { version = "4.6.2", features = ["derive"] }
-evidence-intake = { path = "../.." }
+gideon = { path = "../.." }
 evidence-adapter-protocol = { path = "../protocol" }
 evidence-trt = { path = "../../runtime/tensorrt" }
 hex = "0.4.3"
