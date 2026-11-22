@@ -2,10 +2,10 @@ akr-lock 0.1
 project evidence-intake-project
 
 build {
-    tool "akr 0.5.1"
+    tool "akr 0.8.0"
     grammar "0.1"
-    vocabulary "0.2"
-    source_graph "sha256:3641e9b0dee65cae35b33d2ce11670d0f34d769d44de4ca67b1d107b7d559e66"
+    vocabulary "0.3"
+    source_graph "sha256:da641a71977d9a63e8273f24bb8cef15c908e79d7c0c7c51b2bf41276c574913"
 }
 
 source ".akr/project.akr" {
@@ -24,18 +24,18 @@ source ".akr/records/evidence-intake-project/constraints.akr" {
 }
 
 source ".akr/records/evidence-intake-project/decisions.akr" {
-    hash "sha256:77642ef2ede209822572ea2257355d45b487a5bca997f4784aa17a0a08cbca1f"
-    records 14
+    hash "sha256:e20eaa95eed63a367ff1a4c81c06f717643801b898e7c6af8b22c0e70462018f"
+    records 15
 }
 
 source ".akr/records/evidence-intake-project/evidence.akr" {
-    hash "sha256:24c3daf5ec5002ec86c623ca0e6ffaded27fef21eab7ba35eb3b69ca79cc4a55"
-    records 117
+    hash "sha256:a4264b6c6e1b8e0c447d2b3dd084e75783956bed02cbfa0ef02a562ff975a6a5"
+    records 118
 }
 
 source ".akr/records/evidence-intake-project/milestones.akr" {
-    hash "sha256:7ea30f0a7618dfe1679cd60a41d6bfd843389368ddb3190d521d824848e05761"
-    records 3
+    hash "sha256:2d3a3b37750a25ccbc5f240337476dd64a962e8a5559fcef5526333667411fc4"
+    records 4
 }
 
 source ".akr/records/evidence-intake-project/observations.akr" {
@@ -54,8 +54,8 @@ source ".akr/records/evidence-intake-project/questions.akr" {
 }
 
 source ".akr/records/evidence-intake-project/work.akr" {
-    hash "sha256:4d3e427c50f4f92d4c53697d95461c8f4b27510b69aa1a99c9fee979d520f30d"
-    records 50
+    hash "sha256:9d19845d983d5a9b1f8625bc28379aaf7d6006e4dbab3b195dec18a0acbc8819"
+    records 54
 }
 
 resolution @evidence-intake-project.assembly.candidate-rules/1 {
@@ -831,6 +831,11 @@ seal @evidence-intake-project.evidence.court-office-pane-split-20260830/1 {
     hash "sha256:4ace87596d0a4779315e71d0b3ed1114ef012d70b35c64aaa74e9238a59c3ed1"
 }
 
+seal @evidence-intake-project.evidence.daily-driver-desktop-verification-20261122/1 {
+    state verified
+    hash "sha256:73a2d09bdfc3bf94a4a4bf88a26639eea2b8fab23d9fa3e923648e48518cf66c"
+}
+
 seal @evidence-intake-project.evidence.docket-first-court-pane-20260830/1 {
     state verified
     hash "sha256:eb72aba43d003a012b81e678f41f28c81baac346f47e5e9f2c94fb5b7fddd3ed"
@@ -1339,6 +1344,16 @@ seal @evidence-intake-project.office.court-office-foundation/1 {
 seal @evidence-intake-project.office.court-office-gui/1 {
     state completed
     hash "sha256:d43f1d925eb9e18fcfd2bacc2da573d04a06241807d2be6644430712501f1ecb"
+}
+
+seal @evidence-intake-project.office.daily-driver-desktop/1 {
+    state active
+    hash "sha256:8ffe46e5d5afa32c9e4ab010d320ea183241bc1ad2871e4936e8a8b2bd745fc2"
+}
+
+seal @evidence-intake-project.office.desktop-app-layer/1 {
+    state completed
+    hash "sha256:8cdadad82fd3dc4de513a4e01d90c00e387a29b5de45132fec76f08800d7edd2"
 }
 
 seal @evidence-intake-project.office.entry-forms/1 {

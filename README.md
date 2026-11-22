@@ -1,205 +1,107 @@
 # Gideon
 
-Gideon is a program for public defenders.
-The program keeps a case file on your computer.
-It does not send case data to a network.
+**Gideon** (`v0.2.0`) is an open-source, local-first case and evidence workspace for public defenders.
+It keeps your case files, discovery, and office calendar on your own computer and never sends case data over a network.
 
-The program helps you put evidence in order.
-It keeps different accounts of the same event.
-It does not decide which account is true.
+Gideon helps you put discovery in order without flattening it.
+It keeps competing accounts of the same event side by side, ties every claim back to an exact locator in the original file, and keeps attorney work product structurally separate from disclosable records.
 
-A person does the legal work.
-The program records the work and shows how the material is connected.
+## What Gideon does
 
-## What the program does
-
-The program stores originals and the text that came from them.
-Each piece of text has an exact locator in the original.
-A locator is a page, a paragraph, or a time in a recording.
+Gideon stores originals alongside extracted text and media indexes.
+Every piece of extracted content carries an exact locator in the original: a page and bounding box, a paragraph, or a millisecond timestamp in an audio/video recording.
 
 You can:
 
-- Open a case and record each production of discovery
-- Keep statements, observations, document text, and gaps in recordings
-- Keep people, objects, and places as separate records
-- Write a proposition that stays contested
-- Link evidence to a proposition and give a written reason
-- Record a charge with its statutory elements
-- Map a proposition to an element as support, opposition, uncertain, or excluded
-- Search the extracted text and get the locator of each hit
-- Export a source-linked case file
-- Run analyzers that propose a relationship or report a gap
-- Review machine output and human writing in one queue.
+- **Manage your daily court docket** — view today's settings, overdue/upcoming deadlines, client custody/offer/contact posture, and log courtroom outcomes + next dates in one action
+- **Run global search & conflict checks (`Ctrl+K`)** — search across clients, docket numbers, phone numbers, and notes, with conservative cross-case name-mention prompts
+- **Drop in discovery folders or files** — batch-ingest PDFs (with instant pure-CPU native text-layer extraction via `exprim`), audio recordings, and video files without needing a GPU
+- **Inspect originals in-place** — view PDF pages with highlighted locator boxes and play/seek audio recordings to the exact millisecond inside the Matter workspace
+- **Preserve competing accounts** — keep witness statements, police reports, recordings, and client accounts in separate timeline lanes
+- **Build source-linked defense analysis** — write contested propositions, link evidence with written rationales, map propositions to statutory charge elements (`supports`, `opposes`, `uncertain`, `excluded`), and inspect standing/gaps
+- **Review machine & human work in one queue** — verify passages against the original (`Rule 17` locator enforcement) and classify speech/document forms in the Enrichment Sweep
+- **Export safely** — generate one-click printable HTML or canonical JSON for either a **disclosable** export (which never reads privileged tables) or a complete **work-file** export.
 
-The program also keeps a separate office file.
-The office file holds clients, matters, courts, settings, deadlines, and notes.
+Gideon also keeps a separate office database (`office.sqlite` beside `evidence.sqlite`) for clients, matters, courts, appearances, deadlines, and append-only notes.
+The two databases do not share a transaction, and `office-core` cannot open the evidence store—preserving the privilege boundary between office administration and attorney work product.
 
-On Windows, a graphical program shows the same case file.
-The Court pane shows the day in court.
-The Office pane shows the evidence work for a matter.
+Two hand-authored demonstration cases are built in:
 
-The program includes two demonstration cases:
+- **Vehicle Stop** (`case-vehicle-stop-001`)
+- **Hit-and-Run** (`case-hit-run-001`)
 
-- A vehicle stop
-- A hit-and-run.
+These cases include clock disagreements, superseding reports, conflicting witness accounts, an interrupted recording, missing referenced evidence, and a charged offense alongside a lesser offense.
 
-These cases contain clock disagreement, a later report that replaces an earlier one, and witness accounts that do not agree.
-They also contain an interrupted recording, missing evidence that a source refers to, and a charged offense next to a lesser offense.
+## What Gideon does not do
 
-## What the program does not do
+Gideon does not conclude a case or tell you the answer.
 
-The program does not conclude the case.
-It does not tell you the answer.
-
-| The program does not | Why |
+| Gideon does not | Why |
 | --- | --- |
-| Calculate a truth score or a confidence score for a proposition | Supporting evidence and evidence that contradicts it can exist together. A number hides that fact. |
-| Mark evidence as admissible or not for the whole case | Admissibility depends on purpose, foundation, and a ruling. That work belongs to the defender. |
-| Merge two person records because the names look the same | Two people can share a name. A named person must decide. |
-| Replace a device time or a spoken time with a normalized time | Raw time is the original. A normalized time is a hypothesis that a person can review. |
-| Collapse timeline lanes into one official sequence | A recording, a witness, a police report, and a client account can disagree. The program keeps each lane. |
-| Let a machine mark a record as reviewed or verified | Only a named person can do that. Machine output starts as `suggested`. |
-| Treat a proposition that you write as already checked | Authoring is not review. Written work enters `unreviewed` and waits in the same queue. |
-| Show privileged work in a disclosable export | Attorney analysis is not discovery. The export does not read those tables. |
-| Do OCR, speech recognition, or video analysis in the evidence store | Those steps are separate adapter programs. The store receives their output. |
-| Connect to Axon, a prosecutor portal, or another discovery platform | The program reads files that you already have. It does not log in to a platform. |
+| Calculate a truth score or confidence score for a proposition | Supporting and contradicting evidence can coexist. A number hides that fact. |
+| Mark evidence as admissible or inadmissible for the whole case | Admissibility depends on purpose, foundation, and a ruling. That judgment belongs to the defender. |
+| Merge two person records because names look similar | Two people can share a name. A named person must decide. |
+| Replace a device time or spoken time with a normalized time | Raw time is the original; a normalized time is a reviewable hypothesis. |
+| Collapse timeline lanes into one official sequence | A recording, a witness, a police report, and a client account can disagree. Gideon keeps each lane. |
+| Let a machine mark a record as reviewed or verified | Only a named person can verify. Machine output enters as `suggested`. |
+| Treat authored propositions as already checked | Authoring is not review. Written work enters `unreviewed` and waits in the same queue. |
+| Show privileged work in a disclosable export | Attorney analysis is not discovery. Disclosable exports never read privileged tables. |
+| Do OCR, speech recognition, or video analysis in the core store | Those steps live in separate optional adapters; the store only ingests their output. |
+| Connect to Axon, prosecutor portals, or cloud platforms | Gideon reads local files you already have. It never logs into external platforms. |
 | Do billing, e-filing, legal research, or AI drafting | Those tasks are out of scope. |
 
-The standing view reports structure, not a verdict.
-It can show that one source carries an element, that nobody opened the original, or that a gap touches a charge.
-It does not say that an element is weak, and it does not estimate an outcome.
+The standing view reports **structure**, not a verdict—for example, that a sole source carries an element, that nobody has verified the original, or that a recording gap touches a charge.
 
-## Parts of the program
+## Parts of the workspace
 
-The repository has these parts:
-
-- `evidence` — the command program for the evidence file and the office file
+- `gideon` — the CLI for the evidence store (`evidence.sqlite`) and office store (`office.sqlite`)
 - `gideon-desktop` — the cross-platform `liminalkit` daily-driver desktop workspace (`--features gui-liminal`, with embedded `exprim` PDF viewer and `rodio` audio player)
-- `office-core` — the office library (clients, matters, calendar, notes)
-- `evidence-document`, `evidence-audio`, `evidence-video` — optional adapters
-- `evidence-trt-broker` — optional local inference broker for the adapters
-- `evidence-trt-phonon-worker` — the broker's default speech worker, Phonon-2 on the CPU.
+- `office-core` — the isolated office library (clients, matters, calendar, immutable-authorship notes)
+- `evidence-document`, `evidence-audio`, `evidence-video` — optional local intake adapters
+- `evidence-trt-broker`, `evidence-trt-phonon-worker` — optional local inference broker and CPU speech worker.
 
-The evidence file is `evidence.sqlite` by default.
-The office file is `office.sqlite` beside it.
-The two files do not share a transaction.
-The office library cannot open the evidence file.
-This boundary keeps attorney work product out of the office views.
+## Prerequisites
 
-## What you need
+- [Rust](https://rustup.rs) (nightly toolchain pinned in `rust-toolchain.toml`)
+- A C compiler (for bundled SQLite)
+- On Windows: Visual Studio Build Tools with C++
 
-You need:
+You do **not** need a system SQLite package, WebView/Chromium, or a GPU to build or run `gideon` or `gideon-desktop`.
+A GPU and TensorRT runtime are only needed if you run the optional OCR or video adapters.
 
-- [Rust](https://rustup.rs) (the project file selects nightly)
-- A C compiler, because the build compiles SQLite
-- Linux or Windows for the command program
-- Windows for the graphical program
-- Visual Studio Build Tools with C++ on Windows.
+## Building & running
 
-You do not need a system SQLite package.
-You do not need a GPU to build or operate the command program.
-A GPU and a TensorRT package are necessary only when you run the adapters that do OCR or video analysis.
-Speech recognition runs on the CPU: the default model is Phonon-2 (`FermionResearch/Phonon-2`), a 164 MB English-only model that is lighter and faster than Whisper.
+### Desktop workspace (`gideon-desktop`)
 
-## How to build the command program
+```sh
+cargo build --profile debug-release --features gui-liminal --bin gideon-desktop
+```
 
-Do these steps:
+Run it against the default database (`evidence.sqlite`, with `office.sqlite` beside it) or pass a custom path:
 
-1. Install `rustup` from <https://rustup.rs>.
-2. Open a terminal in the project directory.
-3. Build the daily test binary.
+```sh
+./target/debug-release/gideon-desktop
+./target/debug-release/gideon-desktop /path/to/case.sqlite
+```
+
+Key desktop workflows:
+
+- **Today (Court):** daily docket, overdue/upcoming deadlines, live client/custody/offer/contact panel, and 1-click **Log Outcome & Next Setting**.
+- **Global Search & Conflict Check (`Ctrl+K`):** searches clients, docket numbers, phone numbers, and notes, and surfaces conservative cross-case name mentions.
+- **Unified Matter Workspace:**
+  - *File & Notes* — chronological notes with append-only revisions
+  - *Discovery & Viewer* — drag-and-drop folders or files anywhere, arrival summary cards, searchable passages, embedded pure-CPU `exprim` PDF viewer with locator highlight boxes, embedded `rodio` audio player with millisecond seeking, video still strips, and 1-click Verify/Review/Link actions
+  - *Case Analysis* — zero-JSON charges, evidence links, privileged issues, standing/gaps, and competing timelines
+  - *Brief & Export* — one-click printable HTML or canonical JSON (disclosable or work-file).
+- **Enrichment Sweep:** keyboard-driven passage classification beside the live embedded PDF viewer.
+
+### Command-line interface (`gideon`)
 
 ```sh
 cargo build --profile debug-release --bin gideon
 ```
 
-The binary is `target/debug-release/gideon`.
-On Windows the name is `gideon.exe`.
-
-4. Build the release binary when you want the smaller program.
-
-```sh
-cargo build --profile release-final --bin gideon
-```
-
-The binary is `target/release-final/gideon`.
-
-`debug-release` is the daily build.
-It uses release speed and keeps debug data.
-`release-final` is the ship build.
-It uses link-time optimization and strips debug data.
-The compile time is longer.
-
-You can also start a command without a build first:
-
-```sh
-cargo run --bin gideon -- init
-```
-
-Always name the binary with `--bin gideon`.
-The repository has more than one binary.
-
-## How to build the desktop workspace (`gideon-desktop`)
-
-The daily-driver desktop workspace uses `liminalkit` (zero WebView/Chromium overhead), `exprim` (embedded pure-CPU PDF page viewer + instant native text-layer extraction), and `rodio` (embedded seekable audio player).
-
-```powershell
-cargo build --profile debug-release --features gui-liminal --bin gideon-desktop
-```
-
-Start it with an optional database path (defaults to `evidence.sqlite` in your local app-data folder, matching `evidence`):
-
-```powershell
-.\target\debug-release\gideon-desktop.exe evidence.sqlite
-```
-
-Key daily workflows:
-
-- **Today (Court):** docket, overdue/upcoming deadlines, live right-hand client/custody/offer/contact panel, and 1-click **Log Outcome & Next Setting**.
-- **Global Search & Conflict Check (`Ctrl+K`):** searches clients, docket numbers, phone numbers, notes, and surfaces conservative cross-case name mentions.
-- **Unified Matter Workspace:** File & Notes, Discovery & Embedded Viewer (drag-and-drop folders or files anywhere), Case Analysis (zero-JSON charges, evidence links, privileged issues, standing/gaps), and Brief & Export (one-click printable HTML or canonical JSON).
-
-## How to build the adapters (optional)
-
-The adapters are separate programs.
-You do not need them to open a demo case or to write review decisions.
-
-```sh
-cargo build --profile debug-release -p evidence-document --bin evidence-document
-cargo build --profile debug-release -p evidence-audio --bin evidence-audio
-cargo build --profile debug-release -p evidence-video --bin evidence-video
-cargo build --profile debug-release -p evidence-trt --bin evidence-trt-broker
-cargo build --profile debug-release -p evidence-trt --bin evidence-trt-phonon-worker
-```
-
-On Windows, a packaged TensorRT runtime and model packs are also necessary for OCR and video.
-See `runtime/tensorrt/README.md` and `scripts/package_windows_tensorrt.ps1`.
-
-The speech pack needs no GPU.
-Download Phonon-2, install the `fermion-research` engine, and build the checksummed pack:
-
-```sh
-hf download FermionResearch/Phonon-2 --local-dir Phonon-2
-pip install fermion-research
-./target/debug-release/evidence-trt-phonon-worker pack \
-  --weights Phonon-2 --engine "$(command -v fermion)" --out models/phonon-2
-```
-
-`pack` refuses weights whose SHA-256 differs from the published archive, so a pack always names the exact bytes it transcribes with.
-Phonon-2 transcribes English only and does not label speakers.
-Speaker hypotheses on stereo recordings still come from the audio adapter's channel analysis.
-
-An adapter writes a `NormalizedBatch` JSON document.
-The command program imports that document.
-The evidence store does not run the model.
-
-## How to start with a demo case
-
-The command program prints JSON.
-
-1. Create or migrate the evidence file.
-2. Load a demonstration case.
-3. Open the standing view.
+Quick start with a built-in demo case:
 
 ```sh
 ./target/debug-release/gideon init
@@ -207,35 +109,22 @@ The command program prints JSON.
 ./target/debug-release/gideon view case-hit-run-001 standing
 ```
 
-For the vehicle-stop case:
+For the vehicle-stop demo case:
 
 ```sh
 ./target/debug-release/gideon seed vehicle-stop
-./target/debug-release/gideon view case-vehicle-stop-001 standing
 ```
 
-`seed` is safe to run more than one time.
-Open `standing` first.
-That view shows what each charge element rests on.
+Use `--database PATH` (and optionally `--office-database PATH`) before any subcommand to target a different SQLite file.
 
-To use a different evidence file, put `--database PATH` before the subcommand:
-
-```sh
-./target/debug-release/gideon --database /path/to/case.sqlite init
-```
-
-Git ignores SQLite files.
-
-## Daily commands
-
-Show all commands:
+## Daily CLI commands
 
 ```sh
 ./target/debug-release/gideon --help
 ./target/debug-release/gideon view --help
 ```
 
-### Cases and productions
+### Cases & productions
 
 ```sh
 ./target/debug-release/gideon new-case --name "State v. Hall" --reference PD-2026-0900
@@ -257,8 +146,7 @@ Show all commands:
 ./target/debug-release/gideon view CASE_ID offenses
 ```
 
-Other views take an extra identifier (`witness`, `proposition`, `brief`, `notes`, `work-history`).
-See [`docs/standing.md`](docs/standing.md).
+Additional views (`witness`, `proposition`, `brief`, `notes`, `work-history`) take an extra identifier. See [`docs/standing.md`](docs/standing.md).
 
 ### Search, suggestions, review, and export
 
@@ -271,12 +159,9 @@ See [`docs/standing.md`](docs/standing.md).
 ./target/debug-release/gideon export CASE_ID --audience work-file
 ```
 
-`export` without `--audience` is the disclosable file.
-That file never reads privileged tables.
-`--audience work-file` is the defense team's complete file.
-See [`docs/export.md`](docs/export.md), [`docs/search.md`](docs/search.md), [`docs/review-workflow.md`](docs/review-workflow.md), and [`docs/suggestions.md`](docs/suggestions.md).
+`export` defaults to the **disclosable** file (never reading privileged tables); `--audience work-file` produces the defense team's complete file. See [`docs/export.md`](docs/export.md), [`docs/search.md`](docs/search.md), [`docs/review-workflow.md`](docs/review-workflow.md), and [`docs/suggestions.md`](docs/suggestions.md).
 
-### Authoring
+### Authoring & ingest
 
 ```sh
 ./target/debug-release/gideon author CASE_ID proposition --text "Morgan did not perceive the impact." --author "A. Reyes"
@@ -285,24 +170,10 @@ See [`docs/export.md`](docs/export.md), [`docs/search.md`](docs/search.md), [`do
   --to-kind proposition --to PROPOSITION_ID \
   --rationale "Morgan disputes awareness of any impact." \
   --author "A. Reyes"
-```
-
-Every link needs a written rationale.
-See [`docs/authoring.md`](docs/authoring.md).
-
-### Import
-
-```sh
 ./target/debug-release/gideon ingest CASE_ID batch.json
 ```
 
-The case identifier in the command must match the case identifier in the batch.
-See [`docs/normalized-input.md`](docs/normalized-input.md).
-
-## The office
-
-The office commands operate on `office.sqlite`.
-They do not open the evidence file, except `docket` and `matter show`.
+### Office commands
 
 ```sh
 ./target/debug-release/gideon office init
@@ -311,58 +182,50 @@ They do not open the evidence file, except `docket` and `matter show`.
 ./target/debug-release/gideon office --help
 ```
 
-Use `--office-database PATH` to select a different office file.
+## Optional adapters & local inference
 
-A note in the office is append-only.
-An edit writes a new version.
-The earlier version stays readable.
-A named person must set the acting user before office writes.
+The adapters are separate binaries that emit `NormalizedBatch` JSON for `gideon ingest`:
 
-## The Windows program
+```sh
+cargo build --profile debug-release -p evidence-document --bin evidence-document
+cargo build --profile debug-release -p evidence-audio --bin evidence-audio
+cargo build --profile debug-release -p evidence-video --bin evidence-video
+cargo build --profile debug-release -p evidence-trt --bin evidence-trt-broker
+cargo build --profile debug-release -p evidence-trt --bin evidence-trt-phonon-worker
+```
 
-The window has two panes.
+Audio transcription uses the CPU-only **Phonon-2** English pack (`evidence-trt-phonon-worker`) with no GPU required:
 
-- **Court** — one row for each court setting on the selected day
-- **Office** — the evidence views for the selected matter.
+```sh
+hf download FermionResearch/Phonon-2 --local-dir Phonon-2
+pip install fermion-research
+./target/debug-release/evidence-trt-phonon-worker pack \
+  --weights Phonon-2 --engine "$(command -v fermion)" --out models/phonon-2
+```
 
-`Ctrl+Shift+K` opens Court.
-`Ctrl+Shift+O` opens Office.
+For OCR and video TensorRT packs on Windows, see [`runtime/tensorrt/README.md`](runtime/tensorrt/README.md) and [`scripts/package_windows_tensorrt.ps1`](scripts/package_windows_tensorrt.ps1).
 
-In Office, choose a case.
-Then open a view: standing, discovery, elements, timeline, issues, review, search, collation, packet, digest, or export.
-The lower panel is for named review, intake of a normalized batch, and authoring.
-`Alt` plus the underlined letter starts the matching command.
-Each view also has a `Ctrl` shortcut.
-
-The safe export is disclosable.
-The work-file export is a separate action.
-
-Enrichment Sweep (`Alt+X` or `Ctrl+E`) is where a person classifies a passage.
-An adapter cannot say if a sentence is an assertion, a quotation, or a report of another person's words.
-A person does that work.
-See [`docs/enrichment.md`](docs/enrichment.md).
-
-## Tests and checks
+## Tests & checks
 
 ```sh
 cargo fmt --check
-cargo clippy --lib --bins --all-features -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --all-features
 ```
 
 ## License
 
-The license is AGPL-3.0-or-later.
+AGPL-3.0-or-later.
 
-## More reading
+## Further reading
 
-- [`docs/domain-rules.md`](docs/domain-rules.md) — the rules that constrain the program
+- [`docs/domain-rules.md`](docs/domain-rules.md) — rules that constrain the program
 - [`docs/standing.md`](docs/standing.md) — what each charge element rests on
-- [`docs/review-workflow.md`](docs/review-workflow.md) — review states and what each decision costs
-- [`docs/authoring.md`](docs/authoring.md) — how a person writes into the case
-- [`docs/export.md`](docs/export.md) — disclosable export and work-file export
+- [`docs/review-workflow.md`](docs/review-workflow.md) — review states and verification rules
+- [`docs/authoring.md`](docs/authoring.md) — writing propositions and links into a case
+- [`docs/export.md`](docs/export.md) — disclosable vs. work-file export
 - [`docs/search.md`](docs/search.md) — full-text search
-- [`docs/suggestions.md`](docs/suggestions.md) — the analyzers
-- [`docs/normalized-input.md`](docs/normalized-input.md) — the adapter input contract
+- [`docs/suggestions.md`](docs/suggestions.md) — deterministic analyzers
+- [`docs/normalized-input.md`](docs/normalized-input.md) — adapter input contract
 - [`docs/enrichment.md`](docs/enrichment.md) — the enrichment sweep
-- [`collation-first-plan.md`](collation-first-plan.md) — the design thesis
+- [`collation-first-plan.md`](collation-first-plan.md) — design thesis
