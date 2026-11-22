@@ -74,7 +74,7 @@ It does not say that an element is weak, and it does not estimate an outcome.
 The repository has these parts:
 
 - `evidence` — the command program for the evidence file and the office file
-- `evidence-gui` — the Windows graphical program
+- `evidence-desktop` — the cross-platform `liminalkit` daily-driver desktop workspace (`--features gui-liminal`, with embedded `exprim` PDF viewer and `rodio` audio player)
 - `office-core` — the office library (clients, matters, calendar, notes)
 - `evidence-document`, `evidence-audio`, `evidence-video` — optional adapters
 - `evidence-trt-broker` — optional local inference broker for the adapters
@@ -139,34 +139,25 @@ cargo run --bin evidence -- init
 Always name the binary with `--bin evidence`.
 The repository has more than one binary.
 
-## How to build the Windows program
+## How to build the desktop workspace (`evidence-desktop`)
 
-Do this build on Windows:
-
-```powershell
-cargo build --profile debug-release --features gui-winsafe --bin evidence-gui
-```
-
-The binary is `target/debug-release/evidence-gui.exe`.
-
-For the ship build:
+The daily-driver desktop workspace uses `liminalkit` (zero WebView/Chromium overhead), `exprim` (embedded pure-CPU PDF page viewer + instant native text-layer extraction), and `rodio` (embedded seekable audio player).
 
 ```powershell
-cargo build --profile release-final --features gui-winsafe --bin evidence-gui
+cargo build --profile debug-release --features gui-liminal --bin evidence-desktop
 ```
 
-Start the program with the evidence file as the first argument:
+Start it with an optional database path (defaults to `evidence.sqlite` in your local app-data folder, matching `evidence`):
 
 ```powershell
-.\target\debug-release\evidence-gui.exe evidence.sqlite
+.\target\debug-release\evidence-desktop.exe evidence.sqlite
 ```
 
-If you omit the argument, the program opens `evidence.db`.
-The command program opens `evidence.sqlite` by default.
-Give the same path to both programs.
+Key daily workflows:
 
-This feature compiles on Linux, but the Linux binary only prints a message.
-There is no Linux graphical program.
+- **Today (Court):** docket, overdue/upcoming deadlines, live right-hand client/custody/offer/contact panel, and 1-click **Log Outcome & Next Setting**.
+- **Global Search & Conflict Check (`Ctrl+K`):** searches clients, docket numbers, phone numbers, notes, and surfaces conservative cross-case name mentions.
+- **Unified Matter Workspace:** File & Notes, Discovery & Embedded Viewer (drag-and-drop folders or files anywhere), Case Analysis (zero-JSON charges, evidence links, privileged issues, standing/gaps), and Brief & Export (one-click printable HTML or canonical JSON).
 
 ## How to build the adapters (optional)
 
@@ -355,14 +346,8 @@ See [`docs/enrichment.md`](docs/enrichment.md).
 
 ```sh
 cargo fmt --check
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --lib --bins --all-features -- -D warnings
 cargo test --all-features
-```
-
-On Windows, include the graphical program:
-
-```powershell
-cargo test --all-features --features gui-winsafe
 ```
 
 ## License

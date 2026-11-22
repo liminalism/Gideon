@@ -10,10 +10,12 @@ mod coordinator;
 mod enrichment;
 mod error;
 mod export;
+mod export_html;
 mod fixture;
 pub mod gui;
 mod ingest;
 mod intake;
+mod intake_drop;
 mod interpretation;
 mod model;
 mod office;
@@ -43,12 +45,18 @@ pub use error::{Error, Result};
 pub use export::{
     CaseExport, ExportAudience, ExportedProposition, ExportedWorkProduct, UnsupportedProposition,
 };
+pub use export_html::{render_disclosable_html, render_work_file_html};
 pub use fixture::DemoFixture;
 pub use ingest::{
     ExtractionProvenance, IndexedKeyframe, KeyframeIndex, NormalizedBatch, NormalizedContent,
     NormalizedEdge, NormalizedSegment, NormalizedSource,
 };
 pub use intake::{IntakeArtifact, IntakeJob, IntakeJobState, NewIntakeJob, SourceLocation};
+pub use intake_drop::{
+    CrossCaseEntityMatch, DiscoveryDropPlan, DropFileReport, DropIntakeOutcome, DropModality,
+    ProductionArrivalSummary, ScannedDropFile, hash_original, ingest_drop_plan,
+    scan_discovery_paths,
+};
 pub use interpretation::{
     ContentForm, ContentInterpretation, EffectiveInterpretation, InterpretationBatch,
     InterpretationTarget, Materiality, PerceptionBasis, ProposedContentGroup,

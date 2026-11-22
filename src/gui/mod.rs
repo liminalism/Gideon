@@ -1,9 +1,8 @@
 //! Platform-neutral application layer for native evidence workspaces.
 //!
 //! Frontends own widgets and event loops; this module owns case selection and
-//! translates user operations into the kernel's typed API. A Windows frontend
-//! is available behind `gui-winsafe`; a future Linux frontend can call the same
-//! [`Workspace`] methods without depending on Win32.
+//! translates user operations into the kernel's typed API. The cross-platform
+//! `liminalkit` desktop shell is available behind `gui-liminal`.
 
 use std::fmt::{self, Write as _};
 use std::fs;
@@ -12,28 +11,34 @@ use std::path::{Path, PathBuf};
 use evidence_adapter_protocol::{AdapterJobRequest, AdapterResultManifest};
 use office_core::{
     AppearanceType, COMMON_LANGUAGES, CivilDate, ClientProfile, ContactKind, CustodyState,
-    DeadlineOrigin, DeadlineRow, MatterProfile, MatterStatus, NoteScope, OfferState, OfficeFixture,
-    PossiblePerson, ProposedAppearance, ProposedClient, ProposedClientContact, ProposedCourt,
-    ProposedDeadline, ProposedMatter, ProposedNote, Sex, UpcomingDeadlines,
+    DeadlineOrigin, DeadlineRow, MatterProfile, MatterStatus, NoteEntry, NoteScope, OfferState,
+    OfficeFixture, OfficeSearchHit, PossiblePerson, ProposedAppearance, ProposedClient,
+    ProposedClientContact, ProposedCourt, ProposedDeadline, ProposedMatter, ProposedNote, Sex,
+    UpcomingDeadlines,
 };
 use serde::Serialize;
 
 use crate::{
-    AuthoredEntity, CaseDigest, CaseId, CaseStanding, CollationEntry, CollationIndex, ContentForm,
-    ContentInterpretation, CourtDocket, DemoFixture, DocketRow, EnrichmentField, EnrichmentPassage,
-    EnrichmentSession, EnrichmentSource, EnrichmentValue, EntityCandidate, EntityKind,
-    ExportAudience, IntakeArtifact, IntakeJob, InterpretationBatch, InterpretationTarget,
-    KeyframeHit, Materiality, NewIntakeJob, NodeKind, NodeRef, NormalizedBatch, OfficeDesk,
-    OpenedProduction, PendingInput, PerceptionBasis, PreviewDescriptor, ProposedAdvocacyItem,
-    ProposedAnnotation, ProposedBrief, ProposedCase, ProposedCharge, ProposedContentGroup,
-    ProposedElementMapping, ProposedEntity, ProposedInterpretation, ProposedLink,
-    ProposedOccurrence, ProposedProduction, ProposedProposition, ProposedSourceProfile,
-    PropositionPacket, ReviewDecision, ReviewState, ReviewTarget, SourceLocation, SourceProfile,
-    Store, SuggestionKind, TemporalStance, TimeEntry, TimelineEntry, WitnessStatement,
+    AdvocacyKind, AuthoredCharge, AuthoredElementMapping, AuthoredEntity, AuthoredLink,
+    AuthoredProposition, CaseDigest, CaseId, CaseStanding, CollationEntry, CollationIndex,
+    ContentForm, ContentInterpretation, CourtDocket, CrossCaseEntityMatch, DemoFixture,
+    DiscoveryDropPlan, DiscoveryItem, DocketRow, DropIntakeOutcome, EdgeKind, ElementAssessment,
+    ElementRow, EnrichmentField, EnrichmentPassage, EnrichmentSession, EnrichmentSource,
+    EnrichmentValue, EntityCandidate, EntityKind, ExportAudience, IntakeArtifact, IntakeJob,
+    InterpretationBatch, InterpretationTarget, IssueWorkspace, KeyframeHit, Materiality,
+    NewIntakeJob, NodeKind, NodeRef, NormalizedBatch, OfficeDesk, OpenedProduction, Overview,
+    PendingInput, PerceptionBasis, PreviewDescriptor, ProductionArrivalSummary,
+    ProposedAdvocacyItem, ProposedAnnotation, ProposedBrief, ProposedCase, ProposedCharge,
+    ProposedContentGroup, ProposedElementMapping, ProposedEntity, ProposedInterpretation,
+    ProposedLink, ProposedOccurrence, ProposedProduction, ProposedProposition,
+    ProposedSourceProfile, PropositionPacket, ReviewDecision, ReviewEvent, ReviewQueueItem,
+    ReviewState, ReviewTarget, SearchHit, SourceLocation, SourceProfile, Store, SuggestionKind,
+    TemporalStance, TimeEntry, TimelineEntry, WitnessStatement, WorkProductVersion,
+    ingest_drop_plan, render_disclosable_html, render_work_file_html, scan_discovery_paths,
 };
 
-#[cfg(all(feature = "gui-winsafe", target_os = "windows"))]
-pub mod winsafe;
+#[cfg(feature = "gui-liminal")]
+pub mod liminal;
 
 /// Result returned by the frontend-neutral application layer.
 pub type GuiResult<T> = std::result::Result<T, GuiError>;
@@ -1688,6 +1693,845 @@ impl Workspace {
         })?;
         formatted(&note)
     }
+
+    // ----- daily-driver lifecycle & structured read models ------------------
+
+    /// Default database path shared by the CLI and desktop shells.
+    pub fn default_database_path() -> PathBuf {
+        PathBuf::from("evidence.sqlite")
+    }
+
+    /// Active user display name, required for attributed writes.
+    pub fn require_acting_name(&self) -> GuiResult<String> {
+        self.acting_user
+            .as_ref()
+            .map(|user| user.display_name.clone())
+            .ok_or_else(no_acting_user)
+    }
+
+    /// Selects the single known office user automatically if exactly one exists
+    /// and no acting user has been set yet, reducing per-session ceremony.
+    pub fn auto_select_single_user(&mut self) -> GuiResult<Option<ActingUser>> {
+        if let Some(user) = &self.acting_user {
+            return Ok(Some(user.clone()));
+        }
+        let users = self.office_users().unwrap_or_default();
+        if users.len() == 1 {
+            let (id, display_name, role) = users[0].clone();
+            let active = ActingUser {
+                id,
+                display_name,
+                role,
+            };
+            self.acting_user = Some(active.clone());
+            return Ok(Some(active));
+        }
+        Ok(None)
+    }
+
+    /// Returns the loaded court docket for the selected day.
+    pub fn docket(&self) -> Option<&CourtDocket> {
+        self.docket.as_ref()
+    }
+
+    /// Returns the loaded overdue and upcoming deadlines for the selected day.
+    pub fn upcoming_deadlines(&self) -> Option<&UpcomingDeadlines> {
+        self.deadlines.as_ref()
+    }
+
+    /// Returns structured detail behind one docket row for interactive UIs.
+    ///
+    /// Privileged analysis is never read by this path.
+    pub fn court_detail_view(&self, index: usize) -> GuiResult<CourtDetailView> {
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        let docket = self
+            .docket
+            .as_ref()
+            .ok_or_else(|| GuiError::new("No day is loaded."))?;
+        let row = docket
+            .rows
+            .get(index)
+            .ok_or_else(|| GuiError::new(format!("row {index} is not on this docket")))?;
+
+        let client = office.store().client_profile(&row.entry.client_id)?;
+        let linked = office.store().linked_entities(&row.entry.client_id)?;
+        let setting_notes = office
+            .store()
+            .notes_for(NoteScope::Appearance, &row.entry.id)?;
+        let mut matters = Vec::with_capacity(row.entry.matters.len());
+        for line in &row.entry.matters {
+            let matter = office.store().matter_profile(&line.id)?;
+            let standing = match matter.evidence_case_id.as_deref() {
+                Some(case_id) => match self.store.case_standing(&CaseId(case_id.to_owned())) {
+                    Ok(standing) => Some(standing),
+                    Err(crate::Error::NotFound { .. }) => None,
+                    Err(other) => return Err(other.into()),
+                },
+                None => None,
+            };
+            let mut witnesses = Vec::new();
+            if let Some(case_id) = matter.evidence_case_id.as_deref() {
+                let case = CaseId(case_id.to_owned());
+                for entity_id in linked
+                    .iter()
+                    .filter(|(linked_case, _)| linked_case == case_id)
+                    .map(|(_, entity_id)| entity_id)
+                {
+                    if let Ok(rows) = self.store.witness_dossier(&case, entity_id) {
+                        witnesses.extend(rows);
+                    }
+                }
+            }
+            matters.push(MatterDetailView {
+                matter,
+                standing,
+                witnesses,
+            });
+        }
+
+        Ok(CourtDetailView {
+            appearance_id: row.entry.id.clone(),
+            date: row.entry.date.clone(),
+            weekday: docket.day.weekday.clone(),
+            time: row.entry.time.clone(),
+            appearance_type: row.entry.appearance_type.clone(),
+            court: row.entry.court.clone(),
+            room: row.entry.room.clone(),
+            judge: row.entry.judge.clone(),
+            outcome: row.entry.outcome.clone(),
+            evidence_posture: row.posture_line(),
+            client,
+            matters,
+            setting_notes,
+        })
+    }
+
+    /// Loads a client's complete office profile.
+    pub fn client_profile(&self, client_id: &str) -> GuiResult<ClientProfile> {
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        Ok(office.store().client_profile(client_id)?)
+    }
+
+    /// Loads one matter's complete daily-driver workspace: office profile,
+    /// client profile, unified chronological notes across client/matter/settings,
+    /// and optional linked evidence standing.
+    pub fn matter_workspace(&self, matter_id: &str) -> GuiResult<MatterWorkspaceView> {
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        let matter = office.store().matter_profile(matter_id)?;
+        let client = office.store().client_profile(&matter.client_id)?;
+        let client_notes = office.store().notes_for(NoteScope::Client, &client.id)?;
+
+        let mut unified_notes = Vec::new();
+        for note in client_notes {
+            unified_notes.push(UnifiedNote {
+                scope_label: "Client".to_owned(),
+                note,
+            });
+        }
+        for note in &matter.notes {
+            unified_notes.push(UnifiedNote {
+                scope_label: "Matter".to_owned(),
+                note: note.clone(),
+            });
+        }
+        for setting in &matter.settings {
+            let setting_notes = office
+                .store()
+                .notes_for(NoteScope::Appearance, &setting.id)?;
+            for note in setting_notes {
+                unified_notes.push(UnifiedNote {
+                    scope_label: format!("Setting ({})", setting.date),
+                    note,
+                });
+            }
+        }
+        unified_notes.sort_by(|left, right| right.note.created_at.cmp(&left.note.created_at));
+
+        let standing = match matter.evidence_case_id.as_deref() {
+            Some(case_id) => match self.store.case_standing(&CaseId(case_id.to_owned())) {
+                Ok(standing) => Some(standing),
+                Err(crate::Error::NotFound { .. }) => None,
+                Err(other) => return Err(other.into()),
+            },
+            None => None,
+        };
+
+        Ok(MatterWorkspaceView {
+            matter,
+            client,
+            unified_notes,
+            standing,
+        })
+    }
+
+    /// Updates a matter's office status in place.
+    pub fn update_matter_status(
+        &mut self,
+        matter_id: &str,
+        status: MatterStatus,
+    ) -> GuiResult<MatterProfile> {
+        let _author = self.acting_user_id()?;
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        office.store().update_matter_status(matter_id, status)?;
+        let profile = office.store().matter_profile(matter_id)?;
+        self.refresh_court().ok();
+        Ok(profile)
+    }
+
+    /// Updates a matter's custody state in place.
+    pub fn update_custody_state(
+        &mut self,
+        matter_id: &str,
+        custody: CustodyState,
+    ) -> GuiResult<MatterProfile> {
+        let _author = self.acting_user_id()?;
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        office.store().update_custody_state(matter_id, custody)?;
+        let profile = office.store().matter_profile(matter_id)?;
+        self.refresh_court().ok();
+        Ok(profile)
+    }
+
+    /// Updates a matter's plea offer state and optional summary in place.
+    pub fn update_offer_state(
+        &mut self,
+        matter_id: &str,
+        offer: OfferState,
+        summary: Option<&str>,
+    ) -> GuiResult<MatterProfile> {
+        let _author = self.acting_user_id()?;
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        office
+            .store()
+            .update_offer_state(matter_id, offer, summary)?;
+        let profile = office.store().matter_profile(matter_id)?;
+        self.refresh_court().ok();
+        Ok(profile)
+    }
+
+    /// Records the most recent date the client was spoken to on a matter.
+    pub fn record_client_contact(&mut self, matter_id: &str, on: &str) -> GuiResult<MatterProfile> {
+        let _author = self.acting_user_id()?;
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        office.store().record_client_contact(matter_id, on)?;
+        let profile = office.store().matter_profile(matter_id)?;
+        self.refresh_court().ok();
+        Ok(profile)
+    }
+
+    /// Marks an open deadline as satisfied as of today.
+    pub fn satisfy_deadline(&mut self, deadline_id: &str) -> GuiResult<()> {
+        let _author = self.acting_user_id()?;
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        let today = office.today()?;
+        office.store().satisfy_deadline(deadline_id, &today)?;
+        self.refresh_court().ok();
+        Ok(())
+    }
+
+    /// Revises an existing office note by writing an append-only superseding
+    /// version attributed to the active user.
+    pub fn revise_office_note(&mut self, note_id: &str, new_body: &str) -> GuiResult<NoteEntry> {
+        let author = self.acting_user_id()?;
+        let office = self.office.as_mut().ok_or_else(no_office)?;
+        let current = office.store().note(note_id)?;
+        let (client_id, matter_id, appearance_id) = match current.scope.as_str() {
+            "client" => (Some(current.subject_id), None, None),
+            "matter" => (None, Some(current.subject_id), None),
+            "appearance" => (None, None, Some(current.subject_id)),
+            other => {
+                return Err(GuiError::new(format!("unknown note scope `{other}`")));
+            }
+        };
+        Ok(office.store_mut().revise_note(
+            note_id,
+            &ProposedNote {
+                id: None,
+                client_id,
+                matter_id,
+                appearance_id,
+                body: new_body.to_owned(),
+                author_user_id: author,
+            },
+        )?)
+    }
+
+    /// Adds a contact channel to an existing client.
+    pub fn add_client_contact(
+        &mut self,
+        client_id: &str,
+        contact: &ProposedClientContact,
+    ) -> GuiResult<ClientProfile> {
+        let _author = self.acting_user_id()?;
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        office.store().add_client_contact(client_id, contact)?;
+        Ok(office.store().client_profile(client_id)?)
+    }
+
+    /// Adds an alias to an existing client.
+    pub fn add_client_alias(&mut self, client_id: &str, alias: &str) -> GuiResult<ClientProfile> {
+        let _author = self.acting_user_id()?;
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        office.store().add_client_alias(client_id, alias)?;
+        Ok(office.store().client_profile(client_id)?)
+    }
+
+    /// Links an existing evidence case to a matter and selects that case.
+    pub fn link_matter_to_case(&mut self, matter_id: &str, case_id: &CaseId) -> GuiResult<()> {
+        let _author = self.acting_user_id()?;
+        self.store.overview(case_id)?;
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        office.store().link_evidence_case(matter_id, &case_id.0)?;
+        self.refresh_cases()?;
+        self.select_matter(matter_id)?;
+        self.refresh_court().ok();
+        Ok(())
+    }
+
+    /// Opens a fresh evidence case prefilled from a matter that has none yet,
+    /// links it, and selects it.
+    pub fn open_and_link_case_for_matter(&mut self, matter_id: &str) -> GuiResult<CaseId> {
+        let _author = self.acting_user_id()?;
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        let matter = office.store().matter_profile(matter_id)?;
+        if let Some(existing) = matter.evidence_case_id {
+            let id = CaseId(existing);
+            self.select_matter(matter_id)?;
+            return Ok(id);
+        }
+        let opened = self.store.open_case(&ProposedCase {
+            id: None,
+            name: matter.caption,
+            reference: matter.court_number,
+            jurisdiction: matter.court,
+            production: None,
+        })?;
+        let case_id = CaseId(opened.id);
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        office.store().link_evidence_case(matter_id, &case_id.0)?;
+        self.refresh_cases()?;
+        self.select_matter(matter_id)?;
+        self.refresh_court().ok();
+        Ok(case_id)
+    }
+
+    /// Records what happened at a court setting, optionally updates custody,
+    /// offer, and last-contact on the covered matters, appends an optional
+    /// setting note, and optionally schedules the next court setting covering
+    /// the same matters — all in one courtroom action.
+    pub fn record_outcome_and_continue(
+        &mut self,
+        draft: &CourtOutcomeDraft,
+    ) -> GuiResult<CourtOutcomeResult> {
+        let author = self.acting_user_id()?;
+        let outcome = draft.outcome.trim();
+        if outcome.is_empty() {
+            return Err(GuiError::new("Record what happened at the setting."));
+        }
+        let today = self.office.as_ref().ok_or_else(no_office)?.today()?;
+        {
+            let office = self.office.as_mut().ok_or_else(no_office)?;
+            office
+                .store()
+                .record_appearance_outcome(&draft.appearance_id, outcome)?;
+            for matter_id in &draft.matter_ids {
+                if let Some(custody) = draft.new_custody {
+                    office.store().update_custody_state(matter_id, custody)?;
+                }
+                if let Some(offer) = draft.new_offer {
+                    office.store().update_offer_state(
+                        matter_id,
+                        offer,
+                        draft.offer_summary.as_deref(),
+                    )?;
+                }
+                if draft.mark_contacted_today {
+                    office.store().record_client_contact(matter_id, &today)?;
+                }
+            }
+            if let Some(note_body) = draft
+                .note
+                .as_deref()
+                .map(str::trim)
+                .filter(|body| !body.is_empty())
+            {
+                office.store_mut().write_note(&ProposedNote {
+                    id: None,
+                    client_id: None,
+                    matter_id: None,
+                    appearance_id: Some(draft.appearance_id.clone()),
+                    body: note_body.to_owned(),
+                    author_user_id: author.clone(),
+                })?;
+            }
+        }
+        let next_appearance_id = if let Some(next_date) = draft
+            .next_date
+            .as_deref()
+            .map(str::trim)
+            .filter(|date| !date.is_empty())
+        {
+            let office = self.office.as_mut().ok_or_else(no_office)?;
+            let judge_id = match draft.next_judge.as_deref().map(str::trim) {
+                Some(name) if !name.is_empty() => Some(
+                    office
+                        .store()
+                        .judge_named(draft.next_court_id.as_deref(), name)?,
+                ),
+                _ => None,
+            };
+            let scheduled = office
+                .store_mut()
+                .schedule_appearance(&ProposedAppearance {
+                    id: None,
+                    client_id: draft.client_id.clone(),
+                    matter_ids: draft.matter_ids.clone(),
+                    court_id: draft.next_court_id.clone(),
+                    judge_id,
+                    appearance_date: next_date.to_owned(),
+                    appearance_time: draft.next_time.clone(),
+                    appearance_type: draft.next_type.unwrap_or(AppearanceType::Pretrial),
+                    notes: None,
+                    author_user_id: author,
+                })?;
+            Some(scheduled)
+        } else {
+            None
+        };
+        self.refresh_court().ok();
+        Ok(CourtOutcomeResult {
+            appearance_id: draft.appearance_id.clone(),
+            next_appearance_id,
+        })
+    }
+
+    /// Global office search paired with conservative cross-case entity mention
+    /// hits for conflict checking. Never merges records.
+    pub fn office_search(&self, query: &str, limit: u32) -> GuiResult<GlobalSearchResults> {
+        let office_hits = match self.office.as_ref() {
+            Some(office) => office.store().search(query, limit)?,
+            None => Vec::new(),
+        };
+        let conflict_mentions = self.store.cross_case_entity_matches(query, limit)?;
+        Ok(GlobalSearchResults {
+            office_hits,
+            conflict_mentions,
+        })
+    }
+
+    // ----- structured evidence read models & typed non-JSON writes ----------
+
+    /// Structured overview of the selected case.
+    pub fn case_overview(&self) -> GuiResult<Overview> {
+        Ok(self.store.overview(self.active_case_id()?)?)
+    }
+
+    /// Structured element-by-element standing of the selected case.
+    pub fn case_standing_data(&self) -> GuiResult<CaseStanding> {
+        Ok(self.store.case_standing(self.active_case_id()?)?)
+    }
+
+    /// Structured discovery ledger of the selected case.
+    pub fn discovery_ledger_data(&self) -> GuiResult<Vec<DiscoveryItem>> {
+        Ok(self.store.discovery_ledger(self.active_case_id()?)?)
+    }
+
+    /// Structured charge-element matrix of the selected case.
+    pub fn element_matrix_data(&self) -> GuiResult<Vec<ElementRow>> {
+        Ok(self.store.element_matrix(self.active_case_id()?)?)
+    }
+
+    /// Structured lane-preserving timeline of the selected case.
+    pub fn contested_timeline_data(&self) -> GuiResult<Vec<TimelineEntry>> {
+        Ok(self.store.contested_timeline(self.active_case_id()?)?)
+    }
+
+    /// Structured proposition packets of the selected case.
+    pub fn proposition_packets_data(&self) -> GuiResult<Vec<PropositionPacket>> {
+        Ok(self.store.proposition_packets(self.active_case_id()?)?)
+    }
+
+    /// Structured deterministic digest of the selected case.
+    pub fn case_digest_data(&self, audience: ExportAudience) -> GuiResult<CaseDigest> {
+        Ok(self.store.case_digest(self.active_case_id()?, audience)?)
+    }
+
+    /// Structured review queue of the selected case.
+    pub fn review_queue_data(&self) -> GuiResult<Vec<ReviewQueueItem>> {
+        Ok(self.store.review_queue(self.active_case_id()?)?)
+    }
+
+    /// Structured full-text search hits in the selected case.
+    pub fn search_hits(&self, query: &str, limit: u32) -> GuiResult<Vec<SearchHit>> {
+        Ok(self.store.search(self.active_case_id()?, query, limit)?)
+    }
+
+    /// Structured privileged issue workspaces of the selected case.
+    pub fn issue_workspaces_data(&self) -> GuiResult<Vec<IssueWorkspace>> {
+        Ok(self.store.issue_workspaces(self.active_case_id()?)?)
+    }
+
+    /// Passages inside one source of the selected case, in original order.
+    pub fn source_passages(&self, source_id: &str) -> GuiResult<Vec<EnrichmentPassage>> {
+        Ok(self
+            .store
+            .enrichment_passages(self.active_case_id()?, source_id)?)
+    }
+
+    /// Preview descriptor for any passage in the selected case (not only an
+    /// active enrichment sweep).
+    pub fn passage_preview(&self, passage: &EnrichmentPassage) -> GuiResult<PreviewDescriptor> {
+        Ok(self
+            .store
+            .preview_descriptor(self.active_case_id()?, passage)?)
+    }
+
+    /// Propositions in the selected case as `(id, text)` for typed pickers.
+    pub fn case_propositions(&self) -> GuiResult<Vec<(String, String)>> {
+        Ok(self.store.propositions(self.active_case_id()?)?)
+    }
+
+    /// Charge elements in the selected case as `(element_id, charge, text)`.
+    pub fn case_elements(&self) -> GuiResult<Vec<(String, String, String)>> {
+        Ok(self.store.elements(self.active_case_id()?)?)
+    }
+
+    /// Deterministic arrival summary for every production in the selected case.
+    pub fn production_summaries(&self) -> GuiResult<Vec<ProductionArrivalSummary>> {
+        let case_id = self.active_case_id()?;
+        let productions = self.store.productions(case_id)?;
+        let mut summaries = Vec::with_capacity(productions.len());
+        for production in productions {
+            summaries.push(self.store.production_summary(case_id, &production.id)?);
+        }
+        Ok(summaries)
+    }
+
+    /// Records a review decision on a content passage directly from an
+    /// interactive viewer without making the user copy UUIDs or locators.
+    ///
+    /// Rule 17 holds structurally: reaching `Verified` requires
+    /// `preview_verified == true` (the viewer confirmed a hash-verified
+    /// original is open) and looks up the passage's stored verbatim locator.
+    pub fn review_content_in_context(
+        &mut self,
+        content_id: &str,
+        to_state: ReviewState,
+        basis: Option<String>,
+        preview_verified: bool,
+    ) -> GuiResult<ReviewEvent> {
+        let actor = self.require_acting_name()?;
+        let case_id = self.active_case_id()?.clone();
+        let locator = if to_state == ReviewState::Verified {
+            if !preview_verified {
+                return Err(GuiError::new(
+                    "Verify requires viewing the hash-verified original alongside the passage.",
+                ));
+            }
+            Some(self.store.content_locator(&case_id, content_id)?)
+        } else {
+            None
+        };
+        Ok(self.store.apply_review(
+            &case_id,
+            &ReviewDecision {
+                target: ReviewTarget::Content,
+                target_id: content_id.to_owned(),
+                to_state,
+                actor,
+                basis,
+                verified_against_locator: locator,
+            },
+        )?)
+    }
+
+    /// Authors a contested proposition under the active user (no JSON).
+    pub fn author_proposition(&mut self, text: &str) -> GuiResult<AuthoredProposition> {
+        let author = self.require_acting_name()?;
+        let case_id = self.active_case_id()?.clone();
+        Ok(self.store.author_proposition(
+            &case_id,
+            &ProposedProposition {
+                id: None,
+                text: text.to_owned(),
+                author,
+            },
+        )?)
+    }
+
+    /// Links two case nodes with a required rationale under the active user.
+    pub fn link_evidence_typed(
+        &mut self,
+        from: NodeRef,
+        relation: EdgeKind,
+        to: NodeRef,
+        rationale: &str,
+    ) -> GuiResult<AuthoredLink> {
+        let author = self.require_acting_name()?;
+        let case_id = self.active_case_id()?.clone();
+        Ok(self.store.link_evidence(
+            &case_id,
+            &ProposedLink {
+                id: None,
+                from,
+                relation,
+                to,
+                rationale: rationale.to_owned(),
+                author,
+            },
+        )?)
+    }
+
+    /// Records a charge and its ordered statutory elements (no JSON).
+    pub fn author_charge_typed(&mut self, charge: &ProposedCharge) -> GuiResult<AuthoredCharge> {
+        let case_id = self.active_case_id()?.clone();
+        Ok(self.store.record_charge(&case_id, charge)?)
+    }
+
+    /// Maps a proposition to a statutory element under the active user.
+    pub fn map_element_typed(
+        &mut self,
+        element_id: &str,
+        proposition_id: &str,
+        assessment: ElementAssessment,
+        notes: Option<&str>,
+    ) -> GuiResult<AuthoredElementMapping> {
+        let author = self.require_acting_name()?;
+        let case_id = self.active_case_id()?.clone();
+        Ok(self.store.map_element(
+            &case_id,
+            &ProposedElementMapping {
+                id: None,
+                element_id: element_id.to_owned(),
+                proposition_id: proposition_id.to_owned(),
+                assessment,
+                notes: notes.map(str::to_owned),
+                author,
+            },
+        )?)
+    }
+
+    /// Authors a privileged work-product item under the active user.
+    pub fn author_advocacy_typed(
+        &mut self,
+        kind: AdvocacyKind,
+        title: &str,
+        body: &str,
+    ) -> GuiResult<WorkProductVersion> {
+        let author = self.require_acting_name()?;
+        let case_id = self.active_case_id()?.clone();
+        Ok(self.store.author_advocacy_item(
+            &case_id,
+            &ProposedAdvocacyItem {
+                id: None,
+                kind,
+                title: title.to_owned(),
+                body: body.to_owned(),
+                status: Some("open".to_owned()),
+                author,
+            },
+        )?)
+    }
+
+    /// Attaches a privileged annotation to a case node under the active user.
+    pub fn annotate_typed(&mut self, target: NodeRef, body: &str) -> GuiResult<WorkProductVersion> {
+        let author = self.require_acting_name()?;
+        let case_id = self.active_case_id()?.clone();
+        Ok(self.store.annotate(
+            &case_id,
+            &ProposedAnnotation {
+                id: None,
+                target,
+                body: body.to_owned(),
+                author,
+            },
+        )?)
+    }
+
+    /// Scans dropped files/folders into a classified [`DiscoveryDropPlan`].
+    pub fn plan_discovery_drop(&self, paths: &[PathBuf]) -> GuiResult<DiscoveryDropPlan> {
+        let today = self
+            .office
+            .as_ref()
+            .and_then(|desk| desk.today().ok())
+            .unwrap_or_default();
+        Ok(scan_discovery_paths(paths, &today)?)
+    }
+
+    /// Opens a production (when not targeting an existing one) and ingests a
+    /// [`DiscoveryDropPlan`] immediately into the active case.
+    pub fn ingest_dropped_plan(
+        &mut self,
+        production_label: &str,
+        existing_production_id: Option<&str>,
+        plan: &DiscoveryDropPlan,
+    ) -> GuiResult<DropIntakeOutcome> {
+        let case_id = self.active_case_id()?.clone();
+        let (production_id, label) = if let Some(id) = existing_production_id {
+            (id.to_owned(), production_label.to_owned())
+        } else {
+            let label = if production_label.trim().is_empty() {
+                plan.suggested_production_label.clone()
+            } else {
+                production_label.trim().to_owned()
+            };
+            let opened = self.store.open_production(
+                &case_id,
+                &ProposedProduction {
+                    id: None,
+                    label: label.clone(),
+                    producing_party: None,
+                    received_at: None,
+                    notes: None,
+                },
+            )?;
+            (opened.id, opened.label)
+        };
+        let outcome = ingest_drop_plan(&mut self.store, &case_id, &production_id, &label, plan)?;
+        self.refresh_court().ok();
+        Ok(outcome)
+    }
+
+    /// Renders a print-ready HTML export for the active case.
+    ///
+    /// Disclosable HTML never queries privileged tables.
+    pub fn export_html(&self, audience: ExportAudience) -> GuiResult<String> {
+        let case_id = self.active_case_id()?;
+        let export = self.store.export_case(case_id, audience)?;
+        match audience {
+            ExportAudience::Disclosable => Ok(render_disclosable_html(&export)?),
+            ExportAudience::WorkFile => {
+                let digest = self.store.case_digest(case_id, audience).ok();
+                Ok(render_work_file_html(&export, digest.as_ref()))
+            }
+        }
+    }
+
+    /// Saves a print-ready HTML export to disk.
+    pub fn save_export_html(
+        &self,
+        path: impl AsRef<Path>,
+        audience: ExportAudience,
+    ) -> GuiResult<()> {
+        let html = self.export_html(audience)?;
+        fs::write(path, html)?;
+        Ok(())
+    }
+}
+
+/// Structured context behind one docket row for interactive frontends.
+#[derive(Debug, Clone, Serialize)]
+pub struct CourtDetailView {
+    /// Appearance identifier.
+    pub appearance_id: String,
+    /// Setting date in `YYYY-MM-DD`.
+    pub date: String,
+    /// Weekday label.
+    pub weekday: String,
+    /// Optional 24-hour time.
+    pub time: Option<String>,
+    /// Appearance type vocabulary value.
+    pub appearance_type: String,
+    /// Court name.
+    pub court: Option<String>,
+    /// Room.
+    pub room: Option<String>,
+    /// Judge name.
+    pub judge: Option<String>,
+    /// Recorded outcome, if any.
+    pub outcome: Option<String>,
+    /// Folded evidence posture line (never a score).
+    pub evidence_posture: String,
+    /// Client profile across all matters.
+    pub client: ClientProfile,
+    /// Each covered matter with its optional evidence standing.
+    pub matters: Vec<MatterDetailView>,
+    /// Notes filed on this setting.
+    pub setting_notes: Vec<NoteEntry>,
+}
+
+/// One matter inside [`CourtDetailView`].
+#[derive(Debug, Clone, Serialize)]
+pub struct MatterDetailView {
+    /// Matter profile.
+    pub matter: MatterProfile,
+    /// Evidence standing when linked to a kernel case.
+    pub standing: Option<CaseStanding>,
+    /// Linked client witness statements, if any.
+    pub witnesses: Vec<WitnessStatement>,
+}
+
+/// One note inside a matter's unified chronological stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnifiedNote {
+    /// Human-readable origin scope (`Client`, `Matter`, or `Setting (date)`).
+    pub scope_label: String,
+    /// Current version of the note.
+    pub note: NoteEntry,
+}
+
+/// Complete daily-driver view of one matter and its client.
+#[derive(Debug, Clone, Serialize)]
+pub struct MatterWorkspaceView {
+    /// Matter profile (settings, deadlines, matter notes, related matters).
+    pub matter: MatterProfile,
+    /// Owning client profile (contacts, aliases, all matters).
+    pub client: ClientProfile,
+    /// Client, matter, and setting notes merged newest-first with scope labels.
+    pub unified_notes: Vec<UnifiedNote>,
+    /// Linked evidence standing, when an evidence case exists.
+    pub standing: Option<CaseStanding>,
+}
+
+/// Input for the one-step courtroom outcome-and-continue action.
+#[derive(Debug, Clone)]
+pub struct CourtOutcomeDraft {
+    /// Appearance being completed.
+    pub appearance_id: String,
+    /// Owning client.
+    pub client_id: String,
+    /// Covered matters.
+    pub matter_ids: Vec<String>,
+    /// What happened in court.
+    pub outcome: String,
+    /// Optional updated custody state for covered matters.
+    pub new_custody: Option<CustodyState>,
+    /// Optional updated offer state for covered matters.
+    pub new_offer: Option<OfferState>,
+    /// Optional updated offer summary.
+    pub offer_summary: Option<String>,
+    /// Whether to stamp today as last client contact.
+    pub mark_contacted_today: bool,
+    /// Optional courtroom note attached to this setting.
+    pub note: Option<String>,
+    /// Optional next court date (`YYYY-MM-DD`) to schedule across the same matters.
+    pub next_date: Option<String>,
+    /// Optional next setting time (`HH:MM`).
+    pub next_time: Option<String>,
+    /// Optional next appearance type.
+    pub next_type: Option<AppearanceType>,
+    /// Optional next court identifier.
+    pub next_court_id: Option<String>,
+    /// Optional next judge name.
+    pub next_judge: Option<String>,
+}
+
+/// Result of [`Workspace::record_outcome_and_continue`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CourtOutcomeResult {
+    /// Appearance whose outcome was recorded.
+    pub appearance_id: String,
+    /// Newly scheduled next appearance identifier, when requested.
+    pub next_appearance_id: Option<String>,
+}
+
+/// Combined global office search and conservative cross-case conflict hints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GlobalSearchResults {
+    /// Office-wide FTS5 hits across clients, matters, notes, users, courts.
+    pub office_hits: Vec<OfficeSearchHit>,
+    /// Case-scoped entity mentions across evidence cases (never merged).
+    pub conflict_mentions: Vec<CrossCaseEntityMatch>,
 }
 
 /// How far ahead the Court pane looks for what is owed.

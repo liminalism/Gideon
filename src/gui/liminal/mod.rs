@@ -1,0 +1,726 @@
+//! Cross-platform `liminalkit` + `exprim` + `rodio` desktop workspace.
+//!
+//! Built behind `--features gui-liminal` (`evidence-desktop`).
+//!
+//! - Zero `WebView` / browser memory overhead; 0% CPU when idle.
+//! - Batched multi-file/folder OS drag-and-drop matching `lege-process`
+//!   (`on_file_drop` buffers a burst of drops and flushes as one batch on the
+//!   next frame).
+//! - Non-blocking native file/folder dialogs via vendored `rfd` on a worker
+//!   thread waking the window through [`Waker`].
+//! - Embedded `exprim` pure-CPU PDF viewer with locator highlight boxes and
+//!   embedded `rodio` (Symphonia) audio player with millisecond seeking.
+
+#![allow(
+    clippy::unreadable_literal,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+
+pub mod audio_player;
+pub mod court;
+pub mod dialogs;
+pub mod matter;
+pub mod pdf_viewer;
+pub mod sweep;
+pub mod theme;
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use liminalkit::prelude::*;
+use liminalkit::text::TextStyle;
+use liminalkit::ui::Menu;
+use liminalkit::windowing::{Waker, WindowConfig};
+use office_core::NoteScope;
+
+use crate::gui::Workspace;
+use crate::{DemoFixture, ExportAudience, IntakeCoordinator};
+
+use court::{CourtAction, CourtScreen};
+use dialogs::{ModalAction, ModalHost, QuickCommand};
+use matter::{MatterAction, MatterScreen};
+use sweep::{SweepAction, SweepView};
+use theme::{MONO_FONT, UI_FONT, palette};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TopScreen {
+    Today,
+    Cases,
+    Deadlines,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum PickerRequest {
+    DiscoveryFiles,
+    DiscoveryFolder,
+    SaveJson(ExportAudience),
+}
+
+enum PickerResult {
+    DiscoveryPaths(Vec<PathBuf>),
+    SaveJsonPath(ExportAudience, PathBuf),
+}
+
+struct EvidenceDesktop {
+    workspace: Workspace,
+    _coordinator: Option<IntakeCoordinator>,
+    active_screen: TopScreen,
+    court: CourtScreen,
+    matter: MatterScreen,
+    sweep: SweepView,
+    modals: ModalHost,
+    tools_menu: Menu,
+    deadlines_scroll: ScrollState,
+    /// Multi-file/folder drops buffered between frames (exact `lege-process` pattern).
+    dropped: Vec<PathBuf>,
+    picker_tx: Sender<PickerRequest>,
+    picker_rx: Receiver<PickerResult>,
+    waker_slot: Arc<Mutex<Option<Waker>>>,
+    toast: String,
+    last_title: String,
+}
+
+impl EvidenceDesktop {
+    fn new(database: &Path) -> Self {
+        let mut workspace = Workspace::open(database)
+            .or_else(|_| Workspace::in_memory())
+            .expect("open workspace");
+        let _ = workspace.auto_select_single_user();
+        let _ = workspace.refresh_court();
+        let coordinator = workspace
+            .database()
+            .and_then(|path| IntakeCoordinator::start(path).ok());
+
+        let (picker_tx, worker_rx) = mpsc::channel::<PickerRequest>();
+        let (worker_tx, picker_rx) = mpsc::channel::<PickerResult>();
+        let waker_slot: Arc<Mutex<Option<Waker>>> = Arc::new(Mutex::new(None));
+        let worker_waker = Arc::clone(&waker_slot);
+
+        let _ = std::thread::Builder::new()
+            .name("evidence-file-dialog".to_owned())
+            .spawn(move || file_dialog_worker(&worker_rx, &worker_tx, &worker_waker));
+
+        let court = CourtScreen::new(&workspace);
+
+        Self {
+            workspace,
+            _coordinator: coordinator,
+            active_screen: TopScreen::Today,
+            court,
+            matter: MatterScreen::new(),
+            sweep: SweepView::new(),
+            modals: ModalHost::new(),
+            tools_menu: Menu::new(),
+            deadlines_scroll: ScrollState::default(),
+            dropped: Vec::new(),
+            picker_tx,
+            picker_rx,
+            waker_slot,
+            toast: String::new(),
+            last_title: String::new(),
+        }
+    }
+
+    /// Processes a multi-file/folder drop as one batch (`lege-process` pattern).
+    fn check_dropped(&mut self) {
+        if self.dropped.is_empty() {
+            return;
+        }
+        let paths = std::mem::take(&mut self.dropped);
+        self.handle_incoming_discovery_paths(&paths);
+    }
+
+    fn poll_file_dialogs(&mut self) {
+        while let Ok(res) = self.picker_rx.try_recv() {
+            match res {
+                PickerResult::DiscoveryPaths(paths) if !paths.is_empty() => {
+                    self.handle_incoming_discovery_paths(&paths);
+                }
+                PickerResult::SaveJsonPath(audience, path) => {
+                    match self.workspace.save_export(&path, audience) {
+                        Ok(()) => {
+                            self.toast =
+                                format!("Saved canonical JSON export to {}", path.display());
+                        }
+                        Err(err) => self.toast = err.to_string(),
+                    }
+                }
+                PickerResult::DiscoveryPaths(_) => {}
+            }
+        }
+    }
+
+    fn handle_incoming_discovery_paths(&mut self, paths: &[PathBuf]) {
+        let today = theme::today_date();
+        match crate::scan_discovery_paths(paths, &today) {
+            Ok(plan) if plan.files.is_empty() => {
+                self.toast = format!(
+                    "No supported PDF, audio, or video files found ({} skipped).",
+                    plan.skipped.len()
+                );
+            }
+            Ok(plan) => {
+                if !self.modals.append_import_plan(plan.clone()) {
+                    self.modals.open_import_media(&self.workspace, Some(plan));
+                }
+            }
+            Err(err) => self.toast = err.to_string(),
+        }
+    }
+
+    fn require_user_or_prompt(&mut self) -> bool {
+        if self.workspace.acting_user().is_some() {
+            return true;
+        }
+        self.modals.open_switch_user(&self.workspace);
+        "Set your name first.".clone_into(&mut self.toast);
+        false
+    }
+
+    fn run_quick_command(&mut self, cmd: QuickCommand) {
+        match cmd {
+            QuickCommand::NewClient => {
+                if self.require_user_or_prompt() {
+                    self.modals.open_new_client();
+                }
+            }
+            QuickCommand::NewMatter => {
+                if self.require_user_or_prompt() {
+                    self.modals.open_new_matter(&self.workspace);
+                }
+            }
+            QuickCommand::NewSetting => {
+                if self.require_user_or_prompt() {
+                    self.modals.open_new_setting(&self.workspace);
+                }
+            }
+            QuickCommand::NewDeadline => {
+                if self.require_user_or_prompt() {
+                    self.modals.open_new_deadline(&self.workspace, None);
+                }
+            }
+            QuickCommand::SwitchUser => {
+                self.modals.open_switch_user(&self.workspace);
+            }
+            QuickCommand::AddDiscoveryFiles => {
+                let _ = self.picker_tx.send(PickerRequest::DiscoveryFiles);
+            }
+            QuickCommand::AddDiscoveryFolder => {
+                let _ = self.picker_tx.send(PickerRequest::DiscoveryFolder);
+            }
+            QuickCommand::RunSuggestions => match self.workspace.suggest_all() {
+                Ok(_) => "Tensions & gaps updated.".clone_into(&mut self.toast),
+                Err(err) => self.toast = err.to_string(),
+            },
+            QuickCommand::SeedDemo => {
+                let _ = self.workspace.seed_office();
+                let _ = self.workspace.seed(DemoFixture::HitAndRun);
+                let _ = self.workspace.seed(DemoFixture::VehicleStop);
+                let _ = self.workspace.auto_select_single_user();
+                let _ = self.workspace.refresh_court();
+                "Demo caseload loaded.".clone_into(&mut self.toast);
+            }
+        }
+    }
+
+    fn draw_deadlines_screen(&mut self, ui: &mut Ui<'_>, area: Rect) {
+        let gap = ui.px(8);
+        let body = ui.text_style(TextStyle::new(UI_FONT, 13.0));
+        let primary = theme::primary_button();
+
+        let rows = vstack(area, gap, &[Length::Px(ui.px(34)), Length::FILL]);
+        let bar = hstack(rows[0], gap, &[Length::FILL, Length::Px(ui.px(130))]);
+        ui.label(bar[0], "Deadlines", palette::INK, Align::Left);
+        if theme::btn(ui, bar[1], "+ New Deadline", body, primary) && self.require_user_or_prompt()
+        {
+            self.modals.open_new_deadline(&self.workspace, None);
+        }
+
+        let panel = ui.flat_panel(rows[1], palette::PANEL, palette::EDGE, false);
+        let items: Vec<office_core::DeadlineRow> = self
+            .workspace
+            .upcoming_deadlines()
+            .map(|u| u.overdue.iter().chain(u.upcoming.iter()).cloned().collect())
+            .unwrap_or_default();
+
+        if items.is_empty() {
+            ui.label(
+                panel.inset(ui.px(16)),
+                "No open deadlines.",
+                palette::MUTED,
+                Align::Left,
+            );
+            return;
+        }
+        let heights = vec![ui.px(32); items.len()];
+        let mut satisfy = None;
+        let mut open_mid = None;
+        ui.scroll_list(&mut self.deadlines_scroll, panel, &heights, |ui, i, r| {
+            let dl = &items[i];
+            let cols = hstack(
+                r.inset(ui.px(4)),
+                ui.px(8),
+                &[
+                    Length::Px(ui.px(96)),
+                    Length::Px(ui.px(150)),
+                    Length::Px(ui.px(150)),
+                    Length::FILL,
+                    Length::Px(ui.px(96)),
+                    Length::Px(ui.px(70)),
+                ],
+            );
+            let tone = if dl.days_remaining < 0 {
+                theme::BadgeTone::Danger
+            } else if dl.days_remaining <= 2 {
+                theme::BadgeTone::Warn
+            } else {
+                theme::BadgeTone::Neutral
+            };
+            theme::status_badge(ui, cols[0], &dl.due_date, tone);
+            ui.label(cols[1], &dl.client, palette::ACCENT, Align::Left);
+            if ui.input.take_click(cols[1]) || ui.input.take_click(cols[2]) {
+                open_mid = Some(dl.matter_id.clone());
+            }
+            ui.label(
+                cols[2],
+                dl.court_number.as_deref().unwrap_or(&dl.matter),
+                palette::INK,
+                Align::Left,
+            );
+            ui.label(cols[3], &dl.description, palette::INK, Align::Left);
+            ui.label(
+                cols[4],
+                &theme::pretty_enum(&dl.origin),
+                palette::MUTED,
+                Align::Left,
+            );
+            if ui.button(cols[5], "Done") {
+                satisfy = Some(dl.id.clone());
+            }
+        });
+        if let Some(id) = satisfy {
+            match self.workspace.satisfy_deadline(&id) {
+                Ok(()) => "Deadline marked satisfied.".clone_into(&mut self.toast),
+                Err(err) => self.toast = err.to_string(),
+            }
+        } else if let Some(mid) = open_mid {
+            self.matter.open_matter(&mut self.workspace, &mid);
+            self.active_screen = TopScreen::Cases;
+        }
+    }
+}
+
+const TOOLS_ITEMS: [&str; 7] = [
+    "Import Media Files...",
+    "Import Media Folder...",
+    "Load Demo Caseload",
+    "New Client",
+    "New Matter",
+    "New Setting",
+    "Switch Acting User",
+];
+
+impl Screen for EvidenceDesktop {
+    fn title(&self) -> &'static str {
+        "Evidence Intake"
+    }
+
+    fn attach(&mut self, waker: Waker) {
+        self.matter.attach_waker(waker.clone());
+        if let Ok(mut slot) = self.waker_slot.lock() {
+            *slot = Some(waker);
+        }
+    }
+
+    fn on_file_drop(&mut self, path: PathBuf) {
+        // Multi-file/folder drop arrives one path per call before the next frame.
+        self.dropped.push(path);
+    }
+
+    fn animation_interval(&self) -> Option<Duration> {
+        if self.matter.is_audio_playing() {
+            Some(Duration::from_millis(120))
+        } else {
+            None
+        }
+    }
+
+    fn on_key(&mut self, key: &KeyInput, modifiers: Modifiers) -> bool {
+        if modifiers.control && matches!(key, KeyInput::Character('k' | 'K')) {
+            if self.modals.is_open() {
+                self.modals.close();
+            } else {
+                self.modals.open_command_palette(&self.workspace);
+            }
+            return true;
+        }
+        if !self.modals.is_open() && self.sweep.is_active() {
+            return self.sweep.handle_key(&mut self.workspace, key, modifiers);
+        }
+        false
+    }
+
+    fn before_frame(&mut self, input: &mut Input, bounds: Rect, ctx: &Context) {
+        let row_h = ctx.scale.px(theme::desktop_theme().row_height);
+        self.tools_menu.handle_input(input, bounds, row_h);
+        self.modals.handle_input(input, bounds, ctx.scale);
+    }
+
+    fn draw(&mut self, ui: &mut Ui<'_>, ctx: &mut Context) {
+        ui.set_smooth_edges(true);
+        self.check_dropped();
+        self.poll_file_dialogs();
+
+        let title = match self.workspace.active_case() {
+            Some((_, name)) => format!("Evidence Intake - {name}"),
+            None => "Evidence Intake".to_owned(),
+        };
+        if title != self.last_title {
+            self.last_title.clone_from(&title);
+            ctx.title = Some(title);
+        }
+
+        ui.painter.clear(palette::BG);
+        let bounds = ui.painter.bounds();
+        let outer = Insets::uniform(10).scaled(ui.scale).apply(bounds);
+        let gap = ui.px(8);
+        let mono = ui.text_style(TextStyle::new(MONO_FONT, 11.0));
+        let body = ui.text_style(TextStyle::new(UI_FONT, 13.0));
+        let neutral = theme::neutral_button();
+
+        let shell = vstack(
+            outer,
+            gap,
+            &[Length::Px(ui.px(38)), Length::FILL, Length::Px(ui.px(20))],
+        );
+        let (topbar_rect, main_rect, status_rect) = (shell[0], shell[1], shell[2]);
+
+        // --- Compact Top Navigation Bar ---
+        let primary = theme::primary_button();
+        let topbar = ui.flat_panel(topbar_rect, palette::PANEL, palette::EDGE, false);
+        let tcols = hstack(
+            topbar,
+            ui.px(6),
+            &[
+                Length::Px(ui.px(260)),
+                Length::FILL,
+                Length::Px(ui.px(124)),
+                Length::Px(ui.px(140)),
+                Length::Px(ui.px(68)),
+            ],
+        );
+        let mut screen_idx = match self.active_screen {
+            TopScreen::Today => 0,
+            TopScreen::Cases => 1,
+            TopScreen::Deadlines => 2,
+        };
+        if let Some(i) = ui.segmented(
+            tcols[0],
+            &["Today", "Cases", "Deadlines"],
+            screen_idx,
+            body,
+            neutral,
+            2,
+        ) {
+            screen_idx = i;
+            self.sweep.close();
+            ctx.reset_focus = true;
+            self.active_screen = match screen_idx {
+                0 => {
+                    let _ = self.workspace.refresh_court();
+                    TopScreen::Today
+                }
+                1 => TopScreen::Cases,
+                _ => {
+                    let _ = self.workspace.refresh_court();
+                    TopScreen::Deadlines
+                }
+            };
+        }
+
+        if theme::btn(ui, tcols[1], "Search... (Ctrl+K)", body, neutral) {
+            self.modals.open_command_palette(&self.workspace);
+        }
+
+        if theme::btn(ui, tcols[2], "+ Import Media", body, primary) {
+            self.modals.open_import_media(&self.workspace, None);
+        }
+
+        let user_label = match self.workspace.acting_user() {
+            Some(u) => theme::truncate_chars(&u.display_name, 16),
+            None => "Acting As".to_owned(),
+        };
+        if theme::btn(ui, tcols[3], &user_label, body, neutral) {
+            self.modals.open_switch_user(&self.workspace);
+        }
+
+        if theme::btn(ui, tcols[4], "Tools", body, neutral) {
+            let w = ui.menu_width(&TOOLS_ITEMS);
+            let x = (tcols[4].right() - w).max(bounds.x);
+            self.tools_menu
+                .open_at(x, tcols[4].bottom(), w, &TOOLS_ITEMS);
+        }
+
+        // --- Main Active Screen ---
+        if self.sweep.is_active() {
+            let (pdf_viewer, audio_player) = self.matter.viewers_mut();
+            match self
+                .sweep
+                .draw(ui, main_rect, &mut self.workspace, pdf_viewer, audio_player)
+            {
+                SweepAction::None | SweepAction::Close => {}
+                SweepAction::Toast(msg) => self.toast = msg,
+            }
+        } else {
+            match self.active_screen {
+                TopScreen::Today => match self.court.draw(ui, main_rect, &mut self.workspace) {
+                    CourtAction::None => {}
+                    CourtAction::OpenMatter(mid) => {
+                        self.matter.open_matter(&mut self.workspace, &mid);
+                        self.active_screen = TopScreen::Cases;
+                    }
+                    CourtAction::OpenLogOutcome(detail) => {
+                        if self.require_user_or_prompt() {
+                            self.modals.open_log_outcome(&detail);
+                        }
+                    }
+                    CourtAction::OpenQuickNote {
+                        appearance_id,
+                        label,
+                    } => {
+                        if self.require_user_or_prompt() {
+                            self.modals.open_quick_note(
+                                NoteScope::Appearance,
+                                appearance_id,
+                                label,
+                            );
+                        }
+                    }
+                    CourtAction::NewSetting => {
+                        if self.require_user_or_prompt() {
+                            self.modals.open_new_setting(&self.workspace);
+                        }
+                    }
+                    CourtAction::NewClient => {
+                        if self.require_user_or_prompt() {
+                            self.modals.open_new_client();
+                        }
+                    }
+                    CourtAction::SeedDemo => self.run_quick_command(QuickCommand::SeedDemo),
+                    CourtAction::Toast(msg) => self.toast = msg,
+                },
+                TopScreen::Cases => match self.matter.draw(ui, main_rect, &mut self.workspace) {
+                    MatterAction::None => {}
+                    MatterAction::Toast(msg) => self.toast = msg,
+                    MatterAction::PickDiscoveryFiles => {
+                        let _ = self.picker_tx.send(PickerRequest::DiscoveryFiles);
+                    }
+                    MatterAction::PickDiscoveryFolder => {
+                        let _ = self.picker_tx.send(PickerRequest::DiscoveryFolder);
+                    }
+                    MatterAction::NewClient => {
+                        if self.require_user_or_prompt() {
+                            self.modals.open_new_client();
+                        }
+                    }
+                    MatterAction::NewMatter => {
+                        if self.require_user_or_prompt() {
+                            self.modals.open_new_matter(&self.workspace);
+                        }
+                    }
+                    MatterAction::NewDeadline(mid) => {
+                        if self.require_user_or_prompt() {
+                            self.modals.open_new_deadline(&self.workspace, Some(&mid));
+                        }
+                    }
+                    MatterAction::AddContact {
+                        client_id,
+                        client_name,
+                    } => {
+                        if self.require_user_or_prompt() {
+                            self.modals.open_add_contact(client_id, client_name);
+                        }
+                    }
+                    MatterAction::ReviseNote { note_id, body } => {
+                        if self.require_user_or_prompt() {
+                            self.modals.open_revise_note(note_id, body);
+                        }
+                    }
+                    MatterAction::LinkPassage {
+                        content_id,
+                        preview,
+                    } => {
+                        if self.require_user_or_prompt() {
+                            self.modals
+                                .open_link_evidence(&self.workspace, content_id, preview);
+                        }
+                    }
+                    MatterAction::NewCharge => {
+                        if self.require_user_or_prompt() {
+                            self.modals.open_new_charge();
+                        }
+                    }
+                    MatterAction::NewIssue => {
+                        if self.require_user_or_prompt() {
+                            self.modals.open_new_issue();
+                        }
+                    }
+                    MatterAction::OpenSweep(source_id) => {
+                        if self.require_user_or_prompt() {
+                            let sid = source_id.or_else(|| {
+                                self.workspace
+                                    .enrichment_sources()
+                                    .ok()
+                                    .and_then(|list| list.first().map(|s| s.source_id.clone()))
+                            });
+                            if let Some(sid) = sid {
+                                if let Err(err) = self.sweep.open(&mut self.workspace, &sid) {
+                                    self.toast = err;
+                                }
+                            } else {
+                                "No extracted sources available to sweep yet."
+                                    .clone_into(&mut self.toast);
+                            }
+                        }
+                    }
+                    MatterAction::PrintHtml(audience) => {
+                        match matter::open_printable_html(&self.workspace, audience) {
+                            Ok(path) => {
+                                self.toast = format!(
+                                    "Opened printable brief ({}) - press Ctrl+P to print or save PDF.",
+                                    path.display()
+                                );
+                            }
+                            Err(err) => self.toast = err,
+                        }
+                    }
+                    MatterAction::SaveJson(audience) => {
+                        let _ = self.picker_tx.send(PickerRequest::SaveJson(audience));
+                    }
+                },
+                TopScreen::Deadlines => self.draw_deadlines_screen(ui, main_rect),
+            }
+        }
+
+        // --- Status Footer ---
+        let db_name = self
+            .workspace
+            .database()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("in-memory");
+        let footer = hstack(status_rect, gap, &[Length::FILL, Length::Px(ui.px(180))]);
+        ui.label_styled(footer[0], &self.toast, mono, palette::MUTED, Align::Left);
+        ui.label_styled(footer[1], db_name, mono, palette::MUTED, Align::Right);
+
+        // --- Floating Popups & Modals (drawn last) ---
+        if let Some(picked) = self.tools_menu.draw(ui, bounds) {
+            match picked {
+                0 => self.run_quick_command(QuickCommand::AddDiscoveryFiles),
+                1 => self.run_quick_command(QuickCommand::AddDiscoveryFolder),
+                2 => self.run_quick_command(QuickCommand::SeedDemo),
+                3 => self.run_quick_command(QuickCommand::NewClient),
+                4 => self.run_quick_command(QuickCommand::NewMatter),
+                5 => self.run_quick_command(QuickCommand::NewSetting),
+                _ => self.run_quick_command(QuickCommand::SwitchUser),
+            }
+        }
+
+        let was_modal_open = self.modals.is_open();
+        match self.modals.draw(ui, bounds, &mut self.workspace) {
+            ModalAction::None => {}
+            ModalAction::Toast(msg) => self.toast = msg,
+            ModalAction::OpenMatter(mid) => {
+                self.matter.open_matter(&mut self.workspace, &mid);
+                self.active_screen = TopScreen::Cases;
+            }
+            ModalAction::OpenClient(cid) => {
+                if let Ok(matters) = self.workspace.office_matters_of_client(&cid)
+                    && let Some((mid, _)) = matters.first()
+                {
+                    self.matter.open_matter(&mut self.workspace, mid);
+                }
+                self.active_screen = TopScreen::Cases;
+            }
+            ModalAction::OpenEvidenceCase(cid) => {
+                self.matter.open_evidence_case(&mut self.workspace, cid);
+                self.active_screen = TopScreen::Cases;
+            }
+            ModalAction::RunCommand(cmd) => self.run_quick_command(cmd),
+            ModalAction::PickDiscoveryFiles => {
+                let _ = self.picker_tx.send(PickerRequest::DiscoveryFiles);
+            }
+            ModalAction::PickDiscoveryFolder => {
+                let _ = self.picker_tx.send(PickerRequest::DiscoveryFolder);
+            }
+            ModalAction::DiscoveryIngested { case_id, message } => {
+                if self.workspace.active_case().map(|(id, _)| id) != Some(&case_id)
+                    || self.matter.is_caseload_view()
+                {
+                    self.matter.open_evidence_case(&mut self.workspace, case_id);
+                }
+                self.matter.after_discovery_ingested();
+                self.active_screen = TopScreen::Cases;
+                self.toast = message;
+            }
+        }
+        if was_modal_open && !self.modals.is_open() {
+            ctx.reset_focus = true;
+        }
+    }
+}
+
+fn file_dialog_worker(
+    rx: &Receiver<PickerRequest>,
+    tx: &Sender<PickerResult>,
+    waker_slot: &Arc<Mutex<Option<Waker>>>,
+) {
+    while let Ok(req) = rx.recv() {
+        let result = match req {
+            PickerRequest::DiscoveryFiles => rfd::FileDialog::new()
+                .set_title("Add Discovery Files")
+                .add_filter(
+                    "Discovery Media & PDFs",
+                    &[
+                        "pdf", "wav", "mp3", "m4a", "flac", "ogg", "opus", "aac", "mp4", "mov",
+                        "mkv", "avi", "webm", "m4v",
+                    ],
+                )
+                .pick_files()
+                .map(PickerResult::DiscoveryPaths),
+            PickerRequest::DiscoveryFolder => rfd::FileDialog::new()
+                .set_title("Choose Discovery Folder")
+                .pick_folder()
+                .map(|folder| PickerResult::DiscoveryPaths(vec![folder])),
+            PickerRequest::SaveJson(audience) => rfd::FileDialog::new()
+                .set_title("Save Source-Linked JSON Export")
+                .add_filter("JSON", &["json"])
+                .set_file_name("case-export-disclosable.json")
+                .save_file()
+                .map(|path| PickerResult::SaveJsonPath(audience, path)),
+        };
+        if let Some(res) = result {
+            let _ = tx.send(res);
+            if let Ok(slot) = waker_slot.lock()
+                && let Some(waker) = slot.as_ref()
+            {
+                waker.wake();
+            }
+        }
+    }
+}
+
+/// Starts the cross-platform `liminalkit` desktop workspace for one database path.
+pub fn run(database: &Path) {
+    let screen = EvidenceDesktop::new(database);
+    let config = WindowConfig::new("Evidence Intake", 1280.0, 820.0);
+    let app = App::new(screen, theme::desktop_fonts()).theme(theme::desktop_theme());
+    if let Err(error) = app.run(config) {
+        eprintln!("Evidence Desktop error: {error}");
+    }
+}

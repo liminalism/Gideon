@@ -4189,6 +4189,171 @@ impl Store {
             .map_err(Into::into)
     }
 
+    /// Returns the exact stored original locator (`"<source> @ <locator>"`)
+    /// for one content record inside a case, matching what [`Self::apply_review`]
+    /// requires for a `verified` decision.
+    pub fn content_locator(&self, case_id: &CaseId, content_id: &str) -> Result<String> {
+        self.require_case(case_id)?;
+        let locator: Option<(String, String)> = self.query_one(
+            "SELECT source.logical_name, segment.locator
+             FROM content
+             JOIN source_segments segment ON segment.id = content.segment_id
+             JOIN sources source ON source.id = segment.source_id
+             WHERE content.id = ?1 AND content.case_id = ?2",
+            params![content_id, case_id.0],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        locator
+            .map(|(source, seg)| format!("{source} @ {seg}"))
+            .ok_or_else(|| Error::NotFound {
+                kind: "content",
+                id: content_id.to_owned(),
+            })
+    }
+
+    /// Lists `(proposition_id, text)` in a case for typed linking pickers.
+    pub fn propositions(&self, case_id: &CaseId) -> Result<Vec<(String, String)>> {
+        self.require_case(case_id)?;
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT id, text FROM propositions WHERE case_id = ?1 ORDER BY id")?;
+        let rows = statement.query_map(params![case_id.0], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Lists `(element_id, charge_label, element_text)` in a case for typed
+    /// element-mapping pickers.
+    pub fn elements(&self, case_id: &CaseId) -> Result<Vec<(String, String, String)>> {
+        self.require_case(case_id)?;
+        let mut statement = self.connection.prepare_cached(
+            "SELECT element.id, charge.label, element.text
+             FROM elements element
+             JOIN charges charge ON charge.id = element.charge_id
+             WHERE charge.case_id = ?1
+             ORDER BY charge.id, element.ordinal, element.id",
+        )?;
+        let rows = statement.query_map(params![case_id.0], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Searches case-scoped entity mentions across all cases in this evidence
+    /// database for conservative conflict checking.
+    ///
+    /// Never merges records; every hit identifies the case where the mention
+    /// appears so a named person can decide whether it is a conflict.
+    pub fn cross_case_entity_matches(
+        &self,
+        query: &str,
+        limit: u32,
+    ) -> Result<Vec<crate::CrossCaseEntityMatch>> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let pattern = format!("%{}%", trimmed.to_lowercase());
+        let mut statement = self.connection.prepare_cached(
+            "SELECT entity.case_id, c.name, entity.id, entity.display_name, entity.kind, entity.is_client
+             FROM entities entity
+             JOIN cases c ON c.id = entity.case_id
+             WHERE LOWER(entity.display_name) LIKE ?1
+             ORDER BY entity.display_name, c.name, entity.id
+             LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![pattern, i64::from(limit)], |row| {
+            Ok(crate::CrossCaseEntityMatch {
+                case_id: CaseId(row.get(0)?),
+                case_name: row.get(1)?,
+                entity_id: row.get(2)?,
+                display_name: row.get(3)?,
+                kind: row.get(4)?,
+                is_client: row.get::<_, i64>(5)? != 0,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Returns a deterministic arrival summary for one discovery production:
+    /// source counts by modality, extracted passage counts, and unreviewed
+    /// counts. Never scores or ranks.
+    pub fn production_summary(
+        &self,
+        case_id: &CaseId,
+        production_id: &str,
+    ) -> Result<crate::ProductionArrivalSummary> {
+        self.require_case(case_id)?;
+        let label: Option<String> = self.query_one(
+            "SELECT label FROM productions WHERE id = ?1 AND case_id = ?2",
+            params![production_id, case_id.0],
+            |row| row.get(0),
+        )?;
+        let Some(label) = label else {
+            return Err(Error::NotFound {
+                kind: "production",
+                id: production_id.to_owned(),
+            });
+        };
+        let mut statement = self.connection.prepare_cached(
+            "SELECT source_kind, COUNT(*)
+             FROM sources
+             WHERE case_id = ?1 AND production_id = ?2
+             GROUP BY source_kind",
+        )?;
+        let mut documents = 0_u32;
+        let mut audio = 0_u32;
+        let mut video = 0_u32;
+        let mut other = 0_u32;
+        let kind_rows = statement.query_map(params![case_id.0, production_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
+        })?;
+        for row in kind_rows {
+            let (kind, count) = row?;
+            match kind.as_str() {
+                "document" => documents = documents.saturating_add(count),
+                "audio" => audio = audio.saturating_add(count),
+                "video" => video = video.saturating_add(count),
+                _ => other = other.saturating_add(count),
+            }
+        }
+        let (passages, unreviewed): (u32, u32) = self
+            .query_one(
+                "SELECT COUNT(*),
+                        SUM(CASE WHEN content.review_state IN ('unreviewed', 'suggested') THEN 1 ELSE 0 END)
+                 FROM content
+                 JOIN source_segments segment ON segment.id = content.segment_id
+                 JOIN sources source ON source.id = segment.source_id
+                 WHERE content.case_id = ?1 AND source.production_id = ?2",
+                params![case_id.0, production_id],
+                |row| Ok((row.get::<_, u32>(0)?, row.get::<_, Option<u32>>(1)?.unwrap_or(0))),
+            )?
+            .unwrap_or((0, 0));
+        let queued_jobs: u32 = self
+            .query_one(
+                "SELECT COUNT(*)
+                 FROM intake_jobs
+                 WHERE case_id = ?1 AND production_id = ?2
+                   AND state IN ('queued', 'running', 'importing')",
+                params![case_id.0, production_id],
+                |row| row.get(0),
+            )?
+            .unwrap_or(0);
+        Ok(crate::ProductionArrivalSummary {
+            production_id: production_id.to_owned(),
+            label,
+            documents,
+            audio,
+            video,
+            other,
+            passages,
+            unreviewed,
+            queued_jobs,
+        })
+    }
+
     fn review_state_of(
         &self,
         case_id: &CaseId,
