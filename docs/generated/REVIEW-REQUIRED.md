@@ -7,13 +7,31 @@
 
 What should not be trusted without re-checking: records the build flagged `stale` or `at_risk`. Neither flag means a record is wrong (D-003); both mean look at it. This view is generated on every successful build, including one that exits 0 with a long queue (D-024). An empty file on an active project is more often a sign the `watches` globs are wrong than a sign the knowledge is perfect.
 
-## Stale (2)
+## Stale (5)
 
 ### Linux builds and runs the real TensorRT OCR path
 
 `verified` · `@evidence-intake-project.inference.linux-tensorrt-ocr-build/3` · observation · **stale** · [Linux builds and runs the real TensorRT OCR path](CURRENT-STATE.md#linux-builds-and-runs-the-real-tensorrt-ocr-path)
 
 **Cause** — `watches "runtime/tensorrt/**"` was matched by `08f01a70`, which touched `runtime/tensorrt/README.md`.
+
+### A Phonon-2 pack only works where its builder's Python environment exists, so no installer can ship it
+
+`verified` · `@evidence-intake-project.audio.phonon-2-pack-needs-python/1` · observation · **stale** · [A Phonon-2 pack only works where its builder's Python environment exists, so no installer can ship it](CURRENT-STATE.md#a-phonon-2-pack-only-works-where-its-builders-python-environment-exists-so-no-installer-can-ship-it)
+
+**Cause** — `watches "runtime/tensorrt/src/bin/evidence-trt-phonon-worker.rs"` was matched by `81bea8e5`, which touched `runtime/tensorrt/src/bin/evidence-trt-phonon-worker.rs`.
+
+### Brokered TensorRT OCR numbers a page's regions in detector order, not reading order
+
+`verified` · `@evidence-intake-project.inference.brokered-ocr-region-order/1` · observation · **stale** · [Brokered TensorRT OCR numbers a page's regions in detector order, not reading order](CURRENT-STATE.md#brokered-tensorrt-ocr-numbers-a-pages-regions-in-detector-order-not-reading-order)
+
+**Cause** — `watches "adapters/document/**"` was matched by `81bea8e5`, which touched `adapters/document/Cargo.toml`.
+
+### Scene-only sampling leaves long unrepresented spans in the local video sample
+
+`verified` · `@evidence-intake-project.video.sample-scene-coverage-gap/3` · observation · **stale** · [Scene-only sampling leaves long unrepresented spans in the local video sample](CURRENT-STATE.md#scene-only-sampling-leaves-long-unrepresented-spans-in-the-local-video-sample)
+
+**Cause** — `watches "adapters/video/src/scene.rs"` was matched by `81bea8e5`, which touched `adapters/video/src/scene.rs`.
 
 ### lege-gpu is a useful native GPU foundation but not a drop-in SigLIP2 runtime
 
@@ -31,18 +49,18 @@ What should not be trusted without re-checking: records the build flagged `stale
 
 ### Parakeet-TDT-0.6b-v3 via native sherpa-onnx is the default CPU speech pack
 
-`proposed` · `@evidence-intake-project.decision.sherpa-parakeet-default-speech-pack/1` · decision · **depth 2** · [Parakeet-TDT-0.6b-v3 via native sherpa-onnx is the default CPU speech pack](DECISION-HISTORY.md#revision-1--parakeet-tdt-06b-v3-via-native-sherpa-onnx-is-the-default-cpu-speech-pack)
+`proposed` · `@evidence-intake-project.decision.sherpa-parakeet-default-speech-pack/1` · decision · **depth 1** · [Parakeet-TDT-0.6b-v3 via native sherpa-onnx is the default CPU speech pack](DECISION-HISTORY.md#revision-1--parakeet-tdt-06b-v3-via-native-sherpa-onnx-is-the-default-cpu-speech-pack)
 
-**Via** `supported_by` → `@evidence-intake-project.audio.lege-gpu-parakeet-fit/1` → `@evidence-intake-project.video.lege-gpu-siglip2-fit/3` (stale: `review_after 2026-09-20` has passed.)
+**Via** `supported_by` → `@evidence-intake-project.audio.phonon-2-pack-needs-python/1` (stale: `watches "runtime/tensorrt/src/bin/evidence-trt-phonon-worker.rs"` was matched by `81bea8e5`, which touched `runtime/tensorrt/src/bin/evidence-trt-phonon-worker.rs`.)
 
 ### Speaker diarization as a second broker pack: anonymous turns aligned to transcript segments
 
-`proposed` · `@evidence-intake-project.audio.speaker-diarization-pack/1` · work · **depth 3** · [Speaker diarization as a second broker pack: anonymous turns aligned to transcript segments](ACTIVE-WORK.md#speaker-diarization-as-a-second-broker-pack-anonymous-turns-aligned-to-transcript-segments)
+`proposed` · `@evidence-intake-project.audio.speaker-diarization-pack/1` · work · **depth 2** · [Speaker diarization as a second broker pack: anonymous turns aligned to transcript segments](ACTIVE-WORK.md#speaker-diarization-as-a-second-broker-pack-anonymous-turns-aligned-to-transcript-segments)
 
-**Via** `depends_on` → `@evidence-intake-project.decision.sherpa-parakeet-default-speech-pack/1` → `@evidence-intake-project.audio.lege-gpu-parakeet-fit/1` → `@evidence-intake-project.video.lege-gpu-siglip2-fit/3` (stale: `review_after 2026-09-20` has passed.)
+**Via** `depends_on` → `@evidence-intake-project.decision.sherpa-parakeet-default-speech-pack/1` → `@evidence-intake-project.audio.phonon-2-pack-needs-python/1` (stale: `watches "runtime/tensorrt/src/bin/evidence-trt-phonon-worker.rs"` was matched by `81bea8e5`, which touched `runtime/tensorrt/src/bin/evidence-trt-phonon-worker.rs`.)
 
 ### Scope overnight video processing to modular multi-camera sync, SigLIP2-384 visual finder, and anonymous speaker diarization
 
-`proposed` · `@evidence-intake-project.decision.overnight-video-scope/1` · decision · **depth 4** · [Scope overnight video processing to modular multi-camera sync, SigLIP2-384 visual finder, and anonymous speaker diarization](DECISION-HISTORY.md#revision-1--scope-overnight-video-processing-to-modular-multi-camera-sync-siglip2-384-visual-finder-and-anonymous-speaker-diarization)
+`proposed` · `@evidence-intake-project.decision.overnight-video-scope/1` · decision · **depth 3** · [Scope overnight video processing to modular multi-camera sync, SigLIP2-384 visual finder, and anonymous speaker diarization](DECISION-HISTORY.md#revision-1--scope-overnight-video-processing-to-modular-multi-camera-sync-siglip2-384-visual-finder-and-anonymous-speaker-diarization)
 
-**Via** `depends_on` → `@evidence-intake-project.audio.speaker-diarization-pack/1` → `@evidence-intake-project.decision.sherpa-parakeet-default-speech-pack/1` → `@evidence-intake-project.audio.lege-gpu-parakeet-fit/1` → `@evidence-intake-project.video.lege-gpu-siglip2-fit/3` (stale: `review_after 2026-09-20` has passed.)
+**Via** `depends_on` → `@evidence-intake-project.audio.speaker-diarization-pack/1` → `@evidence-intake-project.decision.sherpa-parakeet-default-speech-pack/1` → `@evidence-intake-project.audio.phonon-2-pack-needs-python/1` (stale: `watches "runtime/tensorrt/src/bin/evidence-trt-phonon-worker.rs"` was matched by `81bea8e5`, which touched `runtime/tensorrt/src/bin/evidence-trt-phonon-worker.rs`.)

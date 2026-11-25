@@ -63,11 +63,15 @@ Op census of sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8 against lege-gpu at Lege
 
 fermion-research 0.2.15, the engine the Phonon-2 pack drives, is a pure-Python wheel (py3-none-any) that requires torch, transformers, numpy, scipy, safetensors, soundfile and huggingface_hub. evidence-trt-phonon-worker pack copies only the `fermion` launcher into the pack, which on Windows is a pip console-script stub that imports the package from the Python that installed it. The pack therefore runs only on the machine that built it, contradicting the windows-package intent of 'no Python inference runtime', and no Windows package has ever carried a speech pack. Audio jobs and video jobs both require a transcribe_audio pack (the video job's soundtrack stage is unconditional), so neither modality can run from an installed Gideon until a speech engine that ships natively replaces it. The user chose a native engine (sherpa-onnx, parakeet-tdt-0.6b-v3 int8, the model Phonon-2 quantizes) on 2026-11-25, then asked whether lege-gpu could run it instead of onnxruntime.
 
+> **Stale** — `watches "runtime/tensorrt/src/bin/evidence-trt-phonon-worker.rs"` was matched by `81bea8e5`, which touched `runtime/tensorrt/src/bin/evidence-trt-phonon-worker.rs`. See [REVIEW-REQUIRED.md](REVIEW-REQUIRED.md#a-phonon-2-pack-only-works-where-its-builders-python-environment-exists-so-no-installer-can-ship-it).
+
 ### Brokered TensorRT OCR numbers a page's regions in detector order, not reading order
 
 `verified` · `@evidence-intake-project.inference.brokered-ocr-region-order/1` · scope `path "adapters/document/**"`
 
 A synthetic one-page scan of five left-aligned lines, OCR'd by the packaged NVIDIA edition (lege-ocr brokered-tensorrt, TurboOCR PP-OCRv6 tiny, TRT 11.5), came back with every line verbatim and correct bounding boxes, but region ids p0-g0..g4 ran bottom line first: y = 684, 564, 323, 447, 199. The segment ids follow the text detector's output order. Locators and boxes are exact, so collation and verification are unaffected; any view or digest that lists a page's segments by id reads them out of order. Sorting belongs where regions are numbered (lege-ocr or the document adapter), by box position, before ids are assigned.
+
+> **Stale** — `watches "adapters/document/**"` was matched by `81bea8e5`, which touched `adapters/document/Cargo.toml`. See [REVIEW-REQUIRED.md](REVIEW-REQUIRED.md#brokered-tensorrt-ocr-numbers-a-pages-regions-in-detector-order-not-reading-order).
 
 ### Linux builds and runs the real TensorRT OCR path
 
@@ -125,6 +129,8 @@ Every number here is one run against one pinned video and one pinned checkpoint 
 Against the current local 18:34.986 H.264 sample, ffmpeg scene scoring at the adapter default 0.30 threshold produced 57 cuts (58 scenes). The median interval was 8.74 seconds, 15 intervals exceeded 30 seconds, 6 exceeded 60 seconds, and the maximum was 76.94 seconds. Because the adapter extracts only the frame at each scene start, the visual finder cannot retrieve anything visible only between those sampled instants.
 
 **supersedes** `@evidence-intake-project.video.sample-scene-coverage-gap/2` · **derived_from** `@evidence-intake-project.video.scene-core/1`
+
+> **Stale** — `watches "adapters/video/src/scene.rs"` was matched by `81bea8e5`, which touched `adapters/video/src/scene.rs`. See [REVIEW-REQUIRED.md](REVIEW-REQUIRED.md#scene-only-sampling-leaves-long-unrepresented-spans-in-the-local-video-sample).
 
 ### The synthetic 0.20 cosine cut returns no SigLIP 2 candidates on the local sample
 
