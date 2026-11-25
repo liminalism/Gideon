@@ -105,7 +105,7 @@ fn serve(config: &BridgeConfig) -> Result<(), Box<dyn std::error::Error>> {
     let mut turbo = TurboOcr::start(config)?;
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    let mut reader = BufReader::new(stdin.lock());
+    let mut reader = stdin.lock();
     let mut writer = BufWriter::new(stdout.lock());
     while let Some((envelope, payload)) = read_frame::<_, RequestEnvelope>(&mut reader)? {
         let response = dispatch(&mut turbo, &envelope, &payload);
@@ -437,7 +437,7 @@ fn turbo_fixture() -> Result<(), Box<dyn std::error::Error>> {
     );
     std::io::stdout().flush()?;
     let stdin = std::io::stdin();
-    let mut reader = BufReader::new(stdin.lock());
+    let mut reader = stdin.lock();
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header)? == 0 || header.trim_end() == "QUIT" {

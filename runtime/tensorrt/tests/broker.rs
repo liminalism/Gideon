@@ -147,3 +147,86 @@ fn requested_revision_must_match_the_verified_pack() {
         Response::Error { ref code, .. } if code == "revision_mismatch"
     ));
 }
+
+#[test]
+fn cpu_only_broker_with_zero_vram_admits_native_cpu_and_refuses_gpu_packs() {
+    let temporary = tempfile::tempdir().unwrap();
+    install_pack(temporary.path(), "gpu-embedder", 512);
+    // Also install a native_cpu pack in the same models directory.
+    let cpu_pack = temporary.path().join("cpu-embedder");
+    fs::create_dir_all(&cpu_pack).unwrap();
+    fs::write(cpu_pack.join("model.bin"), b"cpu-embedder").unwrap();
+    let hash = format!("{:x}", Sha256::digest(b"cpu-embedder"));
+    let worker_name = if cfg!(windows) {
+        "worker.exe"
+    } else {
+        "worker"
+    };
+    fs::copy(
+        env!("CARGO_BIN_EXE_evidence-trt-broker"),
+        cpu_pack.join(worker_name),
+    )
+    .unwrap();
+    let worker_hash = format!(
+        "{:x}",
+        Sha256::digest(fs::read(cpu_pack.join(worker_name)).unwrap())
+    );
+    fs::write(
+        cpu_pack.join("manifest.json"),
+        serde_json::to_vec_pretty(&json!({
+            "schema_version": 1,
+            "id": "cpu-embedder",
+            "revision": "cpu-rev",
+            "provider": "test",
+            "license": "Apache-2.0",
+            "runtime": "native_cpu",
+            "worker": worker_name,
+            "worker_args": ["protocol-fixture"],
+            "operations": ["embed_text"],
+            "estimated_vram_bytes": 1024,
+            "artifacts": [
+                {"role":"worker", "path":worker_name, "sha256":worker_hash},
+                {"role":"model", "path":"model.bin", "sha256":hash}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut broker =
+        Broker::discover_with_cpu_budget(temporary.path(), 0, 4096, "none", "none", None).unwrap();
+
+    let cpu_res = broker.handle(
+        &RequestEnvelope::new(
+            1,
+            Request::Infer {
+                model: "cpu-embedder".to_owned(),
+                revision: "cpu-rev".to_owned(),
+                operation: Operation::EmbedText,
+                input: InputMetadata::default(),
+            },
+        ),
+        b"hello",
+    );
+    assert!(
+        matches!(cpu_res.response, Response::Ok { .. }),
+        "native_cpu pack should run with vram_budget=0: {cpu_res:?}"
+    );
+
+    let gpu_res = broker.handle(
+        &RequestEnvelope::new(
+            2,
+            Request::Infer {
+                model: "gpu-embedder".to_owned(),
+                revision: "test-revision".to_owned(),
+                operation: Operation::EmbedText,
+                input: InputMetadata::default(),
+            },
+        ),
+        b"hello",
+    );
+    assert!(
+        matches!(gpu_res.response, Response::Error { ref code, .. } if code == "vram_budget"),
+        "GPU pack must fail closed when vram_budget=0: {gpu_res:?}"
+    );
+}

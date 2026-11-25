@@ -15,7 +15,8 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$ArtifactsDirectory,
 
-    [string]$PackageRoot = $PSScriptRoot,
+    # Defaults to this script's folder: the package root it ships in.
+    [string]$PackageRoot,
     [string]$Output = '-',
     [string]$LogicalName,
     [ValidateSet('contemporaneous', 'after-event', 'mixed', 'unknown')]
@@ -23,6 +24,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Not a param() default: Windows PowerShell 5.1 leaves $PSScriptRoot empty
+# there when the script is started with `powershell -File`.
+if (-not $PackageRoot) { $PackageRoot = Split-Path -Parent $MyInvocation.MyCommand.Path }
 $PackageRoot = (Resolve-Path -LiteralPath $PackageRoot).Path
 $config = Get-Content -LiteralPath (Join-Path $PackageRoot 'runtime-config.json') -Raw |
     ConvertFrom-Json

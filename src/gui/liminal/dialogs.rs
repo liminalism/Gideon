@@ -17,8 +17,9 @@ use crate::gui::{
     GlobalSearchResults, MatterDraft, NoteDraft, SettingDraft, Workspace,
 };
 use crate::{
-    AdvocacyKind, CaseId, ChargePosture, DiscoveryDropPlan, EdgeKind, NodeKind, NodeRef,
-    ProposedCharge, ProposedElement,
+    AdvocacyKind, CaseId, ChargePosture, DiarizationReadiness, DiarizeCandidateRow,
+    DiscoveryDropPlan, EdgeKind, HardwareStatus, NodeKind, NodeRef, OcrReadiness, ProposedCharge,
+    ProposedElement, SpeechReadiness, SyncCandidateRow, VisualIndexCandidate, VisualReadiness,
 };
 
 use super::theme::{self, BadgeTone, MONO_FONT, UI_FONT, palette};
@@ -48,7 +49,15 @@ pub enum ModalAction {
         case_id: CaseId,
         /// Status toast text.
         message: String,
+        /// Number of background adapter jobs queued (OCR, audio, video).
+        queued_jobs: usize,
     },
+    /// Trigger background `TensorRT` OCR engine compilation / verification.
+    StartOcrCompile,
+    /// Re-probe local GPU hardware and OCR readiness.
+    RefreshHardware,
+    /// Wake the background intake coordinator and display a status toast.
+    WakeWithToast(String),
 }
 
 /// Quick actions reachable from the `Ctrl+K` command palette.
@@ -70,13 +79,19 @@ pub enum QuickCommand {
     AddDiscoveryFolder,
     /// Run deterministic tensions-and-gaps collation on the active case.
     RunSuggestions,
+    /// Open modular Deep Analysis / Overnight passes modal.
+    DeepAnalysis,
+    /// Open GPU OCR & hardware setup status dialog.
+    HardwareSetup,
     /// Seed demonstration office caseload and demo cases.
     SeedDemo,
 }
 
-const QUICK_COMMANDS: [(&str, QuickCommand); 9] = [
+const QUICK_COMMANDS: [(&str, QuickCommand); 11] = [
     ("Import Media Files...", QuickCommand::AddDiscoveryFiles),
     ("Import Media Folder...", QuickCommand::AddDiscoveryFolder),
+    ("Deep Analysis / Audio Sync...", QuickCommand::DeepAnalysis),
+    ("Setup & Hardware...", QuickCommand::HardwareSetup),
     ("New Client", QuickCommand::NewClient),
     ("New Matter", QuickCommand::NewMatter),
     ("New Court Setting", QuickCommand::NewSetting),
@@ -106,6 +121,13 @@ enum ActiveModal {
         name: TextFieldState,
         role_idx: usize,
         scroll: ScrollState,
+        first_run: bool,
+    },
+    HardwareSetup {
+        status: Box<HardwareStatus>,
+        compiling: bool,
+        logs: Vec<String>,
+        log_scroll: ScrollState,
     },
     NewClient {
         name: TextFieldState,
@@ -213,6 +235,22 @@ enum ActiveModal {
         note_id: String,
         body: TextAreaState,
     },
+    DeepAnalysis {
+        /// `(Option<production_id>, label)` filter options (`None` = All productions).
+        productions: Vec<(Option<String>, String)>,
+        production_idx: usize,
+        /// `(candidate, selected)` rows for the active production filter (Audio Sync).
+        candidates: Vec<(SyncCandidateRow, bool)>,
+        /// Video still indexing status rows for the active production filter (Visual Finder).
+        visual_candidates: Vec<VisualIndexCandidate>,
+        /// Readiness of the local visual finder pack.
+        visual_readiness: VisualReadiness,
+        /// Transcribed audio/video diarization status rows for the active production filter.
+        diarize_candidates: Vec<DiarizeCandidateRow>,
+        /// Readiness of the local anonymous speaker diarization pack.
+        diarization_readiness: DiarizationReadiness,
+        scroll: ScrollState,
+    },
 }
 
 const LINK_RELATIONS: [(&str, EdgeKind); 5] = [
@@ -293,6 +331,15 @@ impl ModalHost {
 
     /// Opens the Acting User switcher.
     pub fn open_switch_user(&mut self, workspace: &Workspace) {
+        self.open_user_prompt(workspace, false);
+    }
+
+    /// Opens the minimal first-run Name & Role prompt on a fresh database.
+    pub fn open_first_run_welcome(&mut self, workspace: &Workspace) {
+        self.open_user_prompt(workspace, true);
+    }
+
+    fn open_user_prompt(&mut self, workspace: &Workspace, first_run: bool) {
         let users = workspace.office_users().unwrap_or_default();
         let current_name = workspace
             .acting_user()
@@ -303,9 +350,53 @@ impl ModalHost {
             name: TextFieldState::with_text(current_name),
             role_idx: 0,
             scroll: ScrollState::default(),
+            first_run,
         });
         self.error = None;
-        self.overlay.open_dialog((460, 340));
+        self.focused_once = false;
+        self.overlay
+            .open_dialog((460, if first_run { 240 } else { 340 }));
+    }
+
+    /// Opens the `Tools -> Setup & Hardware` dialog for GPU OCR status and compilation.
+    pub fn open_hardware_setup(
+        &mut self,
+        status: HardwareStatus,
+        compiling: bool,
+        logs: Vec<String>,
+    ) {
+        self.active = Some(ActiveModal::HardwareSetup {
+            status: Box::new(status),
+            compiling,
+            logs,
+            log_scroll: ScrollState::default(),
+        });
+        self.error = None;
+        self.focused_once = false;
+        self.overlay.open_dialog((620, 470));
+    }
+
+    /// Updates live state inside an already-open `HardwareSetup` modal.
+    pub fn sync_hardware_setup(
+        &mut self,
+        new_status: &HardwareStatus,
+        is_compiling: bool,
+        new_logs: &[String],
+    ) {
+        if let Some(ActiveModal::HardwareSetup {
+            status,
+            compiling,
+            logs,
+            ..
+        }) = self.active.as_mut()
+        {
+            **status = new_status.clone();
+            *compiling = is_compiling;
+            if logs.len() != new_logs.len() {
+                logs.clear();
+                logs.extend(new_logs.iter().cloned());
+            }
+        }
     }
 
     /// Opens New Client dialog.
@@ -590,6 +681,38 @@ impl ModalHost {
         self.overlay.open_dialog((520, 340));
     }
 
+    /// Opens the modular Deep Analysis / Overnight modal for the active case.
+    pub fn open_deep_analysis(&mut self, workspace: &Workspace) {
+        let mut productions = vec![(None, "All productions".to_owned())];
+        if let Ok(summaries) = workspace.production_summaries() {
+            for summary in summaries {
+                productions.push((Some(summary.production_id), summary.label));
+            }
+        }
+        let candidates = workspace
+            .sync_candidates(None)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| (row, true))
+            .collect();
+        let visual_candidates = workspace.visual_index_candidates(None).unwrap_or_default();
+        let diarize_candidates = workspace.diarize_candidates(None).unwrap_or_default();
+        let hw = workspace.hardware_status();
+        self.active = Some(ActiveModal::DeepAnalysis {
+            productions,
+            production_idx: 0,
+            candidates,
+            visual_candidates,
+            visual_readiness: hw.visual_readiness,
+            diarize_candidates,
+            diarization_readiness: hw.diarization_readiness,
+            scroll: ScrollState::default(),
+        });
+        self.error = None;
+        self.focused_once = false;
+        self.overlay.open_dialog((660, 595));
+    }
+
     /// Draws the active modal overlay (if any) and executes submitted actions.
     pub fn draw(
         &mut self,
@@ -602,7 +725,13 @@ impl ModalHost {
         }
         let title = match self.active.as_ref() {
             Some(ActiveModal::CommandPalette { .. }) => "Search  (Ctrl+K)",
-            Some(ActiveModal::SwitchUser { .. }) => "Acting As",
+            Some(ActiveModal::SwitchUser {
+                first_run: true, ..
+            }) => "Welcome to Gideon",
+            Some(ActiveModal::SwitchUser {
+                first_run: false, ..
+            }) => "Acting As",
+            Some(ActiveModal::HardwareSetup { .. }) => "Setup & Hardware",
             Some(ActiveModal::NewClient { .. }) => "New Client",
             Some(ActiveModal::NewMatter { .. }) => "New Matter",
             Some(ActiveModal::NewSetting { .. }) => "New Setting",
@@ -615,6 +744,7 @@ impl ModalHost {
             Some(ActiveModal::NewIssue { .. }) => "Privileged Issue",
             Some(ActiveModal::AddContact { .. }) => "Add Contact",
             Some(ActiveModal::ReviseNote { .. }) => "Revise Note",
+            Some(ActiveModal::DeepAnalysis { .. }) => "Deep Analysis & Overnight Passes",
             None => "",
         };
 
@@ -789,6 +919,7 @@ impl ModalHost {
                     name,
                     role_idx,
                     scroll,
+                    first_run,
                 } => {
                     let rows = vstack(
                         inner,
@@ -800,27 +931,36 @@ impl ModalHost {
                             Length::Px(ui.px(32)),
                         ],
                     );
-                    let heights = vec![ui.px(26); users.len()];
-                    let mut picked_user = None;
-                    ui.scroll_list(scroll, rows[0], &heights, |ui, i, rect| {
-                        if ui.input.hovering(rect) {
-                            ui.painter.fill_rect(rect, palette::HOVER);
-                        }
-                        if ui.input.take_click(rect) {
-                            picked_user = Some(i);
-                        }
-                        let (_, uname, urole) = &users[i];
+                    if *first_run && users.is_empty() {
                         ui.label(
-                            rect.inset(ui.px(4)),
-                            &format!("{uname}  ({urole})"),
-                            palette::INK,
+                            rows[0],
+                            "Enter your name and role so notes, reviews, and findings are attributed to you.",
+                            palette::MUTED,
                             Align::Left,
                         );
-                    });
-                    if let Some(i) = picked_user {
-                        name.set_text(&users[i].1);
-                        if let Some(pos) = USER_ROLES.iter().position(|r| *r == users[i].2) {
-                            *role_idx = pos;
+                    } else {
+                        let heights = vec![ui.px(26); users.len()];
+                        let mut picked_user = None;
+                        ui.scroll_list(scroll, rows[0], &heights, |ui, i, rect| {
+                            if ui.input.hovering(rect) {
+                                ui.painter.fill_rect(rect, palette::HOVER);
+                            }
+                            if ui.input.take_click(rect) {
+                                picked_user = Some(i);
+                            }
+                            let (_, uname, urole) = &users[i];
+                            ui.label(
+                                rect.inset(ui.px(4)),
+                                &format!("{uname}  ({urole})"),
+                                palette::INK,
+                                Align::Left,
+                            );
+                        });
+                        if let Some(i) = picked_user {
+                            name.set_text(&users[i].1);
+                            if let Some(pos) = USER_ROLES.iter().position(|r| *r == users[i].2) {
+                                *role_idx = pos;
+                            }
                         }
                     }
                     let enter_pressed = ui.input.keys().contains(&KeyInput::Enter);
@@ -849,7 +989,8 @@ impl ModalHost {
                         gap,
                         &[Length::FILL, Length::Px(ui.px(96)), Length::Px(ui.px(110))],
                     );
-                    if theme::btn(ui, btns[1], "Cancel", body_style, neutral) {
+                    let cancel_label = if *first_run { "Skip" } else { "Cancel" };
+                    if theme::btn(ui, btns[1], cancel_label, body_style, neutral) {
                         close_now = true;
                     }
                     if enter_pressed || theme::btn(ui, btns[2], "Continue", body_style, primary) {
@@ -861,6 +1002,261 @@ impl ModalHost {
                             }
                             Err(err) => error_out = Some(err.to_string()),
                         }
+                    }
+                }
+
+                ActiveModal::HardwareSetup {
+                    status,
+                    compiling,
+                    logs,
+                    log_scroll,
+                } => {
+                    let rows = vstack(
+                        inner,
+                        gap,
+                        &[
+                            Length::Px(ui.px(24)),
+                            Length::Px(ui.px(24)),
+                            Length::Px(ui.px(24)),
+                            Length::Px(ui.px(24)),
+                            Length::Px(ui.px(22)),
+                            Length::Px(ui.px(22)),
+                            Length::Px(ui.px(22)),
+                            Length::Px(ui.px(22)),
+                            Length::Px(ui.px(22)),
+                            Length::FILL,
+                            Length::Px(ui.px(32)),
+                        ],
+                    );
+                    let (badge_text, badge_tone, detail_line) = if *compiling {
+                        (
+                            "COMPILING",
+                            BadgeTone::Warn,
+                            "Compiling TensorRT OCR engines (5-10 min first time)...",
+                        )
+                    } else {
+                        match &status.readiness {
+                            OcrReadiness::Ready { .. } => (
+                                "GPU OCR READY",
+                                BadgeTone::Ok,
+                                "Scanned PDFs and video clocks route automatically to TensorRT OCR.",
+                            ),
+                            OcrReadiness::NeedsCompile { reason, .. } => {
+                                ("NEEDS COMPILE", BadgeTone::Warn, reason.as_str())
+                            }
+                            OcrReadiness::NeedsRuntime { reason, .. } => {
+                                ("NEEDS DOWNLOAD", BadgeTone::Warn, reason.as_str())
+                            }
+                            OcrReadiness::Failed { error, .. } => {
+                                ("OCR FAILED", BadgeTone::Danger, error.as_str())
+                            }
+                            OcrReadiness::NoNvidiaGpu => (
+                                "CPU MODE",
+                                BadgeTone::Neutral,
+                                "No NVIDIA GPU detected via nvidia-smi. Typed PDFs, audio & video run on CPU.",
+                            ),
+                            // A CPU install on a PC that has an NVIDIA GPU is
+                            // the one case where the user can gain scanned-PDF
+                            // OCR by installing something; say so.
+                            OcrReadiness::CpuOnly if status.gpu.is_some() => (
+                                "CPU EDITION",
+                                BadgeTone::Neutral,
+                                "This PC's NVIDIA GPU can OCR scans: install the NVIDIA edition.",
+                            ),
+                            OcrReadiness::CpuOnly => (
+                                "CPU EDITION",
+                                BadgeTone::Neutral,
+                                "Typed PDFs, audio transcription & video scenes run on CPU.",
+                            ),
+                        }
+                    };
+                    let head = hstack(rows[0], gap, &[Length::Px(ui.px(126)), Length::FILL]);
+                    theme::status_badge(ui, head[0], badge_text, badge_tone);
+                    ui.label(
+                        head[1],
+                        &theme::truncate_chars(detail_line, 64),
+                        palette::INK,
+                        Align::Left,
+                    );
+
+                    let (speech_badge, speech_tone, speech_detail) = match &status.speech_readiness {
+                        SpeechReadiness::Ready { model_id, .. } => (
+                            "SPEECH READY",
+                            BadgeTone::Ok,
+                            format!("Native CPU speech ({model_id}, 25 languages) ready."),
+                        ),
+                        SpeechReadiness::NeedsRuntime { reason, .. } => {
+                            ("NEEDS SPEECH", BadgeTone::Warn, reason.clone())
+                        }
+                        SpeechReadiness::NotInstalled => (
+                            "NO SPEECH PACK",
+                            BadgeTone::Neutral,
+                            "Speech pack not installed beside Gideon.".to_owned(),
+                        ),
+                    };
+                    let speech_head = hstack(rows[1], gap, &[Length::Px(ui.px(126)), Length::FILL]);
+                    theme::status_badge(ui, speech_head[0], speech_badge, speech_tone);
+                    ui.label(
+                        speech_head[1],
+                        &theme::truncate_chars(&speech_detail, 64),
+                        palette::INK,
+                        Align::Left,
+                    );
+
+                    let (visual_badge, visual_tone, visual_detail) = match &status.visual_readiness
+                    {
+                        VisualReadiness::Ready { model_id, .. } => (
+                            "VISUAL READY",
+                            BadgeTone::Ok,
+                            format!("Visual finder ({model_id}) ready for frame search."),
+                        ),
+                        VisualReadiness::NeedsRuntime { reason, .. } => {
+                            ("NEEDS VISUAL", BadgeTone::Warn, reason.clone())
+                        }
+                        VisualReadiness::NotInstalled => (
+                            "NO VISUAL PACK",
+                            BadgeTone::Neutral,
+                            "Visual finder pack not installed beside Gideon.".to_owned(),
+                        ),
+                    };
+                    let visual_head = hstack(rows[2], gap, &[Length::Px(ui.px(126)), Length::FILL]);
+                    theme::status_badge(ui, visual_head[0], visual_badge, visual_tone);
+                    ui.label(
+                        visual_head[1],
+                        &theme::truncate_chars(&visual_detail, 64),
+                        palette::INK,
+                        Align::Left,
+                    );
+
+                    let (diarize_badge, diarize_tone, diarize_detail) =
+                        match &status.diarization_readiness {
+                            DiarizationReadiness::Ready { model_id, .. } => (
+                                "DIARIZE READY",
+                                BadgeTone::Ok,
+                                format!(
+                                    "Anonymous speaker diarization ({model_id}, SPEAKER_nn) ready on CPU."
+                                ),
+                            ),
+                            DiarizationReadiness::NeedsRuntime { reason, .. } => {
+                                ("NEEDS DIARIZE", BadgeTone::Warn, reason.clone())
+                            }
+                            DiarizationReadiness::NotInstalled => (
+                                "NO DIARIZE PACK",
+                                BadgeTone::Neutral,
+                                "Speaker diarization pack not installed beside Gideon.".to_owned(),
+                            ),
+                        };
+                    let diarize_head = hstack(rows[3], gap, &[Length::Px(ui.px(126)), Length::FILL]);
+                    theme::status_badge(ui, diarize_head[0], diarize_badge, diarize_tone);
+                    ui.label(
+                        diarize_head[1],
+                        &theme::truncate_chars(&diarize_detail, 64),
+                        palette::INK,
+                        Align::Left,
+                    );
+
+                    let media_line = if status.media_tools_ready {
+                        "Media Tools: ffmpeg + ffprobe ready (compressed audio & video scenes enabled)"
+                    } else {
+                        "Media Tools: ffmpeg / ffprobe not found (WAV audio only; video indexing disabled)"
+                    };
+                    ui.label_styled(
+                        rows[4],
+                        media_line,
+                        mono,
+                        if status.media_tools_ready {
+                            palette::INK
+                        } else {
+                            palette::WARN_TEXT
+                        },
+                        Align::Left,
+                    );
+
+                    let gpu_line = match &status.gpu {
+                        Some(gpu) => format!(
+                            "GPU: {} ({} MiB VRAM, driver {})",
+                            gpu.name, gpu.total_vram_mib, gpu.driver_version
+                        ),
+                        None => "GPU: No NVIDIA GPU detected (CUDA Toolkit is not required)".to_owned(),
+                    };
+                    ui.label_styled(rows[5], &gpu_line, mono, palette::INK, Align::Left);
+
+                    let pack_line = match &status.layout.ocr_model {
+                        Some((id, rev)) => format!(
+                            "OCR Pack: {id} ({})",
+                            theme::truncate_chars(rev, 16)
+                        ),
+                        None => "OCR Pack: Not installed (install Gideon NVIDIA Edition for GPU OCR)".to_owned(),
+                    };
+                    ui.label_styled(rows[6], &pack_line, mono, palette::MUTED, Align::Left);
+                    ui.label_styled(
+                        rows[7],
+                        &format!("Install Dir: {}", status.install_root.display()),
+                        mono,
+                        palette::MUTED,
+                        Align::Left,
+                    );
+                    ui.label_styled(
+                        rows[8],
+                        &format!("Case Data Dir: {}", status.data_dir.display()),
+                        mono,
+                        palette::MUTED,
+                        Align::Left,
+                    );
+
+                    let log_panel = ui.flat_panel(rows[9], palette::BG, palette::EDGE, false);
+                    if logs.is_empty() {
+                        ui.label(
+                            log_panel.inset(ui.px(10)),
+                            "Click 'Compile / Re-verify GPU OCR' to build and cache TensorRT engines for this PC.",
+                            palette::MUTED,
+                            Align::Left,
+                        );
+                    } else {
+                        let heights = vec![ui.px(18); logs.len()];
+                        ui.scroll_list(log_scroll, log_panel.inset(ui.px(4)), &heights, |ui, i, r| {
+                            ui.label_styled(
+                                r,
+                                &theme::truncate_chars(&logs[i], 92),
+                                mono,
+                                palette::INK,
+                                Align::Left,
+                            );
+                        });
+                    }
+
+                    // Compiling cannot succeed until the TensorRT runtime is
+                    // downloaded (or the driver updated); the badge says which.
+                    let can_compile = !*compiling
+                        && status.layout.has_ocr_payload()
+                        && status.gpu.is_some()
+                        && !matches!(status.readiness, OcrReadiness::NeedsRuntime { .. });
+                    let btns = hstack(
+                        rows[10],
+                        gap,
+                        &[
+                            Length::Px(ui.px(110)),
+                            Length::FILL,
+                            Length::Px(ui.px(210)),
+                            Length::Px(ui.px(92)),
+                        ],
+                    );
+                    if !*compiling && theme::btn(ui, btns[0], "Refresh", body_style, neutral) {
+                        action = ModalAction::RefreshHardware;
+                    }
+                    if can_compile
+                        && theme::btn(
+                            ui,
+                            btns[2],
+                            "Compile / Re-verify GPU OCR",
+                            body_style,
+                            primary,
+                        )
+                    {
+                        action = ModalAction::StartOcrCompile;
+                    }
+                    if theme::btn(ui, btns[3], "Close", body_style, neutral) {
+                        close_now = true;
                     }
                 }
 
@@ -1658,17 +2054,48 @@ impl ModalHost {
                             error_out = Some("Could not select target case.".to_owned());
                             return;
                         };
-                        match workspace.ingest_dropped_plan(production_label.text(), None, plan) {
+                        let profiles = workspace
+                            .database()
+                            .map(|db| workspace.hardware_status().intake_profiles(db))
+                            .unwrap_or_default();
+                        match workspace.ingest_dropped_plan_with_profiles(
+                            production_label.text(),
+                            None,
+                            plan,
+                            &profiles,
+                        ) {
                             Ok(outcome) => {
-                                let msg = format!(
-                                    "Imported {} file(s) ({} passages indexed) into '{}'.",
-                                    outcome.files.len(),
-                                    outcome.extracted_passages,
-                                    outcome.production_label
-                                );
+                                let total_queued = outcome.total_queued_jobs();
+                                let msg = if total_queued > 0 {
+                                    let mut parts = Vec::new();
+                                    if outcome.queued_ocr_jobs > 0 {
+                                        parts.push(format!("{} OCR", outcome.queued_ocr_jobs));
+                                    }
+                                    if outcome.queued_audio_jobs > 0 {
+                                        parts.push(format!("{} audio", outcome.queued_audio_jobs));
+                                    }
+                                    if outcome.queued_video_jobs > 0 {
+                                        parts.push(format!("{} video", outcome.queued_video_jobs));
+                                    }
+                                    format!(
+                                        "Imported {} file(s) ({} passages indexed; queued {}) into '{}'.",
+                                        outcome.files.len(),
+                                        outcome.extracted_passages,
+                                        parts.join(", "),
+                                        outcome.production_label
+                                    )
+                                } else {
+                                    format!(
+                                        "Imported {} file(s) ({} passages indexed) into '{}'.",
+                                        outcome.files.len(),
+                                        outcome.extracted_passages,
+                                        outcome.production_label
+                                    )
+                                };
                                 action = ModalAction::DiscoveryIngested {
                                     case_id,
                                     message: msg,
+                                    queued_jobs: total_queued,
                                 };
                                 close_now = true;
                             }
@@ -1974,6 +2401,360 @@ impl ModalHost {
                             }
                             Err(err) => error_out = Some(err.to_string()),
                         }
+                    }
+                }
+
+                ActiveModal::DeepAnalysis {
+                    productions,
+                    production_idx,
+                    candidates,
+                    visual_candidates,
+                    visual_readiness,
+                    diarize_candidates,
+                    diarization_readiness,
+                    scroll,
+                } => {
+                    let rows = vstack(
+                        inner,
+                        gap,
+                        &[
+                            Length::Px(ui.px(24)), // Section 1 header
+                            Length::Px(ui.px(28)), // Production cycle + All/None buttons
+                            Length::FILL,          // Candidate checklist
+                            Length::Px(ui.px(32)), // Run Audio Sync row
+                            Length::Px(ui.px(74)), // Section 2: Visual Finder indexing
+                            Length::Px(ui.px(74)), // Section 3: Anonymous Speaker Diarization
+                            Length::Px(ui.px(20)), // Error line
+                            Length::Px(ui.px(32)), // Footer
+                        ],
+                    );
+
+                    // Section 1: Multi-Camera Audio Sync (Zero Models)
+                    let hdr = hstack(rows[0], gap, &[Length::Px(ui.px(110)), Length::FILL]);
+                    theme::status_badge(ui, hdr[0], "READY (CPU)", BadgeTone::Ok);
+                    ui.label(
+                        hdr[1],
+                        "Multi-Camera Audio Sync (full-overlap FFT, zero neural models)",
+                        palette::INK,
+                        Align::Left,
+                    );
+
+                    let prod_label = productions
+                        .get(*production_idx)
+                        .map_or("All productions", |(_, label)| label.as_str());
+                    let controls = hstack(
+                        rows[1],
+                        ui.px(6),
+                        &[
+                            Length::FILL,
+                            Length::Px(ui.px(82)),
+                            Length::Px(ui.px(82)),
+                        ],
+                    );
+                    if theme::btn(
+                        ui,
+                        controls[0],
+                        &format!("Scope: {}", theme::truncate_chars(prod_label, 38)),
+                        body_style,
+                        neutral,
+                    ) && !productions.is_empty()
+                    {
+                        *production_idx = (*production_idx + 1) % productions.len();
+                        let filter_id = productions[*production_idx].0.as_deref();
+                        *candidates = workspace
+                            .sync_candidates(filter_id)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|row| (row, true))
+                            .collect();
+                        *visual_candidates = workspace
+                            .visual_index_candidates(filter_id)
+                            .unwrap_or_default();
+                        *diarize_candidates = workspace
+                            .diarize_candidates(filter_id)
+                            .unwrap_or_default();
+                        error_out = None;
+                    }
+                    if theme::btn(ui, controls[1], "Select All", body_style, neutral) {
+                        for (_, checked) in candidates.iter_mut() {
+                            *checked = true;
+                        }
+                    }
+                    if theme::btn(ui, controls[2], "None", body_style, neutral) {
+                        for (_, checked) in candidates.iter_mut() {
+                            *checked = false;
+                        }
+                    }
+
+                    let list_panel = ui.flat_panel(rows[2], palette::PANEL, palette::EDGE, false);
+                    if candidates.is_empty() {
+                        ui.label(
+                            list_panel.inset(ui.px(10)),
+                            "No audio or video recordings with local paths in this scope.",
+                            palette::MUTED,
+                            Align::Left,
+                        );
+                    } else {
+                        let heights = vec![ui.px(32); candidates.len()];
+                        let mut toggled: Option<usize> = None;
+                        ui.scroll_list(scroll, list_panel, &heights, |ui, i, r| {
+                            let (row, checked) = &candidates[i];
+                            if ui.input.hovering(r) {
+                                ui.painter.fill_rect(r, palette::HOVER);
+                            }
+                            if ui.input.take_click(r) {
+                                toggled = Some(i);
+                            }
+                            let cols = hstack(
+                                r.inset(ui.px(4)),
+                                ui.px(6),
+                                &[
+                                    Length::Px(ui.px(28)),
+                                    Length::Px(ui.px(64)),
+                                    Length::FILL,
+                                    Length::Px(ui.px(130)),
+                                ],
+                            );
+                            ui.label_styled(
+                                cols[0],
+                                if *checked { "[x]" } else { "[ ]" },
+                                mono,
+                                if *checked {
+                                    palette::ACCENT
+                                } else {
+                                    palette::MUTED
+                                },
+                                Align::Left,
+                            );
+                            theme::status_badge(ui, cols[1], &row.source_kind, BadgeTone::Neutral);
+                            ui.label(
+                                cols[2],
+                                &theme::truncate_chars(&row.logical_name, 42),
+                                palette::INK,
+                                Align::Left,
+                            );
+                            ui.label_styled(
+                                cols[3],
+                                &theme::truncate_chars(&row.production_label, 18),
+                                mono,
+                                palette::MUTED,
+                                Align::Right,
+                            );
+                        });
+                        if let Some(i) = toggled
+                            && let Some((_, checked)) = candidates.get_mut(i)
+                        {
+                            *checked = !*checked;
+                        }
+                    }
+
+                    let selected_ids: Vec<String> = candidates
+                        .iter()
+                        .filter(|(_, checked)| *checked)
+                        .map(|(row, _)| row.source_id.clone())
+                        .collect();
+                    let pair_count = selected_ids.len().saturating_mul(selected_ids.len().saturating_sub(1)) / 2;
+                    let sync_bar = hstack(
+                        rows[3],
+                        gap,
+                        &[Length::FILL, Length::Px(ui.px(164))],
+                    );
+                    ui.label_styled(
+                        sync_bar[0],
+                        &format!(
+                            "{} recording(s) selected ({pair_count} pair(s); skips already-synced & silent)",
+                            selected_ids.len()
+                        ),
+                        mono,
+                        palette::MUTED,
+                        Align::Left,
+                    );
+                    if theme::btn(ui, sync_bar[1], "Run Audio Sync", body_style, primary) {
+                        let filter_id = productions
+                            .get(*production_idx)
+                            .and_then(|(id, _)| id.as_deref());
+                        match workspace.enqueue_video_sync(filter_id, &selected_ids) {
+                            Ok(_) => {
+                                action = ModalAction::WakeWithToast(format!(
+                                    "Queued multi-camera audio sync across {} recordings.",
+                                    selected_ids.len()
+                                ));
+                                close_now = true;
+                            }
+                            Err(err) => error_out = Some(err.to_string()),
+                        }
+                    }
+
+                    // Section 2: Visual Finder Indexing (SigLIP 2 base 384)
+                    let vf_panel = ui.flat_panel(rows[4], palette::PANEL, palette::EDGE, false);
+                    let vf_rows = vstack(
+                        vf_panel.inset(ui.px(6)),
+                        ui.px(4),
+                        &[Length::Px(ui.px(22)), Length::Px(ui.px(32))],
+                    );
+                    let (vf_badge, vf_tone, vf_ready) = match visual_readiness {
+                        VisualReadiness::Ready { .. } => ("READY (CPU)", BadgeTone::Ok, true),
+                        VisualReadiness::NeedsRuntime { .. } => {
+                            ("NEEDS MODEL", BadgeTone::Warn, false)
+                        }
+                        VisualReadiness::NotInstalled => {
+                            ("NOT INSTALLED", BadgeTone::Neutral, false)
+                        }
+                    };
+                    let vf_hdr = hstack(vf_rows[0], gap, &[Length::Px(ui.px(110)), Length::FILL]);
+                    theme::status_badge(ui, vf_hdr[0], vf_badge, vf_tone);
+                    ui.label(
+                        vf_hdr[1],
+                        "Visual Finder (SigLIP 2 base 384 — search frames by text, chronological & unscored)",
+                        palette::INK,
+                        Align::Left,
+                    );
+                    let total_stills: u32 =
+                        visual_candidates.iter().map(|v| v.total_stills).sum();
+                    let indexed_stills: u32 =
+                        visual_candidates.iter().map(|v| v.indexed_stills).sum();
+                    let unindexed_stills: u32 =
+                        visual_candidates.iter().map(|v| v.unindexed_stills).sum();
+                    let vf_summary = if !vf_ready {
+                        match visual_readiness {
+                            VisualReadiness::NeedsRuntime { reason, .. } => reason.clone(),
+                            _ => "Install Visual Finder pack via Gideon Setup to enable frame search."
+                                .to_owned(),
+                        }
+                    } else if visual_candidates.is_empty() {
+                        "No videos in this scope.".to_owned()
+                    } else if total_stills == 0 {
+                        format!(
+                            "{} video(s) awaiting Tier 1 scene extraction first.",
+                            visual_candidates.len()
+                        )
+                    } else if unindexed_stills == 0 {
+                        format!(
+                            "All {indexed_stills}/{total_stills} stills indexed — use Visual search in Discovery."
+                        )
+                    } else {
+                        format!(
+                            "{indexed_stills}/{total_stills} stills indexed across {} video(s) ({unindexed_stills} ready to index).",
+                            visual_candidates.len()
+                        )
+                    };
+                    let vf_bar =
+                        hstack(vf_rows[1], gap, &[Length::FILL, Length::Px(ui.px(164))]);
+                    ui.label_styled(
+                        vf_bar[0],
+                        &theme::truncate_chars(&vf_summary, 74),
+                        mono,
+                        palette::MUTED,
+                        Align::Left,
+                    );
+                    let vf_btn_style = if vf_ready && unindexed_stills > 0 {
+                        primary
+                    } else {
+                        neutral
+                    };
+                    if theme::btn(ui, vf_bar[1], "Index Frames", body_style, vf_btn_style) {
+                        let video_ids: Vec<String> = visual_candidates
+                            .iter()
+                            .filter(|v| v.unindexed_stills > 0)
+                            .map(|v| v.video_source_id.clone())
+                            .collect();
+                        match workspace.enqueue_visual_index(&video_ids) {
+                            Ok(_) => {
+                                action = ModalAction::WakeWithToast(format!(
+                                    "Queued visual finder indexing for {unindexed_stills} keyframe(s)."
+                                ));
+                                close_now = true;
+                            }
+                            Err(err) => error_out = Some(err.to_string()),
+                        }
+                    }
+
+                    // Section 3: Anonymous Speaker Diarization (speaker-turns)
+                    let spk_panel = ui.flat_panel(rows[5], palette::PANEL, palette::EDGE, false);
+                    let spk_rows = vstack(
+                        spk_panel.inset(ui.px(6)),
+                        ui.px(4),
+                        &[Length::Px(ui.px(22)), Length::Px(ui.px(32))],
+                    );
+                    let (spk_badge, spk_tone, spk_ready) = match diarization_readiness {
+                        DiarizationReadiness::Ready { .. } => ("READY (CPU)", BadgeTone::Ok, true),
+                        DiarizationReadiness::NeedsRuntime { .. } => {
+                            ("NEEDS MODEL", BadgeTone::Warn, false)
+                        }
+                        DiarizationReadiness::NotInstalled => {
+                            ("NOT INSTALLED", BadgeTone::Neutral, false)
+                        }
+                    };
+                    let spk_hdr = hstack(spk_rows[0], gap, &[Length::Px(ui.px(110)), Length::FILL]);
+                    theme::status_badge(ui, spk_hdr[0], spk_badge, spk_tone);
+                    ui.label(
+                        spk_hdr[1],
+                        "Anonymous Speaker Diarization (SPEAKER_nn turns on transcripts — never names people)",
+                        palette::INK,
+                        Align::Left,
+                    );
+                    let pending_diarize: Vec<String> = diarize_candidates
+                        .iter()
+                        .filter(|row| row.statement_count > row.diarized_count)
+                        .map(|row| row.source_id.clone())
+                        .collect();
+                    let total_stmts: u32 =
+                        diarize_candidates.iter().map(|r| r.statement_count).sum();
+                    let diarized_stmts: u32 =
+                        diarize_candidates.iter().map(|r| r.diarized_count).sum();
+                    let spk_summary = if !spk_ready {
+                        match diarization_readiness {
+                            DiarizationReadiness::NeedsRuntime { reason, .. } => reason.clone(),
+                            _ => "Install speaker-turns pack via Gideon Setup to enable diarization."
+                                .to_owned(),
+                        }
+                    } else if diarize_candidates.is_empty() {
+                        "No transcribed audio or video recordings in this scope yet.".to_owned()
+                    } else if pending_diarize.is_empty() {
+                        format!(
+                            "All {} transcribed recording(s) diarized ({diarized_stmts}/{total_stmts} statements labeled).",
+                            diarize_candidates.len()
+                        )
+                    } else {
+                        format!(
+                            "{} of {} transcribed recording(s) ready to diarize ({diarized_stmts}/{total_stmts} statements labeled).",
+                            pending_diarize.len(),
+                            diarize_candidates.len()
+                        )
+                    };
+                    let spk_bar =
+                        hstack(spk_rows[1], gap, &[Length::FILL, Length::Px(ui.px(164))]);
+                    ui.label_styled(
+                        spk_bar[0],
+                        &theme::truncate_chars(&spk_summary, 74),
+                        mono,
+                        palette::MUTED,
+                        Align::Left,
+                    );
+                    let spk_btn_style = if spk_ready && !pending_diarize.is_empty() {
+                        primary
+                    } else {
+                        neutral
+                    };
+                    if theme::btn(ui, spk_bar[1], "Diarize Speakers", body_style, spk_btn_style) {
+                        let count = pending_diarize.len();
+                        match workspace.enqueue_speaker_diarization(&pending_diarize) {
+                            Ok(_) => {
+                                action = ModalAction::WakeWithToast(format!(
+                                    "Queued anonymous speaker diarization for {count} recording(s)."
+                                ));
+                                close_now = true;
+                            }
+                            Err(err) => error_out = Some(err.to_string()),
+                        }
+                    }
+
+                    if let Some(err) = &error_out {
+                        ui.label(rows[6], err, palette::DANGER_TEXT, Align::Left);
+                    }
+                    let footer = hstack(rows[7], gap, &[Length::FILL, Length::Px(ui.px(96))]);
+                    if theme::btn(ui, footer[1], "Close", body_style, neutral) {
+                        close_now = true;
                     }
                 }
             }

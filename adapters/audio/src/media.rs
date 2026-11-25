@@ -119,6 +119,41 @@ pub fn open_media(path: &Path) -> Result<OpenedMedia> {
     }
 }
 
+/// Resolves the `ffmpeg` executable: `GIDEON_FFMPEG_BIN`, then beside the
+/// running adapter executable (packaged install), then `PATH`.
+pub fn resolve_ffmpeg_bin() -> PathBuf {
+    if let Some(explicit) = std::env::var_os("GIDEON_FFMPEG_BIN") {
+        let path = PathBuf::from(explicit);
+        if !path.as_os_str().is_empty() {
+            return path;
+        }
+    }
+    let filename = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join(filename);
+        if sibling.is_file() {
+            return sibling;
+        }
+    }
+    PathBuf::from("ffmpeg")
+}
+
+#[cfg(target_os = "windows")]
+fn hide_console_window(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(target_os = "windows"))]
+fn hide_console_window(_command: &mut Command) {}
+
 /// Pull a PCM wav out of a container with ffmpeg, keeping the original
 /// channel count so stereo analysis still sees L/R.
 pub fn extract_wav(path: &Path) -> Result<PathBuf> {
@@ -133,18 +168,21 @@ pub fn extract_wav(path: &Path) -> Result<PathBuf> {
     let out_path = out.path().to_path_buf();
     // Keep the file after NamedTempFile drops; the caller deletes via OS tmp.
     let persist = out.into_temp_path();
-    let status = Command::new("ffmpeg")
+    let ffmpeg = resolve_ffmpeg_bin();
+    let mut command = Command::new(&ffmpeg);
+    command
         .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(path)
         .args(["-vn", "-acodec", "pcm_s16le"])
-        .arg(&out_path)
-        .status()
-        .map_err(|error| Error::Extract {
-            path: path.to_path_buf(),
-            message: format!(
-                "could not run ffmpeg: {error}. Install ffmpeg to transcribe video or compressed audio."
-            ),
-        })?;
+        .arg(&out_path);
+    hide_console_window(&mut command);
+    let status = command.status().map_err(|error| Error::Extract {
+        path: path.to_path_buf(),
+        message: format!(
+            "could not run {} ({error}). Install ffmpeg to transcribe video or compressed audio.",
+            ffmpeg.display()
+        ),
+    })?;
     if !status.success() {
         return Err(Error::Extract {
             path: path.to_path_buf(),
@@ -156,10 +194,10 @@ pub fn extract_wav(path: &Path) -> Result<PathBuf> {
     Ok(out_path)
 }
 
-/// Whether `ffmpeg` is on PATH. Tests skip extraction when it is not.
+/// Whether `ffmpeg` is available beside the executable or on PATH.
 pub fn ffmpeg_available() -> bool {
-    Command::new("ffmpeg")
-        .arg("-version")
-        .output()
-        .is_ok_and(|output| output.status.success())
+    let mut command = Command::new(resolve_ffmpeg_bin());
+    command.arg("-version");
+    hide_console_window(&mut command);
+    command.output().is_ok_and(|output| output.status.success())
 }

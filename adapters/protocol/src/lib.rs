@@ -8,10 +8,47 @@ use serde::{Deserialize, Serialize};
 pub const ADAPTER_PROTOCOL_VERSION: u32 = 1;
 
 /// Installed pack identifier frontends prefer for `transcribe_audio` when the
-/// broker offers more than one: Phonon-2 (`FermionResearch/Phonon-2`), the
-/// English-only CPU model that replaced Whisper as the default because it is
-/// lighter (164 MB) and faster at a lower average word error rate.
-pub const DEFAULT_SPEECH_MODEL: &str = "phonon-2";
+/// broker offers more than one: NVIDIA `parakeet-tdt-0.6b-v3` (int8 ONNX via
+/// native `sherpa-onnx`), a 25-language word-timed CPU model with zero Python
+/// runtime dependencies.
+pub const DEFAULT_SPEECH_MODEL: &str = "parakeet-tdt-0.6b-v3";
+
+/// Installed pack identifier frontends prefer for `embed_image` and `embed_text`:
+/// Google `siglip2-base-patch16-384` (int8 ONNX, Apache-2.0, 768-D embeddings).
+pub const DEFAULT_EMBED_MODEL: &str = "siglip2-base-patch16-384";
+
+/// Installed pack identifier frontends prefer for `diarize_audio`:
+/// `speaker-turns` (`sherpa-onnx` PyAnnote Segmentation 3.0 + WeSpeaker ResNet34-LM).
+pub const DEFAULT_DIARIZATION_MODEL: &str = "speaker-turns";
+
+/// Default sustained audio silence threshold in milliseconds for Tier 1 BWC mute detection.
+pub const DEFAULT_VIDEO_MUTE_GAP_MS: u64 = 3_000;
+/// Default working mono sample rate for multi-camera audio cross-correlation.
+pub const DEFAULT_SYNC_WORK_RATE_HZ: u32 = 4_000;
+/// Default minimum normalized cross-correlation peak for audio sync.
+pub const DEFAULT_SYNC_MIN_PEAK: f64 = 0.2;
+/// Default minimum prominence over background RMS for audio sync.
+pub const DEFAULT_SYNC_MIN_PROMINENCE: f64 = 8.0;
+
+const fn default_video_mute_gap_ms() -> u64 {
+    DEFAULT_VIDEO_MUTE_GAP_MS
+}
+
+const fn default_sync_work_rate_hz() -> u32 {
+    DEFAULT_SYNC_WORK_RATE_HZ
+}
+
+const fn default_sync_min_peak() -> f64 {
+    DEFAULT_SYNC_MIN_PEAK
+}
+
+const fn default_sync_min_prominence() -> f64 {
+    DEFAULT_SYNC_MIN_PROMINENCE
+}
+
+const fn default_detector_confidence() -> f64 {
+    0.25
+}
 
 /// Immutable identity of a checksum-pinned broker model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,6 +57,71 @@ pub struct ModelRef {
     pub id: String,
     /// Exact model/export revision.
     pub revision: String,
+}
+
+/// One existing audio or video recording included in a multi-camera audio sync pass.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncCandidate {
+    /// Existing source identifier in the case.
+    pub source_id: String,
+    /// Display name used verbatim in proposed edge rationales.
+    pub logical_name: String,
+    /// Path to the untouched original on disk.
+    pub path: PathBuf,
+    /// Lowercase hex SHA-256 of the untouched original.
+    pub sha256: String,
+    /// Byte length of the untouched original.
+    pub byte_length: u64,
+}
+
+/// One existing derived keyframe still JPEG included in an additive visual-indexing pass.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmbedStillCandidate {
+    /// Existing derived still source identifier (`derived_from` a video in the case).
+    pub source_id: String,
+    /// Path to the retained still JPEG on disk.
+    pub path: PathBuf,
+    /// Lowercase hex SHA-256 of the retained still JPEG.
+    pub sha256: String,
+    /// Byte length of the retained still JPEG.
+    pub byte_length: u64,
+}
+
+/// One existing timed transcript statement segment to align against anonymous
+/// speaker turns during an additive diarization pass.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiarizeSegmentRef {
+    /// Existing `source_segments.id` row in the case.
+    pub segment_id: String,
+    /// Existing `content.id` (`kind = 'statement'`) attached to `segment_id`.
+    pub statement_content_id: String,
+    /// Exact original timeline locator string.
+    pub locator: String,
+    /// Start offset on the original timeline, in milliseconds.
+    pub start_ms: u64,
+    /// End offset on the original timeline, in milliseconds.
+    pub end_ms: u64,
+}
+
+/// One existing audio or video recording targeted by an additive diarization pass.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiarizeTarget {
+    /// Existing source identifier in the case.
+    pub source_id: String,
+    /// Owning production identifier.
+    pub production_id: String,
+    /// Path to the untouched original audio or video on disk.
+    pub path: PathBuf,
+    /// Lowercase hex SHA-256 of the untouched original.
+    pub sha256: String,
+    /// Byte length of the untouched original.
+    pub byte_length: u64,
+    /// Display name in the case.
+    pub logical_name: String,
+    /// Original modality (`"audio"` or `"video"`).
+    pub source_kind: String,
+    /// Already-imported timed transcript statements that lack a diarization observation.
+    pub segments: Vec<DiarizeSegmentRef>,
 }
 
 /// Relationship between creation of a source and the investigated event.
@@ -73,6 +175,9 @@ pub enum AdapterProfile {
         /// Whisper default was retired still name this field `whisper`.
         #[serde(alias = "whisper")]
         speech: ModelRef,
+        /// Optional anonymous speaker diarization pack (`speaker-turns`).
+        #[serde(default)]
+        diarization: Option<ModelRef>,
         /// Language hint.
         language: String,
         /// Apply telephone band limiting to the working copy.
@@ -88,16 +193,23 @@ pub enum AdapterProfile {
         broker_endpoint: String,
         /// Selected processing tier.
         tier: VideoTier,
-        /// Clock OCR model.
-        ocr: ModelRef,
-        /// Soundtrack speech-recognition model; `whisper` in older requests.
-        #[serde(alias = "whisper")]
-        speech: ModelRef,
-        /// Embedding model required by the overnight tier.
+        /// Optional clock OCR model (`None` on CPU-only installations).
+        #[serde(default)]
+        ocr: Option<ModelRef>,
+        /// Optional soundtrack speech-recognition model (`whisper` in older requests).
+        #[serde(default, alias = "whisper")]
+        speech: Option<ModelRef>,
+        /// Optional anonymous speaker diarization pack (`speaker-turns`).
+        #[serde(default)]
+        diarization: Option<ModelRef>,
+        /// Embedding model for the scoped overnight visual finder pass.
+        #[serde(default)]
         embedding: Option<ModelRef>,
-        /// Detector model required by the overnight tier.
+        /// Optional detector model (retired from default overnight scope; kept for backward compatibility).
+        #[serde(default)]
         detector: Option<ModelRef>,
-        /// Caption model required by the overnight tier.
+        /// Optional caption model (retired from default overnight scope; kept for backward compatibility).
+        #[serde(default)]
         caption: Option<ModelRef>,
         /// Language hint for OCR and speech.
         language: String,
@@ -105,15 +217,111 @@ pub enum AdapterProfile {
         threshold: f64,
         /// Minimum recording gap.
         gap_ms: u64,
+        /// Minimum sustained PCM audio silence while video continues (`0` disables).
+        #[serde(default = "default_video_mute_gap_ms")]
+        mute_gap_ms: u64,
         /// Longest interval between retained finder frames.
         sample_gap_ms: u64,
         /// Deduplication interval for adjacent samples.
         sample_dedup_ms: u64,
-        /// Minimum detector confidence.
+        /// Minimum detector confidence (legacy/optional).
+        #[serde(default = "default_detector_confidence")]
         detector_confidence: f64,
-        /// Bounded caption instruction.
+        /// Bounded caption instruction (legacy/optional).
+        #[serde(default)]
         caption_prompt: String,
     },
+    /// Cross-source multi-camera audio alignment (pure-Rust FFT, zero models).
+    VideoSync {
+        /// Candidate audio/video recordings to correlate pairwise (at least 2).
+        sources: Vec<SyncCandidate>,
+        /// Ordered `(from_source_id, to_source_id)` pairs already linked by
+        /// `temporally_overlaps` in the case and skipped on this run.
+        #[serde(default)]
+        skip_pairs: Vec<(String, String)>,
+        /// Initial working mono sample rate in Hz (auto-stepped down for long files).
+        #[serde(default = "default_sync_work_rate_hz")]
+        work_rate_hz: u32,
+        /// Optional lag cap in milliseconds; `None` searches the full overlap.
+        #[serde(default)]
+        max_lag_ms: Option<u64>,
+        /// Minimum normalized cross-correlation coefficient.
+        #[serde(default = "default_sync_min_peak")]
+        min_peak: f64,
+        /// Minimum peak prominence over background RMS.
+        #[serde(default = "default_sync_min_prominence")]
+        min_prominence: f64,
+    },
+    /// Additive visual finder indexing over already-extracted derived still JPEGs.
+    VideoEmbed {
+        /// Local Evidence broker endpoint.
+        broker_endpoint: String,
+        /// Checksum-pinned visual embedding model pack (`siglip2-base-patch16-384`).
+        embedding: ModelRef,
+        /// Retained derived still JPEGs to embed (already imported via Tier 1).
+        stills: Vec<EmbedStillCandidate>,
+    },
+    /// Additive anonymous speaker diarization (`SPEAKER_nn`) aligned onto
+    /// already-imported audio or video transcript statements.
+    AudioDiarize {
+        /// Local Evidence broker endpoint.
+        broker_endpoint: String,
+        /// Checksum-pinned diarization model pack (`speaker-turns`).
+        diarization: ModelRef,
+        /// Already-transcribed audio/video recordings and their statement segments.
+        targets: Vec<DiarizeTarget>,
+    },
+}
+
+impl AdapterProfile {
+    /// Whether this profile invokes any model served by the local inference broker.
+    #[must_use]
+    pub const fn requires_broker(&self) -> bool {
+        match self {
+            Self::Document { .. }
+            | Self::Audio { .. }
+            | Self::VideoEmbed { .. }
+            | Self::AudioDiarize { .. } => true,
+            Self::Video {
+                ocr,
+                speech,
+                diarization,
+                embedding,
+                detector,
+                caption,
+                ..
+            } => {
+                ocr.is_some()
+                    || speech.is_some()
+                    || diarization.is_some()
+                    || embedding.is_some()
+                    || detector.is_some()
+                    || caption.is_some()
+            }
+            Self::VideoSync { .. } => false,
+        }
+    }
+
+    /// Whether this profile produces an edges-only batch without new sources
+    /// or source-location records (cross-source alignment on already-imported originals).
+    #[must_use]
+    pub const fn is_edges_only(&self) -> bool {
+        matches!(self, Self::VideoSync { .. })
+    }
+
+    /// Whether this profile writes only keyframe finder vectors over already-imported
+    /// derived stills (no new sources, segments, or edges).
+    #[must_use]
+    pub const fn is_index_only(&self) -> bool {
+        matches!(self, Self::VideoEmbed { .. })
+    }
+
+    /// Whether this profile appends only `broker_diarize` observations and
+    /// `speaker_candidate` edges onto already-imported transcript segments.
+    #[must_use]
+    pub const fn is_additive_diarize(&self) -> bool {
+        matches!(self, Self::AudioDiarize { .. })
+    }
 }
 
 /// One durable request consumed by an adapter executable.
@@ -279,10 +487,18 @@ impl AdapterResultManifest {
             }
             require_confined_file(&request.artifacts_dir, &artifact.path)?;
         }
-        if !self
-            .source_locations
-            .iter()
-            .any(|location| location.source_id == request.source_id)
+        if request.profile.is_index_only() && self.keyframe_index_path.is_none() {
+            return Err(Error::Invalid(
+                "visual indexing result is missing keyframe_index_path".to_owned(),
+            ));
+        }
+        if !request.profile.is_edges_only()
+            && !request.profile.is_index_only()
+            && !request.profile.is_additive_diarize()
+            && !self
+                .source_locations
+                .iter()
+                .any(|location| location.source_id == request.source_id)
         {
             return Err(Error::Invalid(
                 "result does not locate the requested original source".to_owned(),
@@ -313,6 +529,7 @@ impl AdapterResultManifest {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn validate_profile(profile: &AdapterProfile) -> Result<()> {
     let validate_model = |model: &ModelRef| {
         if model.id.trim().is_empty() || model.revision.trim().is_empty() {
@@ -327,11 +544,15 @@ fn validate_profile(profile: &AdapterProfile) -> Result<()> {
         AdapterProfile::Document { ocr, .. } => validate_model(ocr),
         AdapterProfile::Audio {
             speech,
+            diarization,
             language,
             gap_ms,
             ..
         } => {
             validate_model(speech)?;
+            if let Some(model) = diarization {
+                validate_model(model)?;
+            }
             if language.trim().is_empty() || *gap_ms == 0 {
                 return Err(Error::Invalid(
                     "audio language and nonzero gap are required".to_owned(),
@@ -343,6 +564,7 @@ fn validate_profile(profile: &AdapterProfile) -> Result<()> {
             tier,
             ocr,
             speech,
+            diarization,
             embedding,
             detector,
             caption,
@@ -352,17 +574,28 @@ fn validate_profile(profile: &AdapterProfile) -> Result<()> {
             detector_confidence,
             ..
         } => {
-            validate_model(ocr)?;
-            validate_model(speech)?;
-            if *tier == VideoTier::Overnight {
-                for model in [embedding, detector, caption] {
-                    validate_model(model.as_ref().ok_or_else(|| {
-                        Error::Invalid(
-                            "overnight video requires embedding, detector and caption models"
-                                .to_owned(),
-                        )
-                    })?)?;
-                }
+            if let Some(model) = ocr {
+                validate_model(model)?;
+            }
+            if let Some(model) = speech {
+                validate_model(model)?;
+            }
+            if let Some(model) = diarization {
+                validate_model(model)?;
+            }
+            if let Some(model) = embedding {
+                validate_model(model)?;
+            }
+            if let Some(model) = detector {
+                validate_model(model)?;
+            }
+            if let Some(model) = caption {
+                validate_model(model)?;
+            }
+            if *tier == VideoTier::Overnight && embedding.is_none() {
+                return Err(Error::Invalid(
+                    "overnight video requires an embedding model".to_owned(),
+                ));
             }
             if !(0.0..=1.0).contains(threshold)
                 || !(0.0..=1.0).contains(detector_confidence)
@@ -373,7 +606,189 @@ fn validate_profile(profile: &AdapterProfile) -> Result<()> {
             }
             Ok(())
         }
+        AdapterProfile::VideoSync {
+            sources,
+            work_rate_hz,
+            min_peak,
+            min_prominence,
+            ..
+        } => validate_video_sync_profile(sources, *work_rate_hz, *min_peak, *min_prominence),
+        AdapterProfile::VideoEmbed {
+            broker_endpoint,
+            embedding,
+            stills,
+        } => {
+            if broker_endpoint.trim().is_empty() {
+                return Err(Error::Invalid(
+                    "visual indexing broker endpoint is empty".to_owned(),
+                ));
+            }
+            validate_model(embedding)?;
+            validate_video_embed_stills(stills)
+        }
+        AdapterProfile::AudioDiarize {
+            broker_endpoint,
+            diarization,
+            targets,
+        } => {
+            if broker_endpoint.trim().is_empty() {
+                return Err(Error::Invalid(
+                    "diarization broker endpoint is empty".to_owned(),
+                ));
+            }
+            validate_model(diarization)?;
+            validate_diarize_targets(targets)
+        }
     }
+}
+
+fn validate_diarize_targets(targets: &[DiarizeTarget]) -> Result<()> {
+    if targets.is_empty() {
+        return Err(Error::Invalid(
+            "speaker diarization requires at least one recording".to_owned(),
+        ));
+    }
+    let mut seen_sources = std::collections::HashSet::with_capacity(targets.len());
+    for target in targets {
+        if target.source_id.trim().is_empty()
+            || target.production_id.trim().is_empty()
+            || target.logical_name.trim().is_empty()
+        {
+            return Err(Error::Invalid(
+                "diarize target source id, production id, and logical name are required".to_owned(),
+            ));
+        }
+        if !matches!(target.source_kind.as_str(), "audio" | "video") {
+            return Err(Error::Invalid(format!(
+                "diarize target `{}` has unsupported source_kind `{}`",
+                target.source_id, target.source_kind
+            )));
+        }
+        if !seen_sources.insert(target.source_id.as_str()) {
+            return Err(Error::Invalid(format!(
+                "duplicate diarize target source id `{}`",
+                target.source_id
+            )));
+        }
+        if !target.path.is_file() {
+            return Err(Error::Invalid(format!(
+                "diarize target does not exist: {}",
+                target.path.display()
+            )));
+        }
+        validate_hash(&target.sha256)?;
+        if target.byte_length == 0 {
+            return Err(Error::Invalid(format!(
+                "diarize target `{}` is empty",
+                target.source_id
+            )));
+        }
+        if target.segments.is_empty() {
+            return Err(Error::Invalid(format!(
+                "diarize target `{}` has no transcript segments to align",
+                target.source_id
+            )));
+        }
+        for seg in &target.segments {
+            if seg.segment_id.trim().is_empty()
+                || seg.statement_content_id.trim().is_empty()
+                || seg.end_ms <= seg.start_ms
+            {
+                return Err(Error::Invalid(format!(
+                    "diarize target `{}` has invalid transcript segment `{}`",
+                    target.source_id, seg.segment_id
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_video_embed_stills(stills: &[EmbedStillCandidate]) -> Result<()> {
+    if stills.is_empty() {
+        return Err(Error::Invalid(
+            "visual indexing requires at least one retained still".to_owned(),
+        ));
+    }
+    let mut seen = std::collections::HashSet::with_capacity(stills.len());
+    for still in stills {
+        if still.source_id.trim().is_empty() {
+            return Err(Error::Invalid("still source id is empty".to_owned()));
+        }
+        if !seen.insert(still.source_id.as_str()) {
+            return Err(Error::Invalid(format!(
+                "duplicate visual indexing still `{}`",
+                still.source_id
+            )));
+        }
+        if !still.path.is_file() {
+            return Err(Error::Invalid(format!(
+                "retained still does not exist: {}",
+                still.path.display()
+            )));
+        }
+        validate_hash(&still.sha256)?;
+        if still.byte_length == 0 {
+            return Err(Error::Invalid(format!(
+                "retained still `{}` is empty",
+                still.source_id
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_video_sync_profile(
+    sources: &[SyncCandidate],
+    work_rate_hz: u32,
+    min_peak: f64,
+    min_prominence: f64,
+) -> Result<()> {
+    if sources.len() < 2 {
+        return Err(Error::Invalid(
+            "multi-camera audio sync requires at least two recordings".to_owned(),
+        ));
+    }
+    if work_rate_hz == 0 {
+        return Err(Error::Invalid("sync work rate must be positive".to_owned()));
+    }
+    if !min_peak.is_finite()
+        || !(0.0..=1.0).contains(&min_peak)
+        || !min_prominence.is_finite()
+        || min_prominence <= 0.0
+    {
+        return Err(Error::Invalid(
+            "invalid audio sync peak or prominence floors".to_owned(),
+        ));
+    }
+    let mut seen = std::collections::HashSet::with_capacity(sources.len());
+    for candidate in sources {
+        if candidate.source_id.trim().is_empty() || candidate.logical_name.trim().is_empty() {
+            return Err(Error::Invalid(
+                "sync candidate source id and logical name are required".to_owned(),
+            ));
+        }
+        if !seen.insert(candidate.source_id.as_str()) {
+            return Err(Error::Invalid(format!(
+                "duplicate sync candidate source id `{}`",
+                candidate.source_id
+            )));
+        }
+        if !candidate.path.is_file() {
+            return Err(Error::Invalid(format!(
+                "sync candidate does not exist: {}",
+                candidate.path.display()
+            )));
+        }
+        validate_hash(&candidate.sha256)?;
+        if candidate.byte_length == 0 {
+            return Err(Error::Invalid(format!(
+                "sync candidate `{}` is empty",
+                candidate.source_id
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn validate_hash(hash: &str) -> Result<()> {
@@ -425,24 +840,145 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_overnight_video_requires_all_three_optional_models() {
+    fn overnight_video_only_requires_embedding_not_retired_detector_or_caption() {
         let profile = AdapterProfile::Video {
             broker_endpoint: "evidence-trt".into(),
             tier: VideoTier::Overnight,
-            ocr: model("ocr"),
-            speech: model(DEFAULT_SPEECH_MODEL),
-            embedding: Some(model("siglip")),
+            ocr: None,
+            speech: None,
+            diarization: None,
+            embedding: Some(model("siglip2-base-patch16-384")),
             detector: None,
-            caption: Some(model("qwen")),
-            language: "en".into(),
+            caption: None,
+            language: "auto".into(),
             threshold: 0.3,
             gap_ms: 2_000,
+            mute_gap_ms: DEFAULT_VIDEO_MUTE_GAP_MS,
             sample_gap_ms: 5_000,
             sample_dedup_ms: 250,
             detector_confidence: 0.25,
-            caption_prompt: "Describe only what is visible".into(),
+            caption_prompt: String::new(),
         };
-        assert!(validate_profile(&profile).is_err());
+        validate_profile(&profile).expect("overnight video with embedding alone is valid");
+        assert!(profile.requires_broker());
+
+        let mut missing_embedding = profile;
+        if let AdapterProfile::Video { embedding, .. } = &mut missing_embedding {
+            *embedding = None;
+        }
+        assert!(validate_profile(&missing_embedding).is_err());
+    }
+
+    #[test]
+    fn cpu_tier1_video_profile_allows_omitting_clock_ocr_and_speech() {
+        let profile = AdapterProfile::Video {
+            broker_endpoint: "evidence-trt".into(),
+            tier: VideoTier::Tier1,
+            ocr: None,
+            speech: Some(model(DEFAULT_SPEECH_MODEL)),
+            diarization: None,
+            embedding: None,
+            detector: None,
+            caption: None,
+            language: "auto".into(),
+            threshold: 0.3,
+            gap_ms: 2_000,
+            mute_gap_ms: DEFAULT_VIDEO_MUTE_GAP_MS,
+            sample_gap_ms: 5_000,
+            sample_dedup_ms: 250,
+            detector_confidence: 0.25,
+            caption_prompt: String::new(),
+        };
+        validate_profile(&profile).expect("CPU Tier1 video with speech and no OCR is valid");
+        assert!(profile.requires_broker());
+
+        let mut scenes_only = profile;
+        if let AdapterProfile::Video { speech, .. } = &mut scenes_only {
+            *speech = None;
+        }
+        validate_profile(&scenes_only).expect("scenes-only video without models is valid");
+        assert!(!scenes_only.requires_broker());
+    }
+
+    #[test]
+    fn video_sync_profile_validates_candidates_and_requires_no_broker() {
+        let temp = tempfile::tempdir().expect("temp");
+        let a = temp.path().join("cam_a.mp4");
+        let b = temp.path().join("cam_b.mp4");
+        std::fs::write(&a, b"camera-a").expect("cam a");
+        std::fs::write(&b, b"camera-b").expect("cam b");
+
+        let profile = AdapterProfile::VideoSync {
+            sources: vec![
+                SyncCandidate {
+                    source_id: "src-a".into(),
+                    logical_name: "cam_a.mp4".into(),
+                    path: a.clone(),
+                    sha256: "a".repeat(64),
+                    byte_length: 8,
+                },
+                SyncCandidate {
+                    source_id: "src-b".into(),
+                    logical_name: "cam_b.mp4".into(),
+                    path: b,
+                    sha256: "b".repeat(64),
+                    byte_length: 8,
+                },
+            ],
+            skip_pairs: Vec::new(),
+            work_rate_hz: DEFAULT_SYNC_WORK_RATE_HZ,
+            max_lag_ms: None,
+            min_peak: DEFAULT_SYNC_MIN_PEAK,
+            min_prominence: DEFAULT_SYNC_MIN_PROMINENCE,
+        };
+        validate_profile(&profile).expect("valid two-camera sync profile");
+        assert!(!profile.requires_broker());
+        assert!(profile.is_edges_only());
+
+        let too_few = AdapterProfile::VideoSync {
+            sources: vec![SyncCandidate {
+                source_id: "src-a".into(),
+                logical_name: "cam_a.mp4".into(),
+                path: a,
+                sha256: "a".repeat(64),
+                byte_length: 8,
+            }],
+            skip_pairs: Vec::new(),
+            work_rate_hz: DEFAULT_SYNC_WORK_RATE_HZ,
+            max_lag_ms: None,
+            min_peak: DEFAULT_SYNC_MIN_PEAK,
+            min_prominence: DEFAULT_SYNC_MIN_PROMINENCE,
+        };
+        assert!(validate_profile(&too_few).is_err());
+    }
+
+    #[test]
+    fn video_embed_profile_validates_stills_and_requires_broker() {
+        let temp = tempfile::tempdir().expect("temp");
+        let still = temp.path().join("scene-0001.jpg");
+        std::fs::write(&still, b"jpeg-bytes").expect("still");
+
+        let profile = AdapterProfile::VideoEmbed {
+            broker_endpoint: "evidence-trt".into(),
+            embedding: model(DEFAULT_EMBED_MODEL),
+            stills: vec![EmbedStillCandidate {
+                source_id: "vid-still-0001".into(),
+                path: still,
+                sha256: "c".repeat(64),
+                byte_length: 10,
+            }],
+        };
+        validate_profile(&profile).expect("valid video embed profile");
+        assert!(profile.requires_broker());
+        assert!(profile.is_index_only());
+        assert!(!profile.is_edges_only());
+
+        let empty = AdapterProfile::VideoEmbed {
+            broker_endpoint: "evidence-trt".into(),
+            embedding: model(DEFAULT_EMBED_MODEL),
+            stills: Vec::new(),
+        };
+        assert!(validate_profile(&empty).is_err());
     }
 
     fn model(id: &str) -> ModelRef {
@@ -472,6 +1008,7 @@ mod tests {
             profile: AdapterProfile::Audio {
                 broker_endpoint: "evidence-trt".into(),
                 speech: model(DEFAULT_SPEECH_MODEL),
+                diarization: None,
                 language: "en".into(),
                 phone_band: false,
                 level_split: false,
@@ -509,5 +1046,44 @@ mod tests {
         let current = serde_json::to_value(&profile).expect("encode");
         assert!(current.get("speech").is_some());
         assert!(current.get("whisper").is_none());
+    }
+
+    #[test]
+    fn audio_diarize_profile_validates_targets_and_requires_broker() {
+        let temp = tempfile::tempdir().expect("temp");
+        let audio = temp.path().join("call_911.wav");
+        std::fs::write(&audio, b"wav-bytes").expect("write");
+        let profile = AdapterProfile::AudioDiarize {
+            broker_endpoint: "evidence-trt".into(),
+            diarization: model(DEFAULT_DIARIZATION_MODEL),
+            targets: vec![DiarizeTarget {
+                source_id: "src-call".into(),
+                production_id: "prod-1".into(),
+                path: audio,
+                sha256: "d".repeat(64),
+                byte_length: 9,
+                logical_name: "call_911.wav".into(),
+                source_kind: "audio".into(),
+                segments: vec![DiarizeSegmentRef {
+                    segment_id: "src-call-seg-0000".into(),
+                    statement_content_id: "src-call-stmt-0000".into(),
+                    locator: "00:00:00.000-00:00:03.000".into(),
+                    start_ms: 0,
+                    end_ms: 3_000,
+                }],
+            }],
+        };
+        validate_profile(&profile).expect("valid diarize profile");
+        assert!(profile.requires_broker());
+        assert!(profile.is_additive_diarize());
+        assert!(!profile.is_edges_only());
+        assert!(!profile.is_index_only());
+
+        let empty = AdapterProfile::AudioDiarize {
+            broker_endpoint: "evidence-trt".into(),
+            diarization: model(DEFAULT_DIARIZATION_MODEL),
+            targets: Vec::new(),
+        };
+        assert!(validate_profile(&empty).is_err());
     }
 }

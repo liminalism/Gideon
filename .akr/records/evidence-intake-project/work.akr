@@ -446,7 +446,7 @@ record evidence-intake-project.audio.speaker-diarization-pack/1 : work {
         Phase 0 is a runtime spike (tract versus ort) recorded as its own decision before the worker is written. Phases 1 to 4 are buildable on Linux with a fixture worker; phase 5 needs the Windows host and the labelled sample set. If no pretrained pack reaches a usable error rate on that set, intake keeps running without diarization and the model-free fallback is not built.
         """
     depends_on [
-        @evidence-intake-project.decision.phonon-2-default-speech-pack,
+        @evidence-intake-project.decision.sherpa-parakeet-default-speech-pack,
         @evidence-intake-project.decision.single-broker-inference
     ]
     part_of [ @evidence-intake-project.inference.universal-tensorrt-integration ]
@@ -1043,6 +1043,40 @@ record evidence-intake-project.inference.gui-intake-orchestration/3 : work {
     author "GitHub Uploader"
 }
 
+record evidence-intake-project.inference.installer-fetches-tensorrt-runtime/1 : work {
+    title "Let the NVIDIA installer fetch the TensorRT runtime for the detected GPU instead of embedding every builder"
+    state completed
+    scope [
+        path "installer/**",
+        path "scripts/package_windows_tensorrt.ps1",
+        path "src/runtime_setup.rs"
+    ]
+    intent """
+        TensorRT 11 makes the embedded-runtime NVIDIA installer about 1.2 GB of DLLs before compression, mostly per-architecture engine builders that only one GPU per PC needs. NVIDIA serves the same runtime publicly, without a login, as tensorrt_cu13_libs-11.5.0.63-py3-none-win_amd64.whl on pypi.nvidia.com. An installer that downloads that wheel by pinned SHA-256 and extracts only nvinfer, nvonnxparser and the detected GPU's builder would shrink to the size of the CPU edition plus the OCR models, at the cost of needing a network at install time. Keep the embedded variant for offline installs. Check first that the wheel carries the same DLL set as the SDK zip.
+        """
+    note """
+        Raised while making the NVIDIA build reproducible with TensorRT 11.5; not started.
+        """
+    trace [
+        "User asked for a liminalkit installer that embeds Gideon's parts and gets TensorRT from the pypi.nvidia.com path instead of embedding it.",
+        "pypi.nvidia.com is S3-backed and answers Range requests with 206, so the installer reads the wheel's zip directory and streams only needed members.",
+        "One RTX 40 needs nvinfer, nvonnxparser and the sm89 builder: 354 MB on the wire, against the 1.96 GB wheel and a 752 MB embedded installer.",
+        "The wheel's RECORD hashes predate NVIDIA's code signing (sizes about 10 KB short), so pins are computed from the downloaded wheel itself.",
+        "Wheel DLLs and the TensorRT-Enterprise SDK zip DLLs are different signed builds of 11.5.0.63; packaging runs the doctor on the wheel's DLLs.",
+        "Every fetched file is pinned by size and SHA-256 and then added to the pack manifest, so the broker's fail-closed checksum gate still covers it.",
+        "Lock types live in gideon (no network) so the desktop can report NeedsRuntime; HTTP lives only in the installer, keeping the kernel offline.",
+        "ureq with native-tls and win-system-proxy: SChannel trusts an office's own root certificates and the Windows proxy, as the browser does.",
+        "Lock pins every builder NVIDIA ships; a GPU without its own gets the PTX builder. The driver floor comes from the CUDA major: R580 for CUDA 13.",
+        "Installer kernels now compile SASS for sm 75/86/89/120 so no driver must JIT PTX from the newer 13.4 toolkit.",
+        "First live install failed the broker's checksum: rewriting the pack manifest after stripping DLLs listed the old manifest.json as its own artifact.",
+        "Stripping DLLs right after taskkill hit access denied: taskkill /F returns before workers exit, so the script waits for package processes.",
+        "Verified: 43 MB installer; quiet install downloads 354 MB, verifies, compiles engines in 150 s, and the installed copy OCRs the synthetic scan verbatim."
+    ]
+    after [ @evidence-intake-project.inference.windows-package ]
+    part_of [ @evidence-intake-project.inference.universal-tensorrt-integration ]
+    author "dk"
+}
+
 record evidence-intake-project.inference.model-migrations/1 : work {
     title "Migrate Evidence model backends to TensorRT"
     state proposed
@@ -1068,6 +1102,50 @@ record evidence-intake-project.inference.windows-package/1 : work {
     intent """
         Package the broker, workers, model manifests and doctor probes for the Windows NVIDIA deployment, with per-user engine caching and no Python inference runtime.
         """
+    trace [
+        "User found the icon on the wrong exe: build.rs used winresource compile(), a bare rustc-link-arg that put icon resource 1 in the CLI too.",
+        "Icon now links into gideon-desktop only via compile_for; the CLI keeps a version block without the icon so the console tool never shows as Gideon.",
+        "Plain `cargo build --release` at a root-package workspace built only gideon with no features: just the CLI, no desktop, adapters or broker.",
+        "Added default-members (all but installer) and made gui-liminal default so one command builds desktop, CLI, adapters, broker and workers.",
+        "Adapters now take gideon with default-features=false so a standalone -p adapter build stays headless; workspace builds still unify the feature.",
+        "Installer stays out of default-members: its build.rs embeds a 7z payload of the other binaries, so build_windows_installer.ps1 must stage it first.",
+        "Gap left for the user: only -Flavor nvidia stages the broker; Phonon speech ships only as a -ModelPacks pack, and the CPU flavor ignores ModelPacks.",
+        "User asked Gideon to build from Lege on GitHub directly, not a sibling checkout plus a separately built Lege OCR payload.",
+        "rfd moved from a ../Lege-ecosystem path dep to a git dep on liminalism/Lege pinned by rev; that rev is the single Lege pin.",
+        "package script builds lege-ocr with cargo install --git at the rfd rev, using Lege's lockfile, so desktop and OCR CLI share one Lege commit.",
+        "lege-ocr needs no GPU SDK: in brokered mode it reaches TensorRT only through evidence-trt-lege-ocr-bridge and the broker.",
+        "turboocr-text.exe cannot come from GitHub: it lives on an unpushed local branch of an aiptimizer/TurboOCR fork, with uncommitted edits.",
+        "TurboOCR needs nvcc for its own .cu kernels, not for TensorRT; OpenCV does image decode and detector box geometry.",
+        "-LegeOcrPayload became -TurboOcrPayload: it accepts the bundle or Lege's payload root, and only tensorrt and licenses are used from it.",
+        "User asked for everything to build from GitHub. liminalism has no push on aiptimizer/TurboOCR (403); user chose a liminalism/TurboOCR fork carrying the Windows worker branch.",
+        "TurboOCR's bin/libfastpdf2png.so* are git symlinks replaced by an ELF copy on this Windows checkout; left out of the commit as checkout noise.",
+        "Lege now tracks turboocr as a submodule of the fork; TurboOCR models are release assets, so Lege's packaging fetches them when missing.",
+        "Cargo checks out git dependency submodules, so fetching rfd from Lege also clones TurboOCR once per rev into the cargo git cache.",
+        "exprim and liminalkit moved to git deps pinned by rev; user chose to fast-forward liminalkit main to scroll-module, which carried the unpushed icon API.",
+        "Without -TurboOcrPayload, Gideon fetches Lege at the pin, builds via Lege's script, caches under target/lege-payload/<rev>; Lege's toolchain builds lege-ocr there.",
+        "Verified to the SDK boundary: this machine has CUDA 13.4 but no TensorRT SDK or OpenCV, so turboocr-text.exe itself was not compiled here.",
+        "User downloaded TensorRT 11.5.0.63 (CUDA 13.5 zip) and asked to streamline local NVIDIA builds and guide users lacking TensorRT, CUDA, OpenCV.",
+        "TRT 11 breaks the chain: DLLs moved to bin\\, every name is *_11, and the engine builder splits into one DLL per SM (75..120, ptx).",
+        "TurboOCR CMake find_library only knows nvinfer_10/nvinfer; Lege's packager copies *_10.dll from lib\\ and hardcodes D:\\TensorRT, D:\\cuda and vcpkg DLL names.",
+        "TurboOCR C++ already handles TRT 11 (strongly typed, no kFP16), so only build plumbing needed changing, not TurboOCR source.",
+        "Gideon now builds TurboOCR itself with CMake+Ninja, passing the nvinfer import libs explicitly; Lege's packaging script is no longer called.",
+        "Runtime DLLs come from walking turboocr-text.exe's import table, so TRT/OpenCV/CUDA version and vcpkg-vs-static no longer need hardcoded names.",
+        "OpenCV: official Windows build is a 60 MB opencv_world DLL; setup builds pinned 4.14.0 static (core/imgproc/imgcodecs, /MD) so nothing ships.",
+        "OpenCV static builds default BUILD_WITH_STATIC_CRT=ON, which would clash with TurboOCR's /MD; the setup script forces it off.",
+        "SDKs live in <repo>\\.sdk (or GIDEON_SDK_DIR), not target\\, so cargo clean keeps the 2 GB TensorRT extraction; paths recorded in windows-nvidia.json.",
+        "VS on this machine lacks the C++ CMake tools component, so no ninja; setup fetches pinned ninja 1.13.2 instead of sending users to the VS Installer.",
+        "PS 5.1 turns redirected native stderr into terminating errors under Stop; first OpenCV CMake warning killed setup. All native calls go through Invoke-Native.",
+        "Every Rust exe imports VCRUNTIME140.dll; a PC without the VC++ redist could not start any Gideon binary. Packaging now ships the CRT app-locally.",
+        "TRT SLA permits redistributing runtime .dll files inside an app with material added functionality; pypi.nvidia.com serves tensorrt_cu13_libs 11.5.0.63 win_amd64 without login.",
+        "OpenCV's install-root OpenCVConfig.cmake assumes a shared build and rejects a static one; scripts now point CMake at the directory holding OpenCVModules.cmake.",
+        "CUDA 13.4 CCCL headers fail C1189 under MSVC's traditional preprocessor; Gideon passes -Xcompiler=/Zc:preprocessor via CMAKE_CUDA_FLAGS_INIT. TurboOCR's CMake should carry this upstream.",
+        "turboocr-text.exe imports only nvinfer_11, nvonnxparser_11 and the C++ runtime: cudart is static and nvinfer_plugin unused, so neither ships.",
+        "Packaging doctor once failed on a log locked by broker workers; Stop-Process killed only the broker, so it now kills the tree and logs beside the package.",
+        "The doctor logs used to land inside the package, so they were hashed into its manifest and would have shipped in the installer.",
+        "run_windows_tensorrt.ps1 and run_windows_document.ps1 never worked under powershell -File on 5.1: $PSScriptRoot is empty as a param default.",
+        "Verified on RTX 4060 (sm_89), TRT 11.5, CUDA 13.4, SDKs off PATH: both doctors pass and a synthetic scanned PDF OCRs all five lines verbatim.",
+        "Local NVIDIA package is 705 MB; runtime is nvinfer_11 (391 MB) plus the sm_89 builder (180 MB). Installer default adds 75/86/120 builders."
+    ]
     after [ @evidence-intake-project.inference.model-migrations ]
     part_of [ @evidence-intake-project.inference.universal-tensorrt-integration ]
 }

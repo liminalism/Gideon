@@ -38,15 +38,19 @@ pub use map::{
 pub use scene::{
     DEFAULT_GAP_MS, DEFAULT_SAMPLE_DEDUP_MS, DEFAULT_SAMPLE_GAP_MS, DEFAULT_THRESHOLD, Keyframe,
     Scene, SceneAnalysis, detect_scenes, detect_scenes_with_sampling, dropout_span,
-    ffprobe_available, jpeg_dimensions, parse_scene_report,
+    ffprobe_available, jpeg_dimensions, parse_scene_report, probe_has_audio_stream,
+    resolve_media_tool,
 };
 pub use soundtrack::{
-    DEFAULT_SPEECH_GAP_MS, SoundtrackInput, SoundtrackOptions, merge_soundtrack, soundtrack_batch,
-    soundtrack_request,
+    AudioSilenceReport, DEFAULT_MUTE_GAP_MS, DEFAULT_SPEECH_GAP_MS, EXTRACTOR_VIDEO_AUDIO_SILENCE,
+    EXTRACTOR_VIDEO_SOUNDTRACK, MUTE_SILENCE_RMS, SilenceSpan, SoundtrackInput, SoundtrackOptions,
+    attach_audio_silence_gaps, attach_no_audio_observation, detect_audio_silence_spans,
+    merge_soundtrack, soundtrack_batch, soundtrack_request,
 };
 pub use sync::{
-    EXTRACTOR_SYNC, SYNC_VERSION, SyncMeasurement, SyncOptions, SyncPair, SyncSide, measure_offset,
-    measurement_to_batch, sync_pair,
+    EXTRACTOR_SYNC, PreparedSyncTrack, SYNC_VERSION, SyncGroupOutcome, SyncMeasurement,
+    SyncOptions, SyncPair, SyncSide, correlate_prepared, measure_offset, measurement_to_batch,
+    prepare_sync_track, sync_group, sync_pair,
 };
 pub use trt::{TrtCaptionBackend, TrtClockBackend, TrtEmbeddingBackend, TrtVisionBackend};
 pub use vision::{
@@ -175,7 +179,14 @@ pub fn analyze(
 ) -> Result<NormalizedBatch> {
     let (identity, analysis) = open_and_cut(request)?;
     analyze_prepared(
-        request, &identity, &analysis, detections, captions, clocks, soundtrack,
+        request,
+        &identity,
+        &analysis,
+        detections,
+        captions,
+        clocks,
+        soundtrack,
+        SoundtrackOptions::default(),
     )
 }
 
@@ -189,9 +200,39 @@ pub fn analyze_and_embed(
     soundtrack: SoundtrackInput<'_>,
     embedding: Option<&dyn EmbeddingBackend>,
 ) -> Result<(NormalizedBatch, Option<KeyframeIndex>)> {
+    analyze_and_embed_with_options(
+        request,
+        detections,
+        captions,
+        clocks,
+        soundtrack,
+        SoundtrackOptions::default(),
+        embedding,
+    )
+}
+
+/// Cut scenes once, run the selected analysis with explicit soundtrack/silence
+/// options, and optionally embed those exact retained stills for the finder index.
+#[allow(clippy::too_many_arguments)]
+pub fn analyze_and_embed_with_options(
+    request: &SceneRequest,
+    detections: DetectionInput<'_>,
+    captions: CaptionInput<'_>,
+    clocks: ClockInput<'_>,
+    soundtrack: SoundtrackInput<'_>,
+    soundtrack_options: SoundtrackOptions,
+    embedding: Option<&dyn EmbeddingBackend>,
+) -> Result<(NormalizedBatch, Option<KeyframeIndex>)> {
     let (identity, analysis) = open_and_cut(request)?;
     let batch = analyze_prepared(
-        request, &identity, &analysis, detections, captions, clocks, soundtrack,
+        request,
+        &identity,
+        &analysis,
+        detections,
+        captions,
+        clocks,
+        soundtrack,
+        soundtrack_options,
     )?;
     let index = embedding
         .map(|backend| embed_keyframes(&identity, &analysis, backend))
@@ -199,6 +240,7 @@ pub fn analyze_and_embed(
     Ok((batch, index))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn analyze_prepared(
     request: &SceneRequest,
     identity: &VideoIdentity,
@@ -207,6 +249,7 @@ fn analyze_prepared(
     captions: CaptionInput<'_>,
     clocks: ClockInput<'_>,
     soundtrack: SoundtrackInput<'_>,
+    soundtrack_options: SoundtrackOptions,
 ) -> Result<NormalizedBatch> {
     let (boxes, box_version) = match detections {
         DetectionInput::None => (Vec::new(), String::new()),
@@ -270,8 +313,31 @@ fn analyze_prepared(
             attach_clock_readings(&mut batch, identity, &readings, &backend.version())?;
         }
     }
-    if let Some(spoken) = soundtrack_batch(request, soundtrack, SoundtrackOptions::default())? {
-        merge_soundtrack(&mut batch, identity, spoken)?;
+    let has_audio = probe_has_audio_stream(&request.path)?;
+    let mut entirely_silent = false;
+    if has_audio && soundtrack_options.mute_gap_ms > 0 {
+        let opened = evidence_audio::open_media(&request.path)?;
+        let report = detect_audio_silence_spans(
+            &opened.audio,
+            soundtrack_options.mute_gap_ms,
+            MUTE_SILENCE_RMS,
+        );
+        entirely_silent = report.entirely_silent;
+        attach_audio_silence_gaps(&mut batch, identity, &report.spans)?;
+    }
+    match soundtrack {
+        SoundtrackInput::Live(_) if !has_audio => {
+            attach_no_audio_observation(&mut batch, identity, analysis.duration_ms)?;
+        }
+        SoundtrackInput::Live(_) if entirely_silent => {
+            // The full-clip audio silence gap is already recorded above; skip
+            // ASR rather than failing on an all-silent muted soundtrack.
+        }
+        other => {
+            if let Some(spoken) = soundtrack_batch(request, other, soundtrack_options)? {
+                merge_soundtrack(&mut batch, identity, spoken)?;
+            }
+        }
     }
     Ok(batch)
 }

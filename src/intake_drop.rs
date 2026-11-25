@@ -18,14 +18,22 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use evidence_adapter_protocol::{
+    ADAPTER_PROTOCOL_VERSION, AdapterJobRequest, AdapterProfile, DEFAULT_SYNC_MIN_PEAK,
+    DEFAULT_SYNC_MIN_PROMINENCE, DEFAULT_SYNC_WORK_RATE_HZ, DEFAULT_VIDEO_MUTE_GAP_MS, ModelRef,
+    SyncCandidate, TemporalRelationArg, VideoTier,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{
-    CaseId, ContentKind, Error, ExtractionProvenance, NormalizedBatch, NormalizedContent,
-    NormalizedSegment, NormalizedSource, Result, ReviewState, SourceKind, Store, TemporalRelation,
+    AudioIntakeProfile, CaseId, DiarizationIntakeProfile, DocumentOcrProfile, Error, IntakeJob,
+    IntakeProfiles, NewIntakeJob, NormalizedBatch, NormalizedSource, Result, SourceKind, Store,
+    TemporalRelation, VideoIntakeProfile, VisualIntakeProfile,
 };
+#[cfg(feature = "gui-liminal")]
+use crate::{ContentKind, ExtractionProvenance, NormalizedContent, NormalizedSegment, ReviewState};
 
 /// Broad modality detected from an original's file extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -138,6 +146,8 @@ impl DiscoveryDropPlan {
 pub struct DropFileReport {
     /// Registered source identifier when imported.
     pub source_id: Option<String>,
+    /// Queued background adapter job identifier, when routed to brokered OCR.
+    pub queued_job_id: Option<String>,
     /// File name.
     pub logical_name: String,
     /// Detected modality.
@@ -161,10 +171,23 @@ pub struct DropIntakeOutcome {
     pub native_text_pdfs: usize,
     /// Count of originals registered as browsable files awaiting OCR/ASR/video.
     pub browsable_originals: usize,
+    /// Count of scanned PDFs routed straight into the persistent GPU OCR queue.
+    pub queued_ocr_jobs: usize,
+    /// Count of audio recordings routed straight into the persistent transcription queue.
+    pub queued_audio_jobs: usize,
+    /// Count of video recordings routed straight into the persistent video intake queue.
+    pub queued_video_jobs: usize,
     /// Total passages imported immediately.
     pub extracted_passages: usize,
     /// Per-file details.
     pub files: Vec<DropFileReport>,
+}
+
+impl DropIntakeOutcome {
+    /// Total background adapter jobs queued across document OCR, audio, and video.
+    pub const fn total_queued_jobs(&self) -> usize {
+        self.queued_ocr_jobs + self.queued_audio_jobs + self.queued_video_jobs
+    }
 }
 
 /// Deterministic summary of what one discovery production currently holds.
@@ -321,22 +344,88 @@ pub fn ingest_drop_plan(
     production_label: &str,
     plan: &DiscoveryDropPlan,
 ) -> Result<DropIntakeOutcome> {
+    ingest_drop_plan_with_profiles(
+        store,
+        case_id,
+        production_id,
+        production_label,
+        plan,
+        &IntakeProfiles::default(),
+    )
+}
+
+/// Hybrid drop intake with document OCR only (convenience wrapper over
+/// [`ingest_drop_plan_with_profiles`]).
+pub fn ingest_drop_plan_with_ocr(
+    store: &mut Store,
+    case_id: &CaseId,
+    production_id: &str,
+    production_label: &str,
+    plan: &DiscoveryDropPlan,
+    ocr_profile: Option<&DocumentOcrProfile>,
+) -> Result<DropIntakeOutcome> {
+    let profiles = IntakeProfiles {
+        document_ocr: ocr_profile.cloned(),
+        audio: None,
+        video: None,
+    };
+    ingest_drop_plan_with_profiles(
+        store,
+        case_id,
+        production_id,
+        production_label,
+        plan,
+        &profiles,
+    )
+}
+
+/// Full multi-modality drop intake:
+/// - Pure native-text PDFs import immediately on CPU via `exprim`.
+/// - Scanned PDFs, audio, and video are registered immediately with zero
+///   synthetic placeholder segments so originals are viewable/playable right
+///   away, and auto-enqueue background adapter jobs onto the same `source_id`
+///   whenever the matching runtime profile is ready.
+pub fn ingest_drop_plan_with_profiles(
+    store: &mut Store,
+    case_id: &CaseId,
+    production_id: &str,
+    production_label: &str,
+    plan: &DiscoveryDropPlan,
+    profiles: &IntakeProfiles,
+) -> Result<DropIntakeOutcome> {
     let mut native_text_pdfs = 0_usize;
     let mut browsable_originals = 0_usize;
+    let mut queued_ocr_jobs = 0_usize;
+    let mut queued_audio_jobs = 0_usize;
+    let mut queued_video_jobs = 0_usize;
     let mut extracted_passages = 0_usize;
     let mut reports = Vec::with_capacity(plan.files.len());
 
     for file in &plan.files {
         let report = match file.modality {
-            DropModality::Document => {
-                ingest_document_fast_path(store, case_id, production_id, file)?
+            DropModality::Document => ingest_document_fast_path(
+                store,
+                case_id,
+                production_id,
+                file,
+                profiles.document_ocr.as_ref(),
+            )?,
+            DropModality::Audio => {
+                ingest_audio_file(store, case_id, production_id, file, profiles.audio.as_ref())?
             }
-            DropModality::Audio | DropModality::Video => {
-                register_browsable_media(store, case_id, production_id, file)?
+            DropModality::Video => {
+                ingest_video_file(store, case_id, production_id, file, profiles.video.as_ref())?
             }
             DropModality::Unsupported => continue,
         };
-        if report.extracted_passages > 0 && !report.needs_adapter_processing {
+        if report.queued_job_id.is_some() {
+            match file.modality {
+                DropModality::Document => queued_ocr_jobs += 1,
+                DropModality::Audio => queued_audio_jobs += 1,
+                DropModality::Video => queued_video_jobs += 1,
+                DropModality::Unsupported => {}
+            }
+        } else if report.extracted_passages > 0 && !report.needs_adapter_processing {
             native_text_pdfs += 1;
         } else {
             browsable_originals += 1;
@@ -350,9 +439,251 @@ pub fn ingest_drop_plan(
         production_label: production_label.to_owned(),
         native_text_pdfs,
         browsable_originals,
+        queued_ocr_jobs,
+        queued_audio_jobs,
+        queued_video_jobs,
         extracted_passages,
         files: reports,
     })
+}
+
+/// Enqueues background adapter processing for an already-registered source
+/// (for example after installing GPU OCR or downloading the speech model).
+pub fn enqueue_source_processing(
+    store: &mut Store,
+    case_id: &CaseId,
+    source_id: &str,
+    profiles: &IntakeProfiles,
+) -> Result<IntakeJob> {
+    let location = store.source_location(source_id)?;
+    let (production_id, logical_name, source_kind, sha256, byte_length) =
+        store.source_identity(case_id, source_id)?;
+    let job_id = format!("job-{}", Uuid::now_v7());
+    let (artifacts_dir, profile) = match source_kind {
+        SourceKind::Document => {
+            let ocr = profiles.document_ocr.as_ref().ok_or_else(|| {
+                Error::InvalidIntake(
+                    "GPU OCR is not ready yet; configure it under Tools -> Setup & Hardware."
+                        .to_owned(),
+                )
+            })?;
+            (
+                ocr.artifacts_root.join(&job_id),
+                AdapterProfile::Document {
+                    lege_ocr: ocr.lege_ocr.clone(),
+                    broker_bridge: ocr.broker_bridge.clone(),
+                    broker_endpoint: ocr.broker_endpoint.clone(),
+                    ocr: ModelRef {
+                        id: ocr.model_id.clone(),
+                        revision: ocr.model_revision.clone(),
+                    },
+                },
+            )
+        }
+        SourceKind::Audio => {
+            let audio = profiles.audio.as_ref().ok_or_else(|| {
+                Error::InvalidIntake(
+                    "Speech transcription model is not ready yet; check Tools -> Setup & Hardware."
+                        .to_owned(),
+                )
+            })?;
+            if !is_wav_path(&location.path) && !audio.ffmpeg_available {
+                return Err(Error::InvalidIntake(
+                    "ffmpeg is required to transcribe compressed audio files.".to_owned(),
+                ));
+            }
+            (
+                audio.artifacts_root.join(&job_id),
+                build_audio_profile(audio),
+            )
+        }
+        SourceKind::Video => {
+            let video = profiles.video.as_ref().ok_or_else(|| {
+                Error::InvalidIntake(
+                    "ffmpeg and ffprobe are required to index video files.".to_owned(),
+                )
+            })?;
+            (
+                video.artifacts_root.join(&job_id),
+                build_video_profile(video),
+            )
+        }
+        SourceKind::ImageSet | SourceKind::StructuredData | SourceKind::Other => {
+            return Err(Error::InvalidIntake(format!(
+                "source `{source_id}` has no background intake adapter"
+            )));
+        }
+    };
+    let request = AdapterJobRequest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id,
+        case_id: case_id.0.clone(),
+        production_id,
+        source_id: source_id.to_owned(),
+        original_path: location.path,
+        original_sha256: sha256,
+        original_byte_length: byte_length,
+        logical_name,
+        temporal_relation: TemporalRelationArg::Unknown,
+        artifacts_dir,
+        profile,
+    };
+    let request_json = serde_json::to_string_pretty(&request)?;
+    store.enqueue_intake_job(&NewIntakeJob { request_json })
+}
+
+/// Enqueues a zero-model multi-camera audio cross-correlation sync job across
+/// the selected audio/video recordings in a case.
+pub fn enqueue_video_sync_job(
+    store: &mut Store,
+    case_id: &CaseId,
+    production_id: Option<&str>,
+    selected_source_ids: &[String],
+    artifacts_root: &Path,
+) -> Result<IntakeJob> {
+    let available = store.sync_candidates(case_id, production_id)?;
+    let chosen: Vec<_> = if selected_source_ids.is_empty() {
+        available
+    } else {
+        let wanted: std::collections::HashSet<&str> =
+            selected_source_ids.iter().map(String::as_str).collect();
+        available
+            .into_iter()
+            .filter(|row| wanted.contains(row.source_id.as_str()))
+            .collect()
+    };
+    if chosen.len() < 2 {
+        return Err(Error::InvalidIntake(
+            "Select at least two audio or video recordings to run multi-camera audio sync."
+                .to_owned(),
+        ));
+    }
+    let skip_pairs = store.existing_sync_pairs(case_id)?;
+    let anchor = &chosen[0];
+    let job_id = format!("job-sync-{}", Uuid::now_v7());
+    let sources: Vec<SyncCandidate> = chosen
+        .iter()
+        .map(|row| SyncCandidate {
+            source_id: row.source_id.clone(),
+            logical_name: row.logical_name.clone(),
+            path: row.path.clone(),
+            sha256: row.sha256.clone(),
+            byte_length: row.byte_length,
+        })
+        .collect();
+    let label = format!("Audio sync ({} recordings)", sources.len());
+    let request = AdapterJobRequest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: job_id.clone(),
+        case_id: case_id.0.clone(),
+        production_id: anchor.production_id.clone(),
+        source_id: anchor.source_id.clone(),
+        original_path: anchor.path.clone(),
+        original_sha256: anchor.sha256.clone(),
+        original_byte_length: anchor.byte_length,
+        logical_name: label,
+        temporal_relation: TemporalRelationArg::Unknown,
+        artifacts_dir: artifacts_root.join(&job_id),
+        profile: AdapterProfile::VideoSync {
+            sources,
+            skip_pairs,
+            work_rate_hz: DEFAULT_SYNC_WORK_RATE_HZ,
+            max_lag_ms: None,
+            min_peak: DEFAULT_SYNC_MIN_PEAK,
+            min_prominence: DEFAULT_SYNC_MIN_PROMINENCE,
+        },
+    };
+    let request_json = serde_json::to_string_pretty(&request)?;
+    store.enqueue_intake_job(&NewIntakeJob { request_json })
+}
+
+/// Enqueues an additive visual finder indexing pass over already-extracted
+/// Tier 1 derived stills for the selected videos (skipping stills already
+/// indexed in `keyframe_embeddings` for `profile.model_id`).
+pub fn enqueue_video_embed_job(
+    store: &mut Store,
+    case_id: &CaseId,
+    profile: &VisualIntakeProfile,
+    video_source_ids: &[String],
+) -> Result<IntakeJob> {
+    let stills = store.unindexed_stills(case_id, &profile.model_id, video_source_ids)?;
+    if stills.is_empty() {
+        return Err(Error::InvalidIntake(
+            "No unindexed video stills found (run Tier 1 video processing first, or all selected frames are already indexed)."
+                .to_owned(),
+        ));
+    }
+    let anchor = &stills[0];
+    let (production_id, _, _, _, _) = store.source_identity(case_id, &anchor.source_id)?;
+    let job_id = format!("job-visual-{}", Uuid::now_v7());
+    let label = format!("Visual index ({} stills)", stills.len());
+    let request = AdapterJobRequest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: job_id.clone(),
+        case_id: case_id.0.clone(),
+        production_id,
+        source_id: anchor.source_id.clone(),
+        original_path: anchor.path.clone(),
+        original_sha256: anchor.sha256.clone(),
+        original_byte_length: anchor.byte_length,
+        logical_name: label,
+        temporal_relation: TemporalRelationArg::Unknown,
+        artifacts_dir: profile.artifacts_root.join(&job_id),
+        profile: AdapterProfile::VideoEmbed {
+            broker_endpoint: profile.broker_endpoint.clone(),
+            embedding: ModelRef {
+                id: profile.model_id.clone(),
+                revision: profile.model_revision.clone(),
+            },
+            stills,
+        },
+    };
+    let request_json = serde_json::to_string_pretty(&request)?;
+    store.enqueue_intake_job(&NewIntakeJob { request_json })
+}
+
+/// Enqueues an additive anonymous speaker diarization pass (`SPEAKER_nn`) over
+/// already-transcribed audio and video recordings in `source_ids` (or all
+/// eligible recordings in the case when `source_ids` is empty).
+pub fn enqueue_audio_diarize_job(
+    store: &mut Store,
+    case_id: &CaseId,
+    profile: &DiarizationIntakeProfile,
+    source_ids: &[String],
+) -> Result<IntakeJob> {
+    let targets = store.diarize_targets(case_id, source_ids)?;
+    if targets.is_empty() {
+        return Err(Error::InvalidIntake(
+            "No transcribed audio or video recordings need speaker diarization in this scope."
+                .to_owned(),
+        ));
+    }
+    let anchor = &targets[0];
+    let job_id = format!("job-diarize-{}", Uuid::now_v7());
+    let label = format!("Speaker diarization ({} recording(s))", targets.len());
+    let request = AdapterJobRequest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: job_id.clone(),
+        case_id: case_id.0.clone(),
+        production_id: anchor.production_id.clone(),
+        source_id: anchor.source_id.clone(),
+        original_path: anchor.path.clone(),
+        original_sha256: anchor.sha256.clone(),
+        original_byte_length: anchor.byte_length,
+        logical_name: label,
+        temporal_relation: TemporalRelationArg::Unknown,
+        artifacts_dir: profile.artifacts_root.join(&job_id),
+        profile: AdapterProfile::AudioDiarize {
+            broker_endpoint: profile.broker_endpoint.clone(),
+            diarization: ModelRef {
+                id: profile.model_id.clone(),
+                revision: profile.model_revision.clone(),
+            },
+            targets,
+        },
+    };
+    let request_json = serde_json::to_string_pretty(&request)?;
+    store.enqueue_intake_job(&NewIntakeJob { request_json })
 }
 
 fn ingest_document_fast_path(
@@ -360,15 +691,262 @@ fn ingest_document_fast_path(
     case_id: &CaseId,
     production_id: &str,
     file: &ScannedDropFile,
+    ocr_profile: Option<&DocumentOcrProfile>,
 ) -> Result<DropFileReport> {
     #[cfg(feature = "gui-liminal")]
     {
-        ingest_pdf_with_exprim(store, case_id, production_id, file)
+        ingest_pdf_with_exprim(store, case_id, production_id, file, ocr_profile)
     }
     #[cfg(not(feature = "gui-liminal"))]
     {
+        if let Some(profile) = ocr_profile {
+            let (sha256, byte_length) = hash_original(&file.path)?;
+            return enqueue_document_ocr_job(
+                store,
+                case_id,
+                production_id,
+                file,
+                sha256,
+                byte_length,
+                profile,
+                "Queued for GPU OCR.".to_owned(),
+            );
+        }
         register_browsable_media(store, case_id, production_id, file)
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enqueue_document_ocr_job(
+    store: &mut Store,
+    case_id: &CaseId,
+    production_id: &str,
+    file: &ScannedDropFile,
+    sha256: String,
+    byte_length: u64,
+    profile: &DocumentOcrProfile,
+    note: String,
+) -> Result<DropFileReport> {
+    let source_id =
+        register_zero_segment_source(store, case_id, production_id, file, &sha256, byte_length)?;
+    let job_id = format!("job-{}", Uuid::now_v7());
+    let request = AdapterJobRequest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: job_id.clone(),
+        case_id: case_id.0.clone(),
+        production_id: production_id.to_owned(),
+        source_id: source_id.clone(),
+        original_path: file.path.clone(),
+        original_sha256: sha256,
+        original_byte_length: byte_length,
+        logical_name: file.logical_name.clone(),
+        temporal_relation: TemporalRelationArg::Unknown,
+        artifacts_dir: profile.artifacts_root.join(&job_id),
+        profile: AdapterProfile::Document {
+            lege_ocr: profile.lege_ocr.clone(),
+            broker_bridge: profile.broker_bridge.clone(),
+            broker_endpoint: profile.broker_endpoint.clone(),
+            ocr: ModelRef {
+                id: profile.model_id.clone(),
+                revision: profile.model_revision.clone(),
+            },
+        },
+    };
+    let request_json = serde_json::to_string_pretty(&request)?;
+    let job = store.enqueue_intake_job(&NewIntakeJob { request_json })?;
+    Ok(DropFileReport {
+        source_id: Some(source_id),
+        queued_job_id: Some(job.id),
+        logical_name: file.logical_name.clone(),
+        modality: DropModality::Document,
+        extracted_passages: 0,
+        needs_adapter_processing: true,
+        note,
+    })
+}
+
+fn is_wav_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("wave"))
+}
+
+fn build_audio_profile(profile: &AudioIntakeProfile) -> AdapterProfile {
+    AdapterProfile::Audio {
+        broker_endpoint: profile.broker_endpoint.clone(),
+        speech: ModelRef {
+            id: profile.model_id.clone(),
+            revision: profile.model_revision.clone(),
+        },
+        diarization: None,
+        language: "auto".to_owned(),
+        phone_band: false,
+        level_split: false,
+        gap_ms: 2_000,
+    }
+}
+
+fn build_video_profile(profile: &VideoIntakeProfile) -> AdapterProfile {
+    AdapterProfile::Video {
+        broker_endpoint: profile.broker_endpoint.clone(),
+        tier: VideoTier::Tier1,
+        ocr: profile.ocr.as_ref().map(|(id, revision)| ModelRef {
+            id: id.clone(),
+            revision: revision.clone(),
+        }),
+        speech: profile.speech.as_ref().map(|(id, revision)| ModelRef {
+            id: id.clone(),
+            revision: revision.clone(),
+        }),
+        diarization: None,
+        embedding: None,
+        detector: None,
+        caption: None,
+        language: "auto".to_owned(),
+        threshold: 0.30,
+        gap_ms: 2_000,
+        mute_gap_ms: DEFAULT_VIDEO_MUTE_GAP_MS,
+        sample_gap_ms: 5_000,
+        sample_dedup_ms: 250,
+        detector_confidence: 0.25,
+        caption_prompt: String::new(),
+    }
+}
+
+fn ingest_audio_file(
+    store: &mut Store,
+    case_id: &CaseId,
+    production_id: &str,
+    file: &ScannedDropFile,
+    audio_profile: Option<&AudioIntakeProfile>,
+) -> Result<DropFileReport> {
+    let (sha256, byte_length) = hash_original(&file.path)?;
+    let source_id =
+        register_zero_segment_source(store, case_id, production_id, file, &sha256, byte_length)?;
+    if let Some(profile) = audio_profile
+        && (is_wav_path(&file.path) || profile.ffmpeg_available)
+    {
+        let job_id = format!("job-{}", Uuid::now_v7());
+        let request = AdapterJobRequest {
+            schema_version: ADAPTER_PROTOCOL_VERSION,
+            job_id: job_id.clone(),
+            case_id: case_id.0.clone(),
+            production_id: production_id.to_owned(),
+            source_id: source_id.clone(),
+            original_path: file.path.clone(),
+            original_sha256: sha256,
+            original_byte_length: byte_length,
+            logical_name: file.logical_name.clone(),
+            temporal_relation: TemporalRelationArg::Unknown,
+            artifacts_dir: profile.artifacts_root.join(&job_id),
+            profile: build_audio_profile(profile),
+        };
+        let request_json = serde_json::to_string_pretty(&request)?;
+        let job = store.enqueue_intake_job(&NewIntakeJob { request_json })?;
+        return Ok(DropFileReport {
+            source_id: Some(source_id),
+            queued_job_id: Some(job.id),
+            logical_name: file.logical_name.clone(),
+            modality: DropModality::Audio,
+            extracted_passages: 0,
+            needs_adapter_processing: true,
+            note: "Playable now; queued for native CPU speech transcription.".to_owned(),
+        });
+    }
+    Ok(DropFileReport {
+        source_id: Some(source_id),
+        queued_job_id: None,
+        logical_name: file.logical_name.clone(),
+        modality: DropModality::Audio,
+        extracted_passages: 0,
+        needs_adapter_processing: true,
+        note: "Audio recording attached and playable; check Tools -> Setup & Hardware to enable transcription.".to_owned(),
+    })
+}
+
+fn ingest_video_file(
+    store: &mut Store,
+    case_id: &CaseId,
+    production_id: &str,
+    file: &ScannedDropFile,
+    video_profile: Option<&VideoIntakeProfile>,
+) -> Result<DropFileReport> {
+    let (sha256, byte_length) = hash_original(&file.path)?;
+    let source_id =
+        register_zero_segment_source(store, case_id, production_id, file, &sha256, byte_length)?;
+    if let Some(profile) = video_profile {
+        let job_id = format!("job-{}", Uuid::now_v7());
+        let request = AdapterJobRequest {
+            schema_version: ADAPTER_PROTOCOL_VERSION,
+            job_id: job_id.clone(),
+            case_id: case_id.0.clone(),
+            production_id: production_id.to_owned(),
+            source_id: source_id.clone(),
+            original_path: file.path.clone(),
+            original_sha256: sha256,
+            original_byte_length: byte_length,
+            logical_name: file.logical_name.clone(),
+            temporal_relation: TemporalRelationArg::Unknown,
+            artifacts_dir: profile.artifacts_root.join(&job_id),
+            profile: build_video_profile(profile),
+        };
+        let request_json = serde_json::to_string_pretty(&request)?;
+        let job = store.enqueue_intake_job(&NewIntakeJob { request_json })?;
+        let note = match (profile.ocr.is_some(), profile.speech.is_some()) {
+            (true, true) => "Registered; queued for scenes, clock OCR, and soundtrack transcript.",
+            (false, true) => "Registered; queued for scenes and soundtrack transcript.",
+            (true, false) => "Registered; queued for scenes and clock OCR.",
+            (false, false) => "Registered; queued for scene cuts and keyframes.",
+        };
+        return Ok(DropFileReport {
+            source_id: Some(source_id),
+            queued_job_id: Some(job.id),
+            logical_name: file.logical_name.clone(),
+            modality: DropModality::Video,
+            extracted_passages: 0,
+            needs_adapter_processing: true,
+            note: note.to_owned(),
+        });
+    }
+    Ok(DropFileReport {
+        source_id: Some(source_id),
+        queued_job_id: None,
+        logical_name: file.logical_name.clone(),
+        modality: DropModality::Video,
+        extracted_passages: 0,
+        needs_adapter_processing: true,
+        note: "Video recording attached; install ffmpeg/ffprobe to extract scenes and soundtrack."
+            .to_owned(),
+    })
+}
+
+fn register_zero_segment_source(
+    store: &mut Store,
+    case_id: &CaseId,
+    production_id: &str,
+    file: &ScannedDropFile,
+    sha256: &str,
+    byte_length: u64,
+) -> Result<String> {
+    let source_id = format!("source-{}", Uuid::now_v7());
+    let batch = NormalizedBatch {
+        case_id: case_id.clone(),
+        sources: vec![NormalizedSource {
+            id: source_id.clone(),
+            production_id: production_id.to_owned(),
+            logical_name: file.logical_name.clone(),
+            media_type: file.modality.media_type(&file.path).to_owned(),
+            source_kind: file.modality.source_kind(),
+            temporal_relation: TemporalRelation::Unknown,
+            sha256: sha256.to_owned(),
+            byte_length,
+            segments: Vec::new(),
+        }],
+        edges: Vec::new(),
+    };
+    store.import_normalized(&batch)?;
+    store.relink_source(&source_id, &file.path)?;
+    Ok(source_id)
 }
 
 #[cfg(feature = "gui-liminal")]
@@ -377,11 +955,24 @@ fn ingest_pdf_with_exprim(
     case_id: &CaseId,
     production_id: &str,
     file: &ScannedDropFile,
+    ocr_profile: Option<&DocumentOcrProfile>,
 ) -> Result<DropFileReport> {
     let (sha256, byte_length) = hash_original(&file.path)?;
     let session = match exprim::RenderSession::open_path(&file.path, None) {
         Ok(session) => session,
         Err(error) => {
+            if let Some(profile) = ocr_profile {
+                return enqueue_document_ocr_job(
+                    store,
+                    case_id,
+                    production_id,
+                    file,
+                    sha256,
+                    byte_length,
+                    profile,
+                    format!("Queued for GPU OCR (native text inspection failed: {error})."),
+                );
+            }
             let mut fallback = register_browsable_media(store, case_id, production_id, file)?;
             fallback.note =
                 format!("Registered original PDF; native text inspection skipped ({error}).");
@@ -444,41 +1035,22 @@ fn ingest_pdf_with_exprim(
         }
     }
 
-    if segments.is_empty() {
-        // Pure scanned PDF: register a page-1 browsable placeholder so the
-        // embedded viewer can open it immediately and OCR can append later.
-        segments.push(NormalizedSegment {
-            id: format!("seg-{}", Uuid::now_v7()),
-            locator: "page 1".to_owned(),
-            page: Some(1),
-            start_ms: None,
-            end_ms: None,
-            bounding_box: None,
-            content: vec![NormalizedContent {
-                id: format!("cnt-{}", Uuid::now_v7()),
-                kind: ContentKind::Observation,
-                text: format!(
-                    "Scanned PDF attached ({page_count} page(s)); no native text layer found. Viewable now; run OCR to index text."
-                ),
-                speaker_entity_id: None,
-                attributed_to_entity_id: None,
-                parent_content_id: None,
-                raw_time: None,
-                content_created_at: None,
-                asserted_time: None,
-                normalized_start: None,
-                normalized_end: None,
-                time_basis: None,
-                location_text: None,
-                extraction: ExtractionProvenance {
-                    extractor: "drop-intake".to_owned(),
-                    version: env!("CARGO_PKG_VERSION").to_owned(),
-                    machine_generated: true,
-                    confidence: None,
-                    review_state: ReviewState::Suggested,
-                },
-            }],
-        });
+    // Hybrid routing: when GPU OCR is compiled and ready, any PDF with scanned
+    // pages skips placeholder insertion so the brokered document adapter imports
+    // the complete OCR'd source without colliding on source sha256.
+    if (scanned_pages > 0 || segments.is_empty())
+        && let Some(profile) = ocr_profile
+    {
+        return enqueue_document_ocr_job(
+            store,
+            case_id,
+            production_id,
+            file,
+            sha256,
+            byte_length,
+            profile,
+            format!("Queued for GPU OCR ({scanned_pages} scanned page(s) of {page_count})."),
+        );
     }
 
     let batch = NormalizedBatch {
@@ -510,12 +1082,13 @@ fn ingest_pdf_with_exprim(
         )
     } else {
         format!(
-            "Scanned PDF ({page_count} page(s)) attached for viewing; queue OCR when broker is available."
+            "Scanned PDF ({page_count} page(s)) attached for viewing; enable GPU OCR under Tools -> Setup & Hardware."
         )
     };
 
     Ok(DropFileReport {
         source_id: Some(source_id),
+        queued_job_id: None,
         logical_name: file.logical_name.clone(),
         modality: DropModality::Document,
         extracted_passages: passage_count,
@@ -602,87 +1175,29 @@ fn register_browsable_media(
     file: &ScannedDropFile,
 ) -> Result<DropFileReport> {
     let (sha256, byte_length) = hash_original(&file.path)?;
-    let source_id = format!("source-{}", Uuid::now_v7());
-    let (locator, page, start_ms, end_ms, summary_text) = match file.modality {
-        DropModality::Document => (
-            "page 1".to_owned(),
-            Some(1),
-            None,
-            None,
-            "Document attached; run OCR adapter to extract text.".to_owned(),
-        ),
-        DropModality::Audio => (
-            "00:00:00.000-00:00:00.000".to_owned(),
-            None,
-            Some(0),
-            Some(0),
-            "Audio recording attached and playable; run audio adapter to transcribe.".to_owned(),
-        ),
-        DropModality::Video => (
-            "00:00:00.000-00:00:00.000".to_owned(),
-            None,
-            Some(0),
-            Some(0),
-            "Video recording attached; run video adapter for scenes, clock OCR, and transcript."
-                .to_owned(),
-        ),
-        DropModality::Unsupported => {
-            return Err(Error::InvalidIntake(format!(
-                "unsupported discovery file `{}`",
-                file.path.display()
-            )));
+    if file.modality == DropModality::Unsupported {
+        return Err(Error::InvalidIntake(format!(
+            "unsupported discovery file `{}`",
+            file.path.display()
+        )));
+    }
+    let summary_text = match file.modality {
+        DropModality::Document => "Document attached; enable GPU OCR to extract text.".to_owned(),
+        DropModality::Audio => {
+            "Audio recording attached and playable; run audio adapter to transcribe.".to_owned()
         }
+        DropModality::Video => {
+            "Video recording attached; run video adapter for scenes, clock OCR, and transcript."
+                .to_owned()
+        }
+        DropModality::Unsupported => unreachable!(),
     };
-
-    let batch = NormalizedBatch {
-        case_id: case_id.clone(),
-        sources: vec![NormalizedSource {
-            id: source_id.clone(),
-            production_id: production_id.to_owned(),
-            logical_name: file.logical_name.clone(),
-            media_type: file.modality.media_type(&file.path).to_owned(),
-            source_kind: file.modality.source_kind(),
-            temporal_relation: TemporalRelation::Unknown,
-            sha256,
-            byte_length,
-            segments: vec![NormalizedSegment {
-                id: format!("seg-{}", Uuid::now_v7()),
-                locator,
-                page,
-                start_ms,
-                end_ms,
-                bounding_box: None,
-                content: vec![NormalizedContent {
-                    id: format!("cnt-{}", Uuid::now_v7()),
-                    kind: ContentKind::Observation,
-                    text: summary_text.clone(),
-                    speaker_entity_id: None,
-                    attributed_to_entity_id: None,
-                    parent_content_id: None,
-                    raw_time: None,
-                    content_created_at: None,
-                    asserted_time: None,
-                    normalized_start: None,
-                    normalized_end: None,
-                    time_basis: None,
-                    location_text: None,
-                    extraction: ExtractionProvenance {
-                        extractor: "drop-intake".to_owned(),
-                        version: env!("CARGO_PKG_VERSION").to_owned(),
-                        machine_generated: true,
-                        confidence: None,
-                        review_state: ReviewState::Suggested,
-                    },
-                }],
-            }],
-        }],
-        edges: Vec::new(),
-    };
-    store.import_normalized(&batch)?;
-    store.relink_source(&source_id, &file.path)?;
+    let source_id =
+        register_zero_segment_source(store, case_id, production_id, file, &sha256, byte_length)?;
 
     Ok(DropFileReport {
         source_id: Some(source_id),
+        queued_job_id: None,
         logical_name: file.logical_name.clone(),
         modality: file.modality,
         extracted_passages: 0,

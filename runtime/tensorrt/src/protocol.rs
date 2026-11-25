@@ -88,6 +88,8 @@ pub enum Operation {
     DetectImage,
     /// Transcribe mono PCM audio.
     TranscribeAudio,
+    /// Diarize mono PCM audio into anonymous `SPEAKER_nn` turns.
+    DiarizeAudio,
     /// Generate a bounded caption for one image.
     CaptionImage,
 }
@@ -100,6 +102,7 @@ impl std::fmt::Display for Operation {
             Self::EmbedText => "embed_text",
             Self::DetectImage => "detect_image",
             Self::TranscribeAudio => "transcribe_audio",
+            Self::DiarizeAudio => "diarize_audio",
             Self::CaptionImage => "caption_image",
         })
     }
@@ -225,6 +228,11 @@ pub enum ResultBody {
         /// Timed segments.
         segments: Vec<TranscriptSegment>,
     },
+    /// Anonymous speaker diarization turns (unscored, ordered by start time).
+    SpeakerTurns {
+        /// Timed `SPEAKER_nn` turns.
+        turns: Vec<SpeakerTurn>,
+    },
     /// Bounded caption or explicit abstention.
     Caption {
         /// `None` means the model abstained.
@@ -308,4 +316,19 @@ pub struct TranscriptWord {
     pub text: String,
     /// Alignment confidence.
     pub confidence: Option<f32>,
+}
+
+/// One anonymous speaker turn returned by `Operation::DiarizeAudio`.
+///
+/// Carries no distance, confidence, or speaker count: a turn is strictly a
+/// timestamped anonymous cluster label (`SPEAKER_nn`) on the original PCM
+/// timeline.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SpeakerTurn {
+    /// Turn start on the original PCM timeline, in milliseconds.
+    pub start_ms: u64,
+    /// Turn end on the original PCM timeline, in milliseconds.
+    pub end_ms: u64,
+    /// Anonymous speaker label (`SPEAKER_00`, `SPEAKER_01`, ...).
+    pub speaker: String,
 }

@@ -145,13 +145,23 @@ impl Store {
     pub fn enrichment_sources(&self, case_id: &CaseId) -> Result<Vec<EnrichmentSource>> {
         self.require_case(case_id)?;
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT src.id, src.logical_name, src.source_kind, COUNT(*),
-                    SUM(CASE WHEN {CURRENT_HEAD_STATE} IN ('unreviewed','reviewed','verified') THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN {CURRENT_HEAD_STATE} = 'suggested' THEN 1 ELSE 0 END)
-             FROM content c
-             JOIN source_segments seg ON seg.id = c.segment_id
-             JOIN sources src ON src.id = seg.source_id
-             WHERE c.case_id = ?1 AND c.review_state <> 'rejected'
+            "SELECT src.id, src.logical_name, src.source_kind, COUNT(c.id),
+                    COALESCE(SUM(CASE WHEN c.id IS NOT NULL AND {CURRENT_HEAD_STATE} IN ('unreviewed','reviewed','verified') THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN c.id IS NOT NULL AND {CURRENT_HEAD_STATE} = 'suggested' THEN 1 ELSE 0 END), 0)
+             FROM sources src
+             LEFT JOIN source_segments seg ON seg.source_id = src.id
+             LEFT JOIN content c
+               ON c.segment_id = seg.id
+              AND c.case_id = src.case_id
+              AND c.review_state <> 'rejected'
+             WHERE src.case_id = ?1
+               AND (c.id IS NOT NULL
+                    OR NOT EXISTS (
+                        SELECT 1
+                        FROM source_segments s2
+                        JOIN content c2 ON c2.segment_id = s2.id
+                        WHERE s2.source_id = src.id
+                    ))
              GROUP BY src.id, src.logical_name, src.source_kind
              ORDER BY src.logical_name, src.id"
         ))?;

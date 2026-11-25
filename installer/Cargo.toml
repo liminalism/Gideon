@@ -1,0 +1,57 @@
+[package]
+name = "gideon-installer"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.94"
+description = "Windows per-user installer and safe uninstaller for Gideon (liminalkit UI)"
+license = "AGPL-3.0-or-later"
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "gideon-installer"
+path = "src/main.rs"
+
+[[bin]]
+name = "gideon-uninstaller"
+path = "src/uninstaller.rs"
+
+[dependencies]
+gideon = { path = "..", features = ["gui-liminal"] }
+liminalkit = { git = "https://github.com/liminalism/liminalkit", rev = "13f83489096373ff26f3acd9f710c6d1f7a99a76" }
+rfd = { git = "https://github.com/liminalism/Lege", rev = "64033c39d0d5c21345fe5a49c43a1807a4fc8892" }
+serde_json = "1.0.149"
+sevenz-rust = "0.6"
+# Fetching the TensorRT runtime at install time: inflating wheel members and
+# checking them against the lock.
+flate2 = "1.1"
+sha2 = "0.10.9"
+
+[target.'cfg(windows)'.dependencies]
+# HTTPS through Windows' own TLS (SChannel) and the system proxy settings, so an
+# office network's certificates and proxy work as they do for the browser.
+ureq = { version = "3.5", default-features = false, features = ["native-tls-no-default", "win-system-proxy"] }
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = "3.23.0"
+
+[build-dependencies]
+ico = "0.6.0"
+winresource = "0.1.34"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+must_use_candidate = "allow"
+too_many_lines = "allow"

@@ -574,6 +574,17 @@ record evidence-intake-project.papercut.while-starting-architecture-planning-kno
     created_at 2026-08-21
 }
 
+record evidence-intake-project.papercut.windows-11-ships-an-old-c-windows-system32/1 : papercut {
+    title "Windows 11 ships an old C:\\Windows\\System32\\onnxruntime.dll (v1.17.1)…"
+    state verified
+    statement """
+        Windows 11 ships an old C:\Windows\System32\onnxruntime.dll (v1.17.1) that takes precedence over PATH, so sherpa-onnx-offline.exe failed with API version [28] mismatch until onnxruntime.dll was placed beside the executable in bin/ rather than runtime/.
+        """
+    observed_at git:3f84c39d3ac500ec2732d87d78ccdd295cbf692c
+    author "antigravity"
+    created_at 2026-11-25
+}
+
 record evidence-intake-project.papercut.workspace-strict-clippy-surfaced-the-new/1 : papercut {
     title "Workspace strict Clippy surfaced the new document crate's missing…"
     state verified

@@ -335,7 +335,8 @@ impl Store {
             "SELECT statement.id, label.id, label.text
              FROM content label
              JOIN content statement ON statement.segment_id = label.segment_id
-             WHERE label.case_id = ?1 AND label.extractor = 'whisperx_diarize'
+             WHERE label.case_id = ?1
+               AND label.extractor IN ('broker_diarize', 'whisperx_diarize')
                AND label.review_state <> 'rejected' AND statement.review_state <> 'rejected'
                AND statement.kind = 'statement' AND statement.id <> label.id
              ORDER BY statement.id, label.id",

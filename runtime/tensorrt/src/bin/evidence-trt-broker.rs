@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
+use evidence_trt::broker::DEFAULT_CPU_RAM_BUDGET;
 use evidence_trt::{Broker, Request, RequestEnvelope, Response, ResultBody};
 
 #[derive(Debug, Parser)]
@@ -22,13 +23,16 @@ enum Command {
         /// Directory whose children are checksum-pinned model packs.
         #[arg(long)]
         models: PathBuf,
-        /// Maximum resident model bytes.
+        /// Maximum resident GPU VRAM bytes (`0` on CPU-only hosts).
         #[arg(long)]
         vram_budget: u64,
-        /// GPU name reported by the packaged native probe.
+        /// Maximum resident CPU RAM bytes for `NativeCpu` packs.
+        #[arg(long, default_value_t = DEFAULT_CPU_RAM_BUDGET)]
+        cpu_ram_budget: u64,
+        /// GPU name reported by the packaged native probe (`none` on CPU-only hosts).
         #[arg(long)]
         gpu: String,
-        /// Packaged `TensorRT` version.
+        /// Packaged `TensorRT` version (`none` on CPU-only hosts).
         #[arg(long)]
         tensorrt_version: String,
         /// Packaged `TensorRT-LLM` version.
@@ -40,18 +44,24 @@ enum Command {
         /// Directory whose children are checksum-pinned model packs.
         #[arg(long)]
         models: PathBuf,
-        /// Maximum resident model bytes.
+        /// Maximum resident GPU VRAM bytes (`0` on CPU-only hosts).
         #[arg(long)]
         vram_budget: u64,
-        /// GPU name reported by the packaged native probe.
+        /// Maximum resident CPU RAM bytes for `NativeCpu` packs.
+        #[arg(long, default_value_t = DEFAULT_CPU_RAM_BUDGET)]
+        cpu_ram_budget: u64,
+        /// GPU name reported by the packaged native probe (`none` on CPU-only hosts).
         #[arg(long)]
         gpu: String,
-        /// Packaged `TensorRT` version.
+        /// Packaged `TensorRT` version (`none` on CPU-only hosts).
         #[arg(long)]
         tensorrt_version: String,
         /// Packaged `TensorRT-LLM` version.
         #[arg(long)]
         tensorrt_llm_version: Option<String>,
+        /// Optional model id(s) to probe; probes every installed pack when omitted.
+        #[arg(long = "model")]
+        only_models: Vec<String>,
     },
     /// Internal framed-protocol fixture used by broker integration tests.
     #[command(hide = true)]
@@ -71,6 +81,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             endpoint,
             models,
             vram_budget,
+            cpu_ram_budget,
             gpu,
             tensorrt_version,
             tensorrt_llm_version,
@@ -79,6 +90,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             broker(
                 &models,
                 vram_budget,
+                cpu_ram_budget,
                 gpu,
                 tensorrt_version,
                 tensorrt_llm_version,
@@ -87,13 +99,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Command::Doctor {
             models,
             vram_budget,
+            cpu_ram_budget,
             gpu,
             tensorrt_version,
             tensorrt_llm_version,
+            only_models,
         } => {
             let mut broker = broker(
                 &models,
                 vram_budget,
+                cpu_ram_budget,
                 gpu,
                 tensorrt_version,
                 tensorrt_llm_version,
@@ -105,21 +120,36 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             else {
                 return Err("could not list verified model packs".into());
             };
-            for (offset, model) in models.iter().enumerate() {
+            let targets: Vec<String> = if only_models.is_empty() {
+                models.iter().map(|m| m.id.clone()).collect()
+            } else {
+                for requested in &only_models {
+                    if !models.iter().any(|m| m.id == *requested) {
+                        return Err(
+                            format!("requested model `{requested}` is not installed").into()
+                        );
+                    }
+                }
+                only_models
+            };
+            for (offset, model_id) in targets.iter().enumerate() {
                 let response = broker.handle(
                     &RequestEnvelope::new(
                         u64::try_from(offset)? + 2,
                         Request::Load {
-                            model: model.id.clone(),
+                            model: model_id.clone(),
                         },
                     ),
                     &[],
                 );
-                if !matches!(response.response, Response::Ok { .. }) {
-                    return Err(format!("model {} failed its worker probe", model.id).into());
+                if let Response::Error { code, message } = response.response {
+                    return Err(format!(
+                        "model {model_id} failed its worker probe ({code}): {message}"
+                    )
+                    .into());
                 }
             }
-            println!("verified and probed {} model pack(s)", models.len());
+            println!("verified and probed {} model pack(s)", targets.len());
         }
         Command::ProtocolFixture => protocol_fixture()?,
     }
@@ -127,14 +157,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn protocol_fixture() -> Result<(), Box<dyn std::error::Error>> {
-    use std::io::{BufReader, BufWriter};
+    use std::io::BufWriter;
 
     use evidence_trt::frame::{read_frame, write_frame};
     use evidence_trt::{OcrLine, Operation, ResponseEnvelope};
 
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    let mut reader = BufReader::new(stdin.lock());
+    let mut reader = stdin.lock();
     let mut writer = BufWriter::new(stdout.lock());
     while let Some((request, _payload)) = read_frame::<_, RequestEnvelope>(&mut reader)? {
         let response = match request.request {
@@ -178,13 +208,15 @@ fn protocol_fixture() -> Result<(), Box<dyn std::error::Error>> {
 fn broker(
     models: &std::path::Path,
     vram_budget: u64,
+    cpu_ram_budget: u64,
     gpu: String,
     tensorrt_version: String,
     tensorrt_llm_version: Option<String>,
 ) -> evidence_trt::Result<Broker> {
-    Broker::discover(
+    Broker::discover_with_cpu_budget(
         models,
         vram_budget,
+        cpu_ram_budget,
         gpu,
         tensorrt_version,
         tensorrt_llm_version,

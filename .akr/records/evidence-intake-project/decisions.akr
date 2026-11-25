@@ -84,6 +84,23 @@ record evidence-intake-project.decision.analyzer-classes-are-disjoint/1 : decisi
     author "GitHub Uploader"
 }
 
+record evidence-intake-project.decision.append-to-identical-source/1 : decision {
+    title "Later passes and background jobs may append new segments onto an identical existing source"
+    state proposed
+    scope [ path "src/intake_drop.rs", path "src/store.rs" ]
+    decision """
+        A later pass or background adapter job may append new segments, content, and derived stills to an already-imported source when `source.id`, `case_id`, `production_id`, `sha256`, and `byte_length` all match exactly and every appended segment and content identifier is new. `Store::commit_intake_result` upserts `source_locations` for the same case, and drop intake registers audio, video, and scanned PDFs immediately with zero placeholder segments before queueing background jobs onto that same `source_id`.
+        """
+    context """
+        Defenders need dropped audio, video, and scanned PDFs to appear and play immediately rather than waiting minutes for transcription or OCR, and later passes (for example enabling GPU OCR or speech weights after initial drop) need to attach extracted segments to existing originals without creating duplicate sources or synthetic placeholder passages in Search and the Review Queue.
+        """
+    consequences """
+        Existing source rows are never mutated and differing hashes, lengths, cases, or reused segment/content identifiers remain refused. Sources can exist with zero segments while background intake runs and cleanly accumulate segments as jobs complete.
+        """
+    resolves [ @evidence-intake-project.ingest.append-to-identical-source-question/1 ]
+    author "dk"
+}
+
 record evidence-intake-project.decision.audio-adapter-native-whisper-engine/1 : decision {
     title "The audio adapter transcribes in process with a feature-gated fork of franken_whisper, not whisper-rs"
     state superseded
@@ -107,6 +124,27 @@ record evidence-intake-project.decision.audio-adapter-native-whisper-engine/1 : 
             NativeWhisperModel::load takes an explicit ggml/gguf path (f16/f32 and Q4_0/Q5_0/Q5_1/Q8_0), so operators' existing whisper.cpp model files keep working and no weight is ever downloaded by the adapter.
             """
     }
+}
+
+record evidence-intake-project.decision.gideon-builds-turboocr-against-recorded-sdks/1 : decision {
+    title "Gideon builds TurboOCR itself against SDKs a setup script prepares and records, and ships whatever its import table needs"
+    state proposed
+    scope [
+        path "scripts/build_windows_installer.ps1",
+        path "scripts/package_windows_tensorrt.ps1",
+        path "scripts/setup_windows_nvidia_sdk.ps1",
+        path "scripts/windows_nvidia_common.ps1"
+    ]
+    decision """
+        The NVIDIA edition's OCR worker (turboocr-text.exe) is compiled by Gideon's own packaging script with CMake and Ninja from the TurboOCR submodule of the pinned Lege commit, against TensorRT, CUDA and OpenCV that scripts/setup_windows_nvidia_sdk.ps1 finds or prepares and records in <sdk root>/windows-nvidia.json. Its runtime DLLs are chosen by walking its PE import table, plus TensorRT's run-time-loaded engine builders. The default NVIDIA installer does not carry TensorRT: it fetches the runtime and the one builder the user's GPU needs from NVIDIA's public pypi.nvidia.com wheel, pinned by a lock written at packaging time; an offline variant still bundles it.
+        """
+    context """
+        TensorRT 11 broke the previous chain, which delegated to Lege's own package_windows_tensorrt.ps1: TRT 11 moves DLLs to bin\, renames everything *_11 and splits the engine builder per SM, while TurboOCR's CMake searches nvinfer_10/nvinfer and Lege's script copies a hardcoded *_10.dll list from lib\ and defaults to one developer's paths (D:\TensorRT, D:\cuda, vcpkg). Fixing that upstream needs commits and a rev bump in two other repositories; passing the import libraries to CMake explicitly makes the build indifferent to the TRT major version without touching them. A hardcoded DLL list also cannot follow a static versus shared OpenCV or a cudart dependency. Rejected: vcpkg OpenCV (slow, many DLLs) and the official opencv_world prebuilt (60 MB DLL); a pinned static core/imgproc/imgcodecs build leaves nothing to ship. TensorRT's SDK zip needs an NVIDIA login, so the setup script finds the user's zip; but NVIDIA serves the same runtime as a public wheel with HTTP range support, which makes an install-time fetch of one GPU's files (354 MB for sm_89) practical where embedding every builder made a 752 MB installer.
+        """
+    consequences """
+        Lege's packaging script is no longer on Gideon's path; Lege still supplies the TurboOCR source and lege-ocr at the one pinned rev. The packaging doctor runs with CUDA, TensorRT and OpenCV removed from PATH, and in download mode on the wheel's own DLLs, which are a different signed build from the SDK zip's. Fetched files must match the lock's size and SHA-256 and are then added to the pack manifest, so the broker's checksum gate covers them; a changed wheel is refused and needs a new installer. The default installer needs the internet once and a R580+ driver; the offline variant does not need the internet. HTTP lives only in gideon-installer, never in the kernel. Packaged programs carry the Visual C++ runtime app-locally because every Rust exe imports VCRUNTIME140.dll.
+        """
+    derived_from [ @evidence-intake-project.inference.windows-package ]
 }
 
 record evidence-intake-project.decision.keyframe-finder-is-an-index/1 : decision {
@@ -248,6 +286,45 @@ record evidence-intake-project.decision.office-layer-around-the-kernel/1 : decis
     }
 }
 
+record evidence-intake-project.decision.overnight-video-scope/1 : decision {
+    title "Scope overnight video processing to modular multi-camera sync, SigLIP2-384 visual finder, and anonymous speaker diarization"
+    state proposed
+    scope [
+        path "adapters/audio/**",
+        path "adapters/protocol/**",
+        path "adapters/video/**",
+        path "runtime/tensorrt/**",
+        path "src/gui/**",
+        path "src/store.rs"
+    ]
+    decision """
+        Overnight video processing is scoped to three modular, explicit, additive passes that run on both CPU and NVIDIA editions, replacing the monolithic three-model overnight tier:
+        1. Multi-Camera Audio Sync: pure-Rust FFT cross-correlation (`adapters/video/src/sync.rs`) across all audio-bearing videos and audio recordings in the selected production (or user-checked subset), searching full overlap rather than a fixed +/-2 minute cap, skipping already-synced or silent pairs, and proposing `temporally_overlaps` edges.
+        2. Visual Finder: one quantized `siglip2-base-patch16-384` ONNX broker pack (~380 MB, Apache-2.0, optional download pack like Parakeet) indexing already-extracted Tier 1 stills into `keyframe_embeddings` for unscored, chronological text-to-frame search.
+        3. Anonymous Speaker Diarization: optional broker pack (`evidence-trt-diarize-worker`, Silero VAD + WeSpeaker ONNX per `audio.speaker-diarization-pack/1`) aligning anonymous `SPEAKER_nn` turns onto audio and video transcripts without overwriting reviewed edits.
+
+        Deterministic BWC mute and sustained-silence-while-video-rolls detection moves into Tier 1 (always-on, pure PCM RMS, zero models). Live YOLO/open-vocabulary bounding-box detection, live per-scene VLM captions, and anonymous within-clip person tracking (`track_n`) are cut from product overnight scope. Existing JSON-import helpers (`detect_from_json`, `describe_from_json`) remain in `evidence-video` only for optional offline or expert interop.
+
+        Delivery sequence: Slice A (zero-model foundation: modular overnight job contract, Tier 1 BWC mute/silence-gap detection, and Multi-Camera Audio Sync in the desktop UI) -> Slice B (SigLIP 2 base 384 Visual Finder) -> Slice C (Anonymous Speaker Diarization).
+        """
+    context """
+        The original `VideoTier::Overnight` required three separate unbuilt GPU neural packs (embeddings, object detector, and VLM captions) in an all-or-nothing job. For public defense discovery review, closed-set YOLO boxes miss defense-critical objects while flooding the review queue, per-scene VLM captions require ~4 GiB VRAM and several seconds per frame only to reduce to coarse tags, and within-clip tracking (`track_n`) adds modest value over visual search while tempting identity drift. Meanwhile, visual text-to-frame search already has SQLite storage and GUI hooks, multi-camera audio FFT sync is already implemented in pure Rust, and anonymous speaker diarization directly helps multi-officer BWC and interrogation transcripts.
+        """
+    consequences """
+        - `AdapterProfile::Video` no longer requires detector or caption models for overnight runs; overnight capabilities are independent additive passes that never re-run Tier 1 scene cutting or ASR.
+        - Operators invoke overnight passes explicitly on a matter, production, or video when a case warrants deep work, keeping Tier 1 fast on every discovery drop.
+        - Both CPU and NVIDIA editions support the full overnight toolset (zero-model sync immediately; Visual Finder and Speaker Diarization via optional SHA-256-verified download packs).
+        - `video.anonymous-tracking-question/1` is resolved as out of scope.
+        """
+    depends_on [
+        @evidence-intake-project.audio.speaker-diarization-pack/1,
+        @evidence-intake-project.decision.keyframe-finder-is-an-index/1,
+        @evidence-intake-project.decision.video-intake-points-never-asserts/1
+    ]
+    resolves [ @evidence-intake-project.video.anonymous-tracking-question/1 ]
+    author "dk"
+}
+
 record evidence-intake-project.decision.painted-window-chrome/1 : decision {
     title "The Windows frontend keeps native buttons and paints its own depth and grouping"
     state proposed
@@ -279,7 +356,7 @@ record evidence-intake-project.decision.painted-window-chrome/1 : decision {
 
 record evidence-intake-project.decision.phonon-2-default-speech-pack/1 : decision {
     title "Phonon-2 is the default speech pack, served as a native CPU worker in the broker"
-    state proposed
+    state superseded
     scope [
         path "adapters/audio/**",
         path "adapters/protocol/**",
@@ -320,6 +397,34 @@ record evidence-intake-project.decision.rename-to-gideon/1 : decision {
     consequences """
         The root Cargo package, library crate, and default CLI binary are `gideon`, and the liminalkit desktop shell is `gideon-desktop`. Historical AKR record keys remain under the `evidence-intake-project` namespace so existing ledger references stay unbroken.
         """
+    author "dk"
+}
+
+record evidence-intake-project.decision.sherpa-parakeet-default-speech-pack/1 : decision {
+    title "Parakeet-TDT-0.6b-v3 via native sherpa-onnx is the default CPU speech pack"
+    state proposed
+    scope [
+        path "adapters/audio/**",
+        path "adapters/protocol/**",
+        path "adapters/video/**",
+        path "installer/**",
+        path "runtime/tensorrt/**",
+        path "scripts/package_windows_tensorrt.ps1"
+    ]
+    decision """
+        The default `transcribe_audio` model pack is `parakeet-tdt-0.6b-v3` (NVIDIA parakeet-tdt-0.6b-v3 int8 ONNX, 25 languages including English and Spanish), served as a `native_cpu` broker worker (`evidence-trt-speech-worker`) driving the official prebuilt Windows `sherpa-onnx-offline` binary. Both CPU and NVIDIA Windows installers ship the broker, speech worker, `sherpa-onnx`, and LGPL `ffmpeg`/`ffprobe`, and fetch the ~640 MB speech weights at install time against a SHA-256 lock (`speech-runtime-lock.json`, with a bundled `-Offline` variant). `evidence-trt-phonon-worker` is retired.
+        """
+    context """
+        fermion-research 0.2.15 (Phonon-2) proved to be a pure-Python wheel requiring torch and transformers, so no installer could ship it. Linking sherpa-onnx directly into Rust hit MSVC CRT mismatches and conflicts with `unsafe_code = "forbid"`, while a `lege-gpu` speech backend cannot run on CPU-only PCs or VMs. Running prebuilt `sherpa-onnx-offline` behind a safe-Rust broker bridge avoids Rust FFI and CRT conflicts, works on every PC immediately, splits long recordings at silences into 15-20 s chunks in one invocation, normalizes quiet chunks, and leaves the broker `transcribe_audio` contract open for a future `lege-gpu` worker pack.
+        """
+    consequences """
+        Every installed copy of Gideon (CPU and NVIDIA) can transcribe audio and video soundtracks offline across 25 languages with no Python runtime. Default installers stay small by downloading SHA-256-verified weights once during Setup, with bundled offline builds available for air-gapped offices.
+        """
+    supersedes [ @evidence-intake-project.decision.phonon-2-default-speech-pack/1 ]
+    supported_by [
+        @evidence-intake-project.audio.lege-gpu-parakeet-fit/1,
+        @evidence-intake-project.audio.phonon-2-pack-needs-python/1
+    ]
     author "dk"
 }
 

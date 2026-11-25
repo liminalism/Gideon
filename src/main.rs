@@ -23,9 +23,10 @@ use serde::Serialize;
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Cli {
-    /// `SQLite` case database.
-    #[arg(long, default_value = "evidence.sqlite", global = true)]
-    database: PathBuf,
+    /// `SQLite` case database. Defaults to `$GIDEON_DATA_DIR/evidence.sqlite`
+    /// when `GIDEON_DATA_DIR` is set, or `./evidence.sqlite` otherwise.
+    #[arg(long, global = true)]
+    database: Option<PathBuf>,
     /// `SQLite` office database. Defaults to `office.sqlite` beside the case
     /// database, which is the file-level shape of the same boundary the two
     /// schemas keep: two databases, no shared transaction, no cross-database
@@ -1999,6 +2000,15 @@ fn reader_stopped_listening(error: &gideon::Error) -> bool {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
+    let database = cli.database.unwrap_or_else(|| {
+        if let Some(dir) = std::env::var_os("GIDEON_DATA_DIR")
+            && !dir.is_empty()
+        {
+            PathBuf::from(dir).join("evidence.sqlite")
+        } else {
+            PathBuf::from("evidence.sqlite")
+        }
+    });
 
     // The office layer is a sibling of the kernel, so an office command is
     // dispatched before the evidence database is opened at all. A defender who
@@ -2007,17 +2017,17 @@ fn run() -> Result<()> {
         let office_database = cli
             .office_database
             .clone()
-            .unwrap_or_else(|| OfficeDesk::beside(&cli.database));
-        return run_office(&cli.database, &office_database, action);
+            .unwrap_or_else(|| OfficeDesk::beside(&database));
+        return run_office(&database, &office_database, action);
     }
 
-    let mut store = Store::open(&cli.database)?;
+    let mut store = Store::open(&database)?;
 
     match cli.command {
         // Handled above, before the evidence database was opened.
         Command::Office { .. } => {}
         Command::Init => {
-            println!("initialized {}", cli.database.display());
+            println!("initialized {}", database.display());
         }
         Command::Seed { fixture } => {
             let fixture = match fixture {
@@ -2354,10 +2364,7 @@ fn read_batch_json(path: &std::path::Path) -> Result<String> {
         return Ok(json);
     }
     fs::read_to_string(path).map_err(|error| {
-        gideon::Error::InvalidFixture(format!(
-            "could not read {}: {error}",
-            path.display()
-        ))
+        gideon::Error::InvalidFixture(format!("could not read {}: {error}", path.display()))
     })
 }
 

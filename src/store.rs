@@ -5,7 +5,7 @@ use std::path::Path;
 
 use evidence_adapter_protocol::{
     ADAPTER_PROTOCOL_VERSION, AdapterEvent, AdapterJobRequest, AdapterProfile,
-    AdapterResultManifest, VideoTier,
+    AdapterResultManifest, DiarizeSegmentRef, DiarizeTarget, EmbedStillCandidate, VideoTier,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -14,18 +14,19 @@ use uuid::Uuid;
 use crate::{
     AnalyzerReport, AuthoredCharge, AuthoredElement, AuthoredElementMapping, AuthoredEntity,
     AuthoredLink, AuthoredProposition, BriefParagraphKind, CaseExport, CaseId, CaseStanding,
-    CaseSummary, ChargeStanding, CollationEntry, CollationGroup, CollationIndex, DecisionBrief,
-    DiscoveryItem, EdgeKind, ElementAssessment, ElementCoverage, ElementRow, ElementStanding,
-    Error, ExportAudience, ExportedProposition, ExportedWorkProduct, IndexedKeyframe,
-    IntakeArtifact, IntakeJob, IntakeJobState, IssueWorkspace, KeyframeHit, KeyframeIndex,
-    LiveDispute, LoadBearingSource, NewIntakeJob, NodeKind, NodeRef, NormalizedBatch,
-    OffenseComparison, OpenGap, OpenedCase, OpenedProduction, Overview, PlacementGap,
-    ProposedAdvocacyItem, ProposedAnnotation, ProposedBrief, ProposedBriefParagraph, ProposedCase,
-    ProposedCharge, ProposedElementMapping, ProposedEntity, ProposedLink, ProposedProduction,
-    ProposedProposition, PropositionEvidence, Result, ReviewDecision, ReviewEvent, ReviewQueueItem,
-    ReviewState, ReviewTarget, SearchHit, SourceAnchorCoverage, SourceLocation, SuggestionKind,
-    SuggestionRun, TimelineEntry, UnsupportedProposition, WitnessStatement, WorkProductVersion,
-    review::transition_allowed, suggest::Finding,
+    CaseSummary, ChargeStanding, CollationEntry, CollationGroup, CollationIndex, ContentKind,
+    DecisionBrief, DiarizeCandidateRow, DiscoveryItem, EdgeKind, ElementAssessment,
+    ElementCoverage, ElementRow, ElementStanding, Error, ExportAudience, ExportedProposition,
+    ExportedWorkProduct, IndexedKeyframe, IntakeArtifact, IntakeJob, IntakeJobState,
+    IssueWorkspace, KeyframeHit, KeyframeIndex, LiveDispute, LoadBearingSource, NewIntakeJob,
+    NodeKind, NodeRef, NormalizedBatch, OffenseComparison, OpenGap, OpenedCase, OpenedProduction,
+    Overview, PlacementGap, ProposedAdvocacyItem, ProposedAnnotation, ProposedBrief,
+    ProposedBriefParagraph, ProposedCase, ProposedCharge, ProposedElementMapping, ProposedEntity,
+    ProposedLink, ProposedProduction, ProposedProposition, PropositionEvidence, Result,
+    ReviewDecision, ReviewEvent, ReviewQueueItem, ReviewState, ReviewTarget, SearchHit,
+    SourceAlignmentSummary, SourceAnchorCoverage, SourceLocation, SuggestionKind, SuggestionRun,
+    SyncCandidateRow, TimelineEntry, UnsupportedProposition, VisualIndexCandidate, VisualSearchHit,
+    WitnessStatement, WorkProductVersion, review::transition_allowed, suggest::Finding,
 };
 
 mod assembly;
@@ -41,7 +42,7 @@ mod packet;
 /// migrations stay additive and re-runnable regardless: a database at any
 /// earlier version — including one written before this stamp existed, which
 /// reads as zero — runs all of them again.
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 
 /// Distinct prepared statements kept compiled per connection.
 ///
@@ -144,6 +145,82 @@ impl Store {
         connection.execute_batch(include_str!("../migrations/0010_intake_jobs.sql"))?;
         connection.execute_batch(include_str!("../migrations/0011_interpretation.sql"))?;
         connection.execute_batch(include_str!("../migrations/0012_edge_vocabulary.sql"))?;
+        Self::migrate_modular_intake_jobs(connection)?;
+        Ok(())
+    }
+
+    /// Relaxes the legacy `UNIQUE(case_id, source_id)` table constraint on
+    /// `intake_jobs` so additive overnight passes (`visual_index`, `diarize`,
+    /// repeatable `audio_sync`) can run after Tier 1 completes, while keeping
+    /// single-flight uniqueness on active `(case_id, source_id, profile)` rows.
+    fn migrate_modular_intake_jobs(connection: &Connection) -> Result<()> {
+        let ddl: Option<String> = connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'intake_jobs'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if ddl.as_deref().is_some_and(|sql| {
+            sql.contains("UNIQUE(case_id, source_id)")
+                || sql.contains("UNIQUE (case_id, source_id)")
+        }) {
+            connection.execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 BEGIN;
+                 CREATE TABLE intake_jobs_modular (
+                     id TEXT PRIMARY KEY,
+                     case_id TEXT NOT NULL REFERENCES cases(id),
+                     production_id TEXT NOT NULL REFERENCES productions(id),
+                     source_id TEXT NOT NULL,
+                     modality TEXT NOT NULL CHECK(modality IN ('document','audio','video')),
+                     profile TEXT NOT NULL,
+                     original_path TEXT NOT NULL,
+                     original_sha256 TEXT NOT NULL CHECK(length(original_sha256) = 64),
+                     original_byte_length INTEGER NOT NULL CHECK(original_byte_length > 0),
+                     logical_name TEXT NOT NULL,
+                     request_json TEXT NOT NULL CHECK(json_valid(request_json)),
+                     artifact_dir TEXT NOT NULL,
+                     state TEXT NOT NULL CHECK(state IN ('queued','running','importing','completed','failed','interrupted')),
+                     attempt INTEGER NOT NULL DEFAULT 1 CHECK(attempt > 0),
+                     stage TEXT,
+                     progress_completed INTEGER CHECK(progress_completed IS NULL OR progress_completed >= 0),
+                     progress_total INTEGER CHECK(progress_total IS NULL OR progress_total >= 0),
+                     message TEXT,
+                     error TEXT,
+                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                     started_at TEXT,
+                     finished_at TEXT
+                 ) STRICT;
+                 INSERT INTO intake_jobs_modular
+                 SELECT id, case_id, production_id, source_id, modality, profile,
+                        original_path, original_sha256, original_byte_length, logical_name,
+                        request_json, artifact_dir, state, attempt, stage,
+                        progress_completed, progress_total, message, error,
+                        created_at, started_at, finished_at
+                 FROM intake_jobs;
+                 DROP TABLE intake_jobs;
+                 ALTER TABLE intake_jobs_modular RENAME TO intake_jobs;
+                 CREATE INDEX IF NOT EXISTS intake_jobs_case_state
+                 ON intake_jobs(case_id, state, created_at, id);
+                 CREATE TRIGGER IF NOT EXISTS intake_jobs_production_same_case_insert
+                 BEFORE INSERT ON intake_jobs
+                 WHEN NOT EXISTS (
+                     SELECT 1 FROM productions p
+                     WHERE p.id = NEW.production_id AND p.case_id = NEW.case_id
+                 )
+                 BEGIN
+                     SELECT RAISE(ABORT, 'intake production must belong to the job case');
+                 END;
+                 COMMIT;
+                 PRAGMA foreign_keys = ON;",
+            )?;
+        }
+        connection.execute_batch(
+            "CREATE UNIQUE INDEX IF NOT EXISTS intake_jobs_active_source_profile
+             ON intake_jobs(case_id, source_id, profile)
+             WHERE state IN ('queued', 'running', 'importing');",
+        )?;
         Ok(())
     }
 
@@ -355,27 +432,114 @@ impl Store {
             request.original_byte_length,
         )?;
         self.require_case(&CaseId(request.case_id.clone()))?;
-        if self.exists(
-            "SELECT 1 FROM sources WHERE case_id = ?1 AND lower(sha256) = lower(?2)",
-            params![request.case_id, request.original_sha256],
-        )? {
-            return Err(Error::AlreadyExists {
-                kind: "source hash",
-                id: request.original_sha256,
-            });
-        }
-        if self.exists(
-            "SELECT 1 FROM intake_jobs
-             WHERE case_id = ?1 AND lower(json_extract(request_json, '$.original_sha256')) = lower(?2)
-               AND state IN ('queued','running','importing','completed')",
-            params![request.case_id, request.original_sha256],
-        )? {
-            return Err(Error::AlreadyExists {
-                kind: "intake job for source hash",
-                id: request.original_sha256,
-            });
-        }
         let (modality, profile) = intake_profile_labels(&request.profile);
+        if let AdapterProfile::VideoSync { sources, .. } = &request.profile {
+            for candidate in sources {
+                verify_file_identity(&candidate.path, &candidate.sha256, candidate.byte_length)?;
+                let held = self.exists(
+                    "SELECT 1 FROM sources WHERE id = ?1 AND case_id = ?2",
+                    params![candidate.source_id, request.case_id],
+                )?;
+                if !held {
+                    return Err(Error::NotFound {
+                        kind: "source",
+                        id: candidate.source_id.clone(),
+                    });
+                }
+            }
+            if self.exists(
+                "SELECT 1 FROM intake_jobs
+                 WHERE case_id = ?1 AND profile = ?2
+                   AND state IN ('queued','running','importing')",
+                params![request.case_id, profile],
+            )? {
+                return Err(Error::AlreadyExists {
+                    kind: "active audio sync job for case",
+                    id: request.case_id,
+                });
+            }
+        } else if let AdapterProfile::VideoEmbed { stills, .. } = &request.profile {
+            for still in stills {
+                verify_file_identity(&still.path, &still.sha256, still.byte_length)?;
+                let held = self.exists(
+                    "SELECT 1 FROM sources WHERE id = ?1 AND case_id = ?2",
+                    params![still.source_id, request.case_id],
+                )?;
+                if !held {
+                    return Err(Error::NotFound {
+                        kind: "derived still source",
+                        id: still.source_id.clone(),
+                    });
+                }
+            }
+            if self.exists(
+                "SELECT 1 FROM intake_jobs
+                 WHERE case_id = ?1 AND profile = ?2
+                   AND state IN ('queued','running','importing')",
+                params![request.case_id, profile],
+            )? {
+                return Err(Error::AlreadyExists {
+                    kind: "active visual indexing job for case",
+                    id: request.case_id,
+                });
+            }
+        } else if let AdapterProfile::AudioDiarize { targets, .. } = &request.profile {
+            for target in targets {
+                verify_file_identity(&target.path, &target.sha256, target.byte_length)?;
+                if !self.exists(
+                    "SELECT 1 FROM sources WHERE id = ?1 AND case_id = ?2",
+                    params![target.source_id, request.case_id],
+                )? {
+                    return Err(Error::InvalidIntake(format!(
+                        "diarize target `{}` does not belong to case `{}`",
+                        target.source_id, request.case_id
+                    )));
+                }
+            }
+            if self.exists(
+                "SELECT 1 FROM intake_jobs
+                 WHERE case_id = ?1 AND profile = ?2
+                   AND state IN ('queued','running','importing')",
+                params![request.case_id, profile],
+            )? {
+                return Err(Error::AlreadyExists {
+                    kind: "active speaker diarization job for case",
+                    id: request.case_id,
+                });
+            }
+        } else {
+            let byte_length = to_sql_integer(request.original_byte_length, "original byte length")?;
+            if self.exists(
+                "SELECT 1 FROM sources
+                 WHERE case_id = ?1
+                   AND lower(sha256) = lower(?2)
+                   AND NOT (id = ?3 AND production_id = ?4 AND byte_length = ?5)",
+                params![
+                    request.case_id,
+                    request.original_sha256,
+                    request.source_id,
+                    request.production_id,
+                    byte_length,
+                ],
+            )? {
+                return Err(Error::AlreadyExists {
+                    kind: "source hash",
+                    id: request.original_sha256,
+                });
+            }
+            if self.exists(
+                "SELECT 1 FROM intake_jobs
+                 WHERE case_id = ?1 AND profile = ?2
+                   AND lower(json_extract(request_json, '$.original_sha256')) = lower(?3)
+                   AND state IN ('queued','running','importing','completed')",
+                params![request.case_id, profile, request.original_sha256],
+            )? {
+                return Err(Error::AlreadyExists {
+                    kind: "intake job for source hash",
+                    id: request.original_sha256,
+                });
+            }
+        }
         let original_path = request
             .original_path
             .to_str()
@@ -406,6 +570,443 @@ impl Store {
             ],
         )?;
         self.intake_job(&request.job_id)
+    }
+
+    /// Lists audio and video sources in a case (optionally filtered to one
+    /// production) that have a registered local path eligible for multi-camera
+    /// audio sync.
+    pub fn sync_candidates(
+        &self,
+        case_id: &CaseId,
+        production_id: Option<&str>,
+    ) -> Result<Vec<SyncCandidateRow>> {
+        self.require_case(case_id)?;
+        let mut statement = self.connection.prepare(
+            "SELECT s.id, s.production_id, p.label, s.logical_name, s.source_kind,
+                    sl.path, s.sha256, s.byte_length
+             FROM sources s
+             JOIN productions p ON p.id = s.production_id
+             JOIN source_locations sl ON sl.source_id = s.id
+             WHERE s.case_id = ?1
+               AND s.source_kind IN ('audio', 'video')
+               AND (?2 IS NULL OR s.production_id = ?2)
+             ORDER BY p.label, s.logical_name, s.id",
+        )?;
+        let rows = statement.query_map(params![case_id.0, production_id], |row| {
+            let byte_length: i64 = row.get(7)?;
+            Ok(SyncCandidateRow {
+                source_id: row.get(0)?,
+                production_id: row.get(1)?,
+                production_label: row.get(2)?,
+                logical_name: row.get(3)?,
+                source_kind: row.get(4)?,
+                path: std::path::PathBuf::from(row.get::<_, String>(5)?),
+                sha256: row.get(6)?,
+                byte_length: u64::try_from(byte_length).unwrap_or_default(),
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Returns all `(source_id, target_id)` pairs in the case that already
+    /// carry a `temporally_overlaps` edge between sources.
+    pub fn existing_sync_pairs(&self, case_id: &CaseId) -> Result<Vec<(String, String)>> {
+        self.require_case(case_id)?;
+        let mut statement = self.connection.prepare(
+            "SELECT source_id, target_id
+             FROM edges
+             WHERE case_id = ?1
+               AND source_kind = 'source'
+               AND target_kind = 'source'
+               AND relation = 'temporally_overlaps'
+             ORDER BY source_id, target_id",
+        )?;
+        let rows = statement.query_map([&case_id.0], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Returns all `temporally_overlaps` source alignments touching `source_id`.
+    pub fn source_sync_alignments(
+        &self,
+        case_id: &CaseId,
+        source_id: &str,
+    ) -> Result<Vec<SourceAlignmentSummary>> {
+        self.require_case(case_id)?;
+        let mut statement = self.connection.prepare(
+            "SELECT e.id,
+                    CASE WHEN e.source_id = ?2 THEN e.target_id ELSE e.source_id END AS partner_id,
+                    partner.logical_name,
+                    e.created_by,
+                    COALESCE(e.rationale, ''),
+                    e.review_state
+             FROM edges e
+             JOIN sources partner
+               ON partner.id = CASE WHEN e.source_id = ?2 THEN e.target_id ELSE e.source_id END
+              AND partner.case_id = e.case_id
+             WHERE e.case_id = ?1
+               AND e.source_kind = 'source'
+               AND e.target_kind = 'source'
+               AND e.relation = 'temporally_overlaps'
+               AND (e.source_id = ?2 OR e.target_id = ?2)
+               AND e.review_state <> 'rejected'
+             ORDER BY partner.logical_name, e.id",
+        )?;
+        let rows = statement.query_map(params![case_id.0, source_id], |row| {
+            Ok(SourceAlignmentSummary {
+                edge_id: row.get(0)?,
+                partner_source_id: row.get(1)?,
+                partner_name: row.get(2)?,
+                extractor: row.get(3)?,
+                rationale: row.get(4)?,
+                review_state: row.get(5)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Summarizes every video source in the case (optionally scoped to one
+    /// production) along with its retained Tier 1 still count and how many
+    /// stills are already indexed in `keyframe_embeddings` for `model`.
+    pub fn visual_index_candidates(
+        &self,
+        case_id: &CaseId,
+        model: &str,
+        production_id: Option<&str>,
+    ) -> Result<Vec<VisualIndexCandidate>> {
+        self.require_case(case_id)?;
+        let mut statement = self.connection.prepare(
+            "SELECT v.id, v.production_id, p.label, v.logical_name,
+                    COUNT(DISTINCT sl.source_id) AS total_stills,
+                    COUNT(DISTINCT ke.source_id) AS indexed_stills
+             FROM sources v
+             JOIN productions p ON p.id = v.production_id
+             LEFT JOIN edges der
+               ON der.case_id = v.case_id
+              AND der.relation = 'derived_from'
+              AND der.source_kind = 'source'
+              AND der.target_kind = 'source'
+              AND der.target_id = v.id
+              AND der.review_state <> 'rejected'
+             LEFT JOIN source_locations sl
+               ON sl.source_id = der.source_id
+              AND sl.case_id = v.case_id
+             LEFT JOIN keyframe_embeddings ke
+               ON ke.source_id = sl.source_id
+              AND ke.case_id = v.case_id
+              AND ke.model = ?2
+             WHERE v.case_id = ?1
+               AND v.source_kind = 'video'
+               AND (?3 IS NULL OR v.production_id = ?3)
+             GROUP BY v.id, v.production_id, p.label, v.logical_name
+             ORDER BY p.label, v.logical_name, v.id",
+        )?;
+        let rows = statement.query_map(params![case_id.0, model, production_id], |row| {
+            let total = u32::try_from(row.get::<_, i64>(4)?).unwrap_or_default();
+            let indexed = u32::try_from(row.get::<_, i64>(5)?).unwrap_or_default();
+            Ok(VisualIndexCandidate {
+                video_source_id: row.get(0)?,
+                production_id: row.get(1)?,
+                production_label: row.get(2)?,
+                logical_name: row.get(3)?,
+                total_stills: total,
+                indexed_stills: indexed,
+                unindexed_stills: total.saturating_sub(indexed),
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Returns all retained derived still JPEGs belonging to `video_source_ids`
+    /// (or all videos in the case when `video_source_ids` is empty) that do not
+    /// yet have a `keyframe_embeddings` vector for `model`.
+    pub fn unindexed_stills(
+        &self,
+        case_id: &CaseId,
+        model: &str,
+        video_source_ids: &[String],
+    ) -> Result<Vec<EmbedStillCandidate>> {
+        self.require_case(case_id)?;
+        let wanted: HashSet<&str> = video_source_ids.iter().map(String::as_str).collect();
+        let mut statement = self.connection.prepare(
+            "SELECT still.id, sl.path, still.sha256, still.byte_length, der.target_id
+             FROM edges der
+             JOIN sources still ON still.id = der.source_id AND still.case_id = der.case_id
+             JOIN source_locations sl ON sl.source_id = still.id AND sl.case_id = der.case_id
+             LEFT JOIN keyframe_embeddings ke
+               ON ke.source_id = still.id AND ke.case_id = der.case_id AND ke.model = ?2
+             WHERE der.case_id = ?1
+               AND der.relation = 'derived_from'
+               AND der.source_kind = 'source'
+               AND der.target_kind = 'source'
+               AND der.review_state <> 'rejected'
+               AND ke.source_id IS NULL
+             ORDER BY der.target_id, still.id",
+        )?;
+        let mut out = Vec::new();
+        let rows = statement.query_map(params![case_id.0, model], |row| {
+            let byte_length = u64::try_from(row.get::<_, i64>(3)?).unwrap_or_default();
+            let video_id: String = row.get(4)?;
+            Ok((
+                video_id,
+                EmbedStillCandidate {
+                    source_id: row.get(0)?,
+                    path: std::path::PathBuf::from(row.get::<_, String>(1)?),
+                    sha256: row.get(2)?,
+                    byte_length,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (video_id, candidate) = row?;
+            if wanted.is_empty() || wanted.contains(video_id.as_str()) {
+                out.push(candidate);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Enriches chronological, unscored [`KeyframeHit`] rows with their parent
+    /// video source id, local still JPEG path, and original timeline timestamps
+    /// for inline desktop preview.
+    pub fn enrich_keyframe_hits(
+        &self,
+        case_id: &CaseId,
+        hits: Vec<KeyframeHit>,
+    ) -> Result<Vec<VisualSearchHit>> {
+        type HitMetaRow = (String, Option<String>, Option<i64>, Option<i64>);
+        self.require_case(case_id)?;
+        let mut lookup = self.connection.prepare(
+            "SELECT der.target_id, sl.path, seg.start_ms, seg.end_ms
+             FROM edges der
+             LEFT JOIN source_locations sl
+               ON sl.source_id = der.source_id AND sl.case_id = der.case_id
+             LEFT JOIN source_segments seg
+               ON seg.source_id = der.source_id
+             WHERE der.case_id = ?1
+               AND der.source_kind = 'source'
+               AND der.source_id = ?2
+               AND der.relation = 'derived_from'
+               AND der.target_kind = 'source'
+             LIMIT 1",
+        )?;
+        let mut out = Vec::with_capacity(hits.len());
+        for hit in hits {
+            let meta: Option<HitMetaRow> = lookup
+                .query_row(params![case_id.0, hit.source_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })
+                .optional()?;
+            let (video_source_id, still_path, start_ms, end_ms) = match meta {
+                Some((vid, path, start, end)) => (
+                    vid,
+                    path.map(std::path::PathBuf::from),
+                    start.and_then(|v| u64::try_from(v).ok()),
+                    end.and_then(|v| u64::try_from(v).ok()),
+                ),
+                None => (String::new(), None, None, None),
+            };
+            out.push(VisualSearchHit {
+                hit,
+                video_source_id,
+                still_path,
+                start_ms,
+                end_ms,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Lists audio and video recordings in a case (optionally filtered to one
+    /// production) that have timed transcript statements and a registered local
+    /// file path eligible for anonymous speaker diarization.
+    pub fn diarize_candidates(
+        &self,
+        case_id: &CaseId,
+        production_id: Option<&str>,
+    ) -> Result<Vec<DiarizeCandidateRow>> {
+        self.require_case(case_id)?;
+        let mut statement = self.connection.prepare(
+            "SELECT s.id,
+                    s.production_id,
+                    p.label,
+                    s.logical_name,
+                    s.source_kind,
+                    COUNT(DISTINCT stmt.id) AS statement_count,
+                    COUNT(DISTINCT CASE
+                        WHEN EXISTS (
+                            SELECT 1 FROM content obs
+                            WHERE obs.segment_id = seg.id
+                              AND obs.case_id = s.case_id
+                              AND obs.kind = 'observation'
+                              AND obs.extractor IN ('broker_diarize', 'whisperx_diarize')
+                              AND obs.review_state <> 'rejected'
+                        ) THEN stmt.id
+                    END) AS diarized_count
+             FROM sources s
+             JOIN productions p ON p.id = s.production_id
+             JOIN source_locations sl ON sl.source_id = s.id AND sl.case_id = s.case_id
+             JOIN source_segments seg ON seg.source_id = s.id
+             JOIN content stmt
+               ON stmt.segment_id = seg.id
+              AND stmt.case_id = s.case_id
+              AND stmt.kind = 'statement'
+              AND stmt.review_state <> 'rejected'
+             WHERE s.case_id = ?1
+               AND s.source_kind IN ('audio', 'video')
+               AND seg.start_ms IS NOT NULL
+               AND seg.end_ms IS NOT NULL
+               AND seg.end_ms > seg.start_ms
+               AND (?2 IS NULL OR s.production_id = ?2)
+             GROUP BY s.id, s.production_id, p.label, s.logical_name, s.source_kind
+             ORDER BY p.label, s.logical_name, s.id",
+        )?;
+        let rows = statement.query_map(params![case_id.0, production_id], |row| {
+            let statement_count = u32::try_from(row.get::<_, i64>(5)?).unwrap_or_default();
+            let diarized_count = u32::try_from(row.get::<_, i64>(6)?).unwrap_or_default();
+            Ok(DiarizeCandidateRow {
+                source_id: row.get(0)?,
+                production_id: row.get(1)?,
+                production_label: row.get(2)?,
+                logical_name: row.get(3)?,
+                source_kind: row.get(4)?,
+                statement_count,
+                diarized_count,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Builds [`DiarizeTarget`] payloads for audio/video recordings in `source_ids`
+    /// (or all eligible recordings in the case when `source_ids` is empty),
+    /// containing only timed statement segments that do not yet carry a
+    /// diarization observation.
+    pub fn diarize_targets(
+        &self,
+        case_id: &CaseId,
+        source_ids: &[String],
+    ) -> Result<Vec<DiarizeTarget>> {
+        self.require_case(case_id)?;
+        let wanted: HashSet<&str> = source_ids.iter().map(String::as_str).collect();
+        let mut src_stmt = self.connection.prepare(
+            "SELECT s.id, s.production_id, sl.path, s.sha256, s.byte_length,
+                    s.logical_name, s.source_kind
+             FROM sources s
+             JOIN source_locations sl ON sl.source_id = s.id AND sl.case_id = s.case_id
+             WHERE s.case_id = ?1
+               AND s.source_kind IN ('audio', 'video')
+             ORDER BY s.logical_name, s.id",
+        )?;
+        let mut seg_stmt = self.connection.prepare(
+            "SELECT seg.id, stmt.id, seg.locator, seg.start_ms, seg.end_ms
+             FROM source_segments seg
+             JOIN content stmt
+               ON stmt.segment_id = seg.id
+              AND stmt.case_id = ?1
+              AND stmt.kind = 'statement'
+              AND stmt.review_state <> 'rejected'
+             WHERE seg.source_id = ?2
+               AND seg.start_ms IS NOT NULL
+               AND seg.end_ms IS NOT NULL
+               AND seg.end_ms > seg.start_ms
+               AND NOT EXISTS (
+                   SELECT 1 FROM content obs
+                   WHERE obs.segment_id = seg.id
+                     AND obs.case_id = ?1
+                     AND obs.kind = 'observation'
+                     AND obs.extractor IN ('broker_diarize', 'whisperx_diarize')
+                     AND obs.review_state <> 'rejected'
+               )
+             ORDER BY seg.start_ms, seg.end_ms, seg.id, stmt.id",
+        )?;
+        let source_rows = src_stmt
+            .query_map([&case_id.0], |row| {
+                let byte_length = u64::try_from(row.get::<_, i64>(4)?).unwrap_or_default();
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    std::path::PathBuf::from(row.get::<_, String>(2)?),
+                    row.get::<_, String>(3)?,
+                    byte_length,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        let mut targets = Vec::new();
+        for (source_id, production_id, path, sha256, byte_length, logical_name, source_kind) in
+            source_rows
+        {
+            if !wanted.is_empty() && !wanted.contains(source_id.as_str()) {
+                continue;
+            }
+            let segments = seg_stmt
+                .query_map(params![case_id.0, source_id], |row| {
+                    Ok(DiarizeSegmentRef {
+                        segment_id: row.get(0)?,
+                        statement_content_id: row.get(1)?,
+                        locator: row.get(2)?,
+                        start_ms: u64::try_from(row.get::<_, i64>(3)?).unwrap_or_default(),
+                        end_ms: u64::try_from(row.get::<_, i64>(4)?).unwrap_or_default(),
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            if !segments.is_empty() {
+                targets.push(DiarizeTarget {
+                    source_id,
+                    production_id,
+                    path,
+                    sha256,
+                    byte_length,
+                    logical_name,
+                    source_kind,
+                    segments,
+                });
+            }
+        }
+        Ok(targets)
+    }
+
+    /// Returns a map of `statement_content_id -> "SPEAKER_nn"` for non-rejected
+    /// anonymous diarization observations linked by `speaker_candidate` edges
+    /// on `source_id`.
+    pub fn source_speaker_candidates(
+        &self,
+        case_id: &CaseId,
+        source_id: &str,
+    ) -> Result<HashMap<String, String>> {
+        self.require_case(case_id)?;
+        let mut statement = self.connection.prepare(
+            "SELECT e.source_id, obs.text
+             FROM edges e
+             JOIN content obs ON obs.id = e.target_id AND obs.case_id = e.case_id
+             JOIN source_segments seg ON seg.id = obs.segment_id
+             WHERE e.case_id = ?1
+               AND seg.source_id = ?2
+               AND e.relation = 'speaker_candidate'
+               AND e.source_kind = 'content'
+               AND e.target_kind = 'content'
+               AND e.review_state <> 'rejected'
+               AND obs.review_state <> 'rejected'
+               AND obs.extractor IN ('broker_diarize', 'whisperx_diarize')
+             ORDER BY e.id",
+        )?;
+        let mut map = HashMap::new();
+        let rows = statement.query_map(params![case_id.0, source_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (stmt_id, text) = row?;
+            if let Some(label) = extract_anonymous_speaker_label(&text) {
+                map.entry(stmt_id).or_insert(label);
+            }
+        }
+        Ok(map)
     }
 
     /// Return one intake job by identifier.
@@ -578,58 +1179,160 @@ impl Store {
                 batch.case_id, request.case_id
             )));
         }
-        validate_batch(&batch)?;
-        self.refuse_cross_case_batch(&batch)?;
-        let original = batch
-            .sources
-            .iter()
-            .find(|source| source.id == request.source_id)
-            .ok_or_else(|| {
-                Error::InvalidIntake(format!(
-                    "result does not contain requested source `{}`",
-                    request.source_id
-                ))
-            })?;
-        if original.production_id != request.production_id
-            || !original
-                .sha256
-                .eq_ignore_ascii_case(&request.original_sha256)
-            || original.byte_length != request.original_byte_length
+        if request.profile.is_index_only()
+            || (request.profile.is_additive_diarize()
+                && batch.sources.is_empty()
+                && batch.edges.is_empty())
         {
-            return Err(Error::InvalidIntake(
-                "result changed the requested production or original identity".to_owned(),
-            ));
+            self.require_case(&batch.case_id)?;
+        } else {
+            validate_batch(&batch)?;
+            self.refuse_cross_case_batch(&batch)?;
         }
-
-        let locations = manifest
-            .source_locations
-            .iter()
-            .map(|location| (location.source_id.as_str(), location))
-            .collect::<HashMap<_, _>>();
-        for source in &batch.sources {
-            let location = locations.get(source.id.as_str()).ok_or_else(|| {
-                Error::InvalidIntake(format!(
-                    "result does not retain a location for source `{}`",
-                    source.id
-                ))
-            })?;
-            if !source.sha256.eq_ignore_ascii_case(&location.sha256)
-                || source.byte_length != location.byte_length
-            {
-                return Err(Error::InvalidIntake(format!(
-                    "location identity does not match source `{}`",
-                    source.id
-                )));
+        if let AdapterProfile::VideoSync { sources, .. } = &request.profile {
+            if !batch.sources.is_empty() {
+                return Err(Error::InvalidIntake(
+                    "audio sync result must not introduce new sources".to_owned(),
+                ));
             }
-            verify_file_identity(&location.path, &location.sha256, location.byte_length)?;
-        }
-        let original_location = locations.get(request.source_id.as_str()).ok_or_else(|| {
-            Error::InvalidIntake("requested source location is missing".to_owned())
-        })?;
-        if original_location.path.canonicalize()? != request.original_path.canonicalize()? {
-            return Err(Error::InvalidIntake(
-                "adapter changed the referenced original path".to_owned(),
-            ));
+            let allowed: HashSet<&str> = sources
+                .iter()
+                .map(|candidate| candidate.source_id.as_str())
+                .collect();
+            for edge in &batch.edges {
+                if edge.relation != EdgeKind::TemporallyOverlaps
+                    || edge.from_kind != NodeKind::Source
+                    || edge.to_kind != NodeKind::Source
+                {
+                    return Err(Error::InvalidIntake(
+                        "audio sync result may only emit source temporally_overlaps edges"
+                            .to_owned(),
+                    ));
+                }
+                if !allowed.contains(edge.from_id.as_str())
+                    || !allowed.contains(edge.to_id.as_str())
+                {
+                    return Err(Error::InvalidIntake(format!(
+                        "audio sync edge `{}` references a source outside the requested candidates",
+                        edge.id
+                    )));
+                }
+            }
+        } else if let AdapterProfile::VideoEmbed { .. } = &request.profile {
+            if !batch.sources.is_empty() || !batch.edges.is_empty() {
+                return Err(Error::InvalidIntake(
+                    "visual indexing result must not introduce sources or edges".to_owned(),
+                ));
+            }
+        } else if let AdapterProfile::AudioDiarize { targets, .. } = &request.profile {
+            let target_map: HashMap<&str, &DiarizeTarget> = targets
+                .iter()
+                .map(|target| (target.source_id.as_str(), target))
+                .collect();
+            let mut allowed_statements: HashSet<&str> = HashSet::new();
+            let mut new_obs_ids: HashSet<&str> = HashSet::new();
+            for source in &batch.sources {
+                let target = target_map.get(source.id.as_str()).ok_or_else(|| {
+                    Error::InvalidIntake(format!(
+                        "diarization result references undeclared source `{}`",
+                        source.id
+                    ))
+                })?;
+                let allowed_segs: HashSet<&str> = target
+                    .segments
+                    .iter()
+                    .map(|seg| seg.segment_id.as_str())
+                    .collect();
+                for seg_ref in &target.segments {
+                    allowed_statements.insert(seg_ref.statement_content_id.as_str());
+                }
+                for segment in &source.segments {
+                    if !allowed_segs.contains(segment.id.as_str()) {
+                        return Err(Error::InvalidIntake(format!(
+                            "diarization result references undeclared segment `{}`",
+                            segment.id
+                        )));
+                    }
+                    for content in &segment.content {
+                        if content.kind != ContentKind::Observation
+                            || content.extraction.extractor != "broker_diarize"
+                            || content.speaker_entity_id.is_some()
+                            || content.extraction.review_state != ReviewState::Suggested
+                        {
+                            return Err(Error::InvalidIntake(format!(
+                                "diarization content `{}` violates anonymous suggested observation rules",
+                                content.id
+                            )));
+                        }
+                        new_obs_ids.insert(content.id.as_str());
+                    }
+                }
+            }
+            for edge in &batch.edges {
+                if edge.relation != EdgeKind::SpeakerCandidate
+                    || edge.from_kind != NodeKind::Content
+                    || edge.to_kind != NodeKind::Content
+                    || !allowed_statements.contains(edge.from_id.as_str())
+                    || !new_obs_ids.contains(edge.to_id.as_str())
+                {
+                    return Err(Error::InvalidIntake(format!(
+                        "diarization edge `{}` is outside the declared speaker_candidate scope",
+                        edge.id
+                    )));
+                }
+            }
+        } else {
+            let original = batch
+                .sources
+                .iter()
+                .find(|source| source.id == request.source_id)
+                .ok_or_else(|| {
+                    Error::InvalidIntake(format!(
+                        "result does not contain requested source `{}`",
+                        request.source_id
+                    ))
+                })?;
+            if original.production_id != request.production_id
+                || !original
+                    .sha256
+                    .eq_ignore_ascii_case(&request.original_sha256)
+                || original.byte_length != request.original_byte_length
+            {
+                return Err(Error::InvalidIntake(
+                    "result changed the requested production or original identity".to_owned(),
+                ));
+            }
+
+            let locations = manifest
+                .source_locations
+                .iter()
+                .map(|location| (location.source_id.as_str(), location))
+                .collect::<HashMap<_, _>>();
+            for source in &batch.sources {
+                let location = locations.get(source.id.as_str()).ok_or_else(|| {
+                    Error::InvalidIntake(format!(
+                        "result does not retain a location for source `{}`",
+                        source.id
+                    ))
+                })?;
+                if !source.sha256.eq_ignore_ascii_case(&location.sha256)
+                    || source.byte_length != location.byte_length
+                {
+                    return Err(Error::InvalidIntake(format!(
+                        "location identity does not match source `{}`",
+                        source.id
+                    )));
+                }
+                verify_file_identity(&location.path, &location.sha256, location.byte_length)?;
+            }
+            let original_location = locations.get(request.source_id.as_str()).ok_or_else(|| {
+                Error::InvalidIntake("requested source location is missing".to_owned())
+            })?;
+            if original_location.path.canonicalize()? != request.original_path.canonicalize()? {
+                return Err(Error::InvalidIntake(
+                    "adapter changed the referenced original path".to_owned(),
+                ));
+            }
         }
 
         for artifact in &manifest.artifacts {
@@ -652,10 +1355,29 @@ impl Store {
                 ));
             }
             Self::validate_keyframe_index(index)?;
+            if let AdapterProfile::VideoEmbed { stills, .. } = &request.profile {
+                let allowed: HashSet<&str> = stills.iter().map(|s| s.source_id.as_str()).collect();
+                for entry in &index.embeddings {
+                    if !allowed.contains(entry.source_id.as_str()) {
+                        return Err(Error::InvalidIntake(format!(
+                            "visual index entry `{}` was not in the requested stills",
+                            entry.source_id
+                        )));
+                    }
+                }
+            }
+        } else if request.profile.is_index_only() {
+            return Err(Error::InvalidIntake(
+                "visual indexing job produced no keyframe index".to_owned(),
+            ));
         }
 
         let transaction = self.connection.transaction()?;
-        Self::import_normalized_tx(&transaction, &batch)?;
+        if request.profile.is_additive_diarize() {
+            Self::import_additive_diarization_tx(&transaction, &batch)?;
+        } else if !request.profile.is_index_only() {
+            Self::import_normalized_tx(&transaction, &batch)?;
+        }
         if let Some(index) = &keyframes {
             Self::index_keyframes_tx(&transaction, index)?;
         }
@@ -663,11 +1385,21 @@ impl Store {
             let path = location.path.to_str().ok_or_else(|| {
                 Error::InvalidIntake("source location path is not Unicode".to_owned())
             })?;
-            transaction.execute(
+            let changed = transaction.execute(
                 "INSERT INTO source_locations(source_id, case_id, path, last_verified_at)
-                 VALUES (?1, ?2, ?3, CURRENT_TIMESTAMP)",
+                 VALUES (?1, ?2, ?3, CURRENT_TIMESTAMP)
+                 ON CONFLICT(source_id) DO UPDATE SET
+                     path = excluded.path,
+                     last_verified_at = CURRENT_TIMESTAMP
+                 WHERE source_locations.case_id = excluded.case_id",
                 params![location.source_id, request.case_id, path],
             )?;
+            if changed != 1 {
+                return Err(Error::InvalidIntake(format!(
+                    "source location `{}` belongs to a different case",
+                    location.source_id
+                )));
+            }
         }
         for artifact in &manifest.artifacts {
             let path = artifact
@@ -779,6 +1511,45 @@ impl Store {
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Into::into)
+    }
+
+    /// Looks up `(production_id, logical_name, source_kind, sha256, byte_length)` for one source.
+    pub fn source_identity(
+        &self,
+        case_id: &CaseId,
+        source_id: &str,
+    ) -> Result<(String, String, crate::SourceKind, String, u64)> {
+        self.require_case(case_id)?;
+        let row = self
+            .connection
+            .query_row(
+                "SELECT production_id, logical_name, source_kind, sha256, byte_length
+                 FROM sources
+                 WHERE id = ?1 AND case_id = ?2",
+                params![source_id, case_id.0],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| Error::NotFound {
+                kind: "source",
+                id: source_id.to_owned(),
+            })?;
+        let kind = match row.2.as_str() {
+            "document" => crate::SourceKind::Document,
+            "audio" => crate::SourceKind::Audio,
+            "video" => crate::SourceKind::Video,
+            _ => crate::SourceKind::Other,
+        };
+        let byte_length = u64::try_from(row.4).unwrap_or(0);
+        Ok((row.0, row.1, kind, row.3, byte_length))
     }
 
     /// Return the current path for an imported source.
@@ -1041,6 +1812,84 @@ impl Store {
             Self::import_edges(transaction, batch)?;
         }
 
+        Ok(())
+    }
+
+    /// Appends `broker_diarize` observation rows onto already-existing
+    /// `source_segments` without altering existing statements or human-reviewed
+    /// interpretations, then inserts the proposed `speaker_candidate` edges.
+    fn import_additive_diarization_tx(
+        transaction: &rusqlite::Transaction<'_>,
+        batch: &NormalizedBatch,
+    ) -> Result<()> {
+        let mut check_segment = transaction
+            .prepare_cached("SELECT 1 FROM source_segments WHERE id = ?1 AND source_id = ?2")?;
+        let mut existing_content =
+            transaction.prepare_cached("SELECT 1 FROM content WHERE id = ?1")?;
+        let mut insert_content = transaction.prepare_cached(
+            "INSERT INTO content
+               (id, case_id, segment_id, kind, text, speaker_entity_id,
+                attributed_to_entity_id, parent_content_id, raw_time,
+                content_created_at, asserted_time, normalized_start, normalized_end, time_basis,
+                location_text, extractor, extractor_version, machine_generated,
+                extractor_confidence, review_state)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+        )?;
+        for source in &batch.sources {
+            for segment in &source.segments {
+                if check_segment
+                    .query_row(params![segment.id, source.id], |_| Ok(()))
+                    .optional()?
+                    .is_none()
+                {
+                    return Err(Error::InvalidIntake(format!(
+                        "diarization target segment `{}` does not exist on source `{}`",
+                        segment.id, source.id
+                    )));
+                }
+                for content in &segment.content {
+                    if existing_content
+                        .query_row([&content.id], |_| Ok(()))
+                        .optional()?
+                        .is_some()
+                    {
+                        return Err(Error::AlreadyExists {
+                            kind: "content",
+                            id: content.id.clone(),
+                        });
+                    }
+                    insert_content.execute(params![
+                        content.id,
+                        batch.case_id.0,
+                        segment.id,
+                        content.kind.as_str(),
+                        content.text,
+                        content.speaker_entity_id,
+                        content.attributed_to_entity_id,
+                        content.parent_content_id,
+                        content.raw_time,
+                        content.content_created_at,
+                        content.asserted_time,
+                        content.normalized_start,
+                        content.normalized_end,
+                        content.time_basis,
+                        content.location_text,
+                        content.extraction.extractor,
+                        content.extraction.version,
+                        content.extraction.machine_generated,
+                        content.extraction.confidence,
+                        content.extraction.review_state.as_str(),
+                    ])?;
+                }
+            }
+        }
+        drop(insert_content);
+        drop(existing_content);
+        drop(check_segment);
+        if !batch.edges.is_empty() {
+            Self::import_edges(transaction, batch)?;
+        }
         Ok(())
     }
 
@@ -4961,7 +5810,20 @@ fn intake_profile_labels(profile: &AdapterProfile) -> (&'static str, &'static st
             tier: VideoTier::Overnight,
             ..
         } => ("video", "overnight"),
+        AdapterProfile::VideoSync { .. } => ("video", "audio_sync"),
+        AdapterProfile::VideoEmbed { .. } => ("video", "visual_index"),
+        AdapterProfile::AudioDiarize { .. } => ("audio", "diarize"),
     }
+}
+
+fn extract_anonymous_speaker_label(text: &str) -> Option<String> {
+    text.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .find(|token| {
+            token.strip_prefix("SPEAKER_").is_some_and(|digits| {
+                !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+            })
+        })
+        .map(str::to_owned)
 }
 
 fn map_intake_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<IntakeJob> {

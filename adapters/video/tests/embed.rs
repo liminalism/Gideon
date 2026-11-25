@@ -4,13 +4,13 @@
 
 use std::path::PathBuf;
 
-use gideon::CaseId;
-use gideon::TemporalRelation;
 use evidence_video::{
     EXTRACTOR_EMBED, EmbeddingBackend, EmbeddingDocument, JsonEmbeddingBackend, Keyframe,
     QueryEmbedding, Scene, SceneAnalysis, StillEmbedding, VideoIdentity, embed_from_document,
     embed_keyframes,
 };
+use gideon::CaseId;
+use gideon::TemporalRelation;
 
 fn identity(case_id: CaseId) -> VideoIdentity {
     VideoIdentity {

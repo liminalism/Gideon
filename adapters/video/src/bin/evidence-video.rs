@@ -7,20 +7,22 @@ use std::path::{Path, PathBuf};
 use clap::{Parser, Subcommand, ValueEnum};
 use evidence_adapter_protocol::{
     ADAPTER_PROTOCOL_VERSION, AdapterArtifact, AdapterEvent, AdapterEventKind, AdapterJobRequest,
-    AdapterProfile, AdapterResultManifest, AdapterSourceLocation, DEFAULT_SPEECH_MODEL,
+    AdapterProfile, AdapterResultManifest, AdapterSourceLocation, DEFAULT_DIARIZATION_MODEL,
+    DEFAULT_EMBED_MODEL, DEFAULT_SPEECH_MODEL, EmbedStillCandidate, SyncCandidate,
     TemporalRelationArg, VideoTier,
 };
-use evidence_audio::TrtSpeechBackend;
-use gideon::NormalizedBatch;
-use gideon::{CaseId, Store, TemporalRelation};
+use evidence_audio::{
+    DiarizationBackend, JsonFileDiarizeBackend, TrtDiarizeBackend, TrtSpeechBackend,
+};
 use evidence_video::{
     CaptionInput, ClockInput, DEFAULT_GAP_MS, DEFAULT_PROMPT, DEFAULT_SAMPLE_DEDUP_MS,
-    DEFAULT_SAMPLE_GAP_MS, DEFAULT_THRESHOLD, DetectionInput, EmbeddingBackend,
-    JsonEmbeddingBackend, SceneRequest, SoundtrackInput, SyncOptions, SyncPair, SyncSide,
-    TrtCaptionBackend, TrtClockBackend, TrtEmbeddingBackend, TrtVisionBackend, analyze,
-    analyze_and_embed, cut_scenes, describe_from_json, describe_scenes, detect_from_json,
-    detect_objects, embed_from_json, embed_scenes, sync_pair,
+    DEFAULT_SAMPLE_GAP_MS, DEFAULT_THRESHOLD, DetectionInput, EXTRACTOR_EMBED, EmbeddingBackend,
+    JsonEmbeddingBackend, SceneRequest, SoundtrackInput, SoundtrackOptions, SyncOptions, SyncPair,
+    SyncSide, TrtCaptionBackend, TrtClockBackend, TrtEmbeddingBackend, TrtVisionBackend, analyze,
+    analyze_and_embed_with_options, cut_scenes, describe_from_json, describe_scenes,
+    detect_from_json, detect_objects, embed_from_json, embed_scenes, sync_group, sync_pair,
 };
+use gideon::{CaseId, IndexedKeyframe, KeyframeIndex, NormalizedBatch, Store, TemporalRelation};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -273,15 +275,27 @@ enum Command {
         /// Transcribe the soundtrack with the broker's speech model.
         #[arg(long)]
         transcribe: bool,
-        /// Checksum-pinned speech model-pack identifier. Phonon-2 is the default.
+        /// Checksum-pinned speech model-pack identifier. `parakeet-tdt-0.6b-v3` is the default.
         #[arg(long, default_value = DEFAULT_SPEECH_MODEL, alias = "whisper-model")]
         speech_model: String,
         /// Immutable speech model export revision.
         #[arg(long, alias = "whisper-revision")]
         speech_revision: Option<String>,
-        /// Optional language hint for the speech model. Phonon-2 is English-only.
+        /// Optional language hint for the speech model (`auto` detects across 25 languages).
         #[arg(long, alias = "whisper-language")]
         speech_language: Option<String>,
+        /// Run anonymous speaker diarization (`SPEAKER_nn`) over the soundtrack.
+        #[arg(long)]
+        diarize: bool,
+        /// Checksum-pinned diarization model-pack identifier.
+        #[arg(long, default_value = DEFAULT_DIARIZATION_MODEL)]
+        diarize_model: String,
+        /// Immutable diarization model/export revision.
+        #[arg(long)]
+        diarize_revision: Option<String>,
+        /// Already-produced anonymous turns JSON. Skips live diarization inference.
+        #[arg(long)]
+        turns_json: Option<PathBuf>,
     },
     /// Measure the audio offset between two recordings of one scene.
     Sync {
@@ -312,8 +326,8 @@ enum Command {
         /// Mono rate, in hertz, the correlation runs at.
         #[arg(long, default_value_t = SyncOptions::default().work_rate_hz)]
         work_rate: u32,
-        /// Largest offset considered, in milliseconds, either direction.
-        #[arg(long, default_value_t = SyncOptions::default().max_lag_ms)]
+        /// Largest offset considered, in milliseconds, either direction (`0` = full overlap).
+        #[arg(long, default_value_t = 0)]
         max_lag_ms: u64,
         /// Least peak height, in units of the correlation's own RMS.
         #[arg(long, default_value_t = SyncOptions::default().min_prominence)]
@@ -395,6 +409,20 @@ enum Command {
         /// Immutable embedding export revision.
         #[arg(long)]
         revision: Option<String>,
+    },
+    /// Embed one text query through the local broker and print `{"vector":[...]}` JSON.
+    EmbedQuery {
+        /// Text to embed into the visual finder space.
+        query: String,
+        /// Embedding model pack identifier.
+        #[arg(long, default_value = DEFAULT_EMBED_MODEL)]
+        model: String,
+        /// Local inference broker endpoint.
+        #[arg(long, default_value = "evidence-trt")]
+        trt_endpoint: String,
+        /// Immutable embedding export revision.
+        #[arg(long)]
+        revision: String,
     },
 }
 
@@ -593,6 +621,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             speech_model,
             speech_revision,
             speech_language,
+            diarize,
+            diarize_model,
+            diarize_revision,
+            turns_json,
         } => {
             let request = SceneRequest {
                 case_id: CaseId(case),
@@ -661,17 +693,43 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let speech = (transcribe && transcript_json.is_none())
                 .then(|| {
                     Ok::<_, Box<dyn std::error::Error>>(TrtSpeechBackend {
-                        endpoint: trt_endpoint,
+                        endpoint: trt_endpoint.clone(),
                         model: speech_model,
                         revision: require_revision(speech_revision, "--speech-revision")?,
                         language: speech_language,
                     })
                 })
                 .transpose()?;
+            let json_diarizer = turns_json.map(|path| JsonFileDiarizeBackend {
+                path,
+                version: "turns@from-json".to_owned(),
+            });
+            let trt_diarizer = (diarize && json_diarizer.is_none())
+                .then(|| {
+                    Ok::<_, Box<dyn std::error::Error>>(TrtDiarizeBackend {
+                        endpoint: trt_endpoint,
+                        model: diarize_model,
+                        revision: require_revision(diarize_revision, "--diarize-revision")?,
+                    })
+                })
+                .transpose()?;
+            let diarize_ref: Option<&dyn DiarizationBackend> =
+                if let Some(backend) = json_diarizer.as_ref() {
+                    Some(backend)
+                } else {
+                    trt_diarizer
+                        .as_ref()
+                        .map(|backend| backend as &dyn DiarizationBackend)
+                };
             let soundtrack = if let Some(path) = transcript_json.as_deref() {
                 SoundtrackInput::Json {
                     path,
                     version: &transcript_version,
+                }
+            } else if let (Some(speech_b), Some(diarize_b)) = (speech.as_ref(), diarize_ref) {
+                SoundtrackInput::LiveDiarized {
+                    speech: speech_b,
+                    diarize: diarize_b,
                 }
             } else if let Some(backend) = speech.as_ref() {
                 SoundtrackInput::Live(backend)
@@ -702,7 +760,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             };
             let options = SyncOptions {
                 work_rate_hz: work_rate,
-                max_lag_ms,
+                max_lag_ms: (max_lag_ms > 0).then_some(max_lag_ms),
                 min_prominence,
                 min_peak,
             };
@@ -711,10 +769,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 // An honest nothing is a result: no edge is written, and the
                 // exit status stays zero so a batch job keeps going.
+                let lag_desc = if max_lag_ms == 0 {
+                    "full overlap".to_owned()
+                } else {
+                    format!("lags up to {max_lag_ms} ms")
+                };
                 let reason = format!(
                     "no correlation peak reached the floors \
                      (min-peak {min_peak}, min-prominence {min_prominence}) \
-                     over lags up to {max_lag_ms} ms at {work_rate} Hz"
+                     over {lag_desc} at {work_rate} Hz"
                 );
                 let report = SyncReport {
                     synced: false,
@@ -789,6 +852,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let hits = store.search_keyframes(&CaseId(case), &model, &vector, limit)?;
             println!("{}", serde_json::to_string_pretty(&hits)?);
         }
+        Command::EmbedQuery {
+            query,
+            model,
+            trt_endpoint,
+            revision,
+        } => {
+            let backend = TrtEmbeddingBackend {
+                endpoint: trt_endpoint,
+                model,
+                revision,
+            };
+            let vector = backend.embed_query(&query)?;
+            println!(
+                "{}",
+                serde_json::to_string(&serde_json::json!({ "vector": vector }))?
+            );
+        }
     }
     Ok(())
 }
@@ -796,34 +876,101 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 fn run_job(path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let request: AdapterJobRequest = serde_json::from_slice(&fs::read(path)?)?;
     request.validate()?;
-    let AdapterProfile::Video {
-        broker_endpoint,
-        tier,
-        ocr,
-        speech,
-        embedding,
-        detector,
-        caption,
-        language,
-        threshold,
-        gap_ms,
-        sample_gap_ms,
-        sample_dedup_ms,
-        detector_confidence,
-        caption_prompt,
-    } = &request.profile
-    else {
-        return Err("video adapter received a non-video profile".into());
-    };
-    verify_original(&request)?;
+    match &request.profile {
+        AdapterProfile::Video {
+            broker_endpoint,
+            tier,
+            ocr,
+            speech,
+            diarization,
+            embedding,
+            detector,
+            caption,
+            language,
+            threshold,
+            gap_ms,
+            mute_gap_ms,
+            sample_gap_ms,
+            sample_dedup_ms,
+            detector_confidence,
+            caption_prompt,
+        } => run_video_job(
+            &request,
+            broker_endpoint,
+            *tier,
+            ocr.as_ref(),
+            speech.as_ref(),
+            diarization.as_ref(),
+            embedding.as_ref(),
+            detector.as_ref(),
+            caption.as_ref(),
+            language,
+            *threshold,
+            *gap_ms,
+            *mute_gap_ms,
+            *sample_gap_ms,
+            *sample_dedup_ms,
+            *detector_confidence,
+            caption_prompt,
+        ),
+        AdapterProfile::VideoSync {
+            sources,
+            skip_pairs,
+            work_rate_hz,
+            max_lag_ms,
+            min_peak,
+            min_prominence,
+        } => run_video_sync_job(
+            &request,
+            sources,
+            skip_pairs,
+            SyncOptions {
+                work_rate_hz: *work_rate_hz,
+                max_lag_ms: *max_lag_ms,
+                min_prominence: *min_prominence,
+                min_peak: *min_peak,
+            },
+        ),
+        AdapterProfile::VideoEmbed {
+            broker_endpoint,
+            embedding,
+            stills,
+        } => run_video_embed_job(&request, broker_endpoint, embedding, stills),
+        _ => Err("video adapter received a non-video profile".into()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_video_job(
+    request: &AdapterJobRequest,
+    broker_endpoint: &str,
+    tier: VideoTier,
+    ocr: Option<&evidence_adapter_protocol::ModelRef>,
+    speech: Option<&evidence_adapter_protocol::ModelRef>,
+    diarization: Option<&evidence_adapter_protocol::ModelRef>,
+    embedding: Option<&evidence_adapter_protocol::ModelRef>,
+    detector: Option<&evidence_adapter_protocol::ModelRef>,
+    caption: Option<&evidence_adapter_protocol::ModelRef>,
+    language: &str,
+    threshold: f64,
+    gap_ms: u64,
+    mute_gap_ms: u64,
+    sample_gap_ms: u64,
+    sample_dedup_ms: u64,
+    detector_confidence: f64,
+    caption_prompt: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    verify_original(request)?;
     fs::create_dir_all(&request.artifacts_dir)?;
     let stills_dir = request.artifacts_dir.join("stills");
     fs::create_dir_all(&stills_dir)?;
     emit_job(
-        &request,
+        request,
         "scene_preparation",
         AdapterEventKind::Started,
-        "Detecting scenes and retaining keyframes",
+        None,
+        None,
+        "Detecting scenes, audio silence gaps, and keyframes",
     )?;
     let scene_request = SceneRequest {
         case_id: CaseId(request.case_id.clone()),
@@ -832,63 +979,78 @@ fn run_job(path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         path: request.original_path.clone(),
         logical_name: Some(request.logical_name.clone()),
         temporal_relation: temporal_job(request.temporal_relation),
-        threshold: *threshold,
-        gap_ms: *gap_ms,
-        max_sample_gap_ms: *sample_gap_ms,
-        sample_dedup_ms: *sample_dedup_ms,
+        threshold,
+        gap_ms,
+        max_sample_gap_ms: sample_gap_ms,
+        sample_dedup_ms,
         stills_dir: Some(stills_dir.clone()),
     };
-    let clock = TrtClockBackend {
-        endpoint: broker_endpoint.clone(),
-        model: ocr.id.clone(),
-        revision: ocr.revision.clone(),
+    let clock_backend = ocr.map(|model| TrtClockBackend {
+        endpoint: broker_endpoint.to_owned(),
+        model: model.id.clone(),
+        revision: model.revision.clone(),
         language: "eng".to_owned(),
-    };
-    let speech = TrtSpeechBackend {
-        endpoint: broker_endpoint.clone(),
-        model: speech.id.clone(),
-        revision: speech.revision.clone(),
-        language: Some(language.clone()),
-    };
-    let detector_backend = detector.as_ref().map(|model| TrtVisionBackend {
-        endpoint: broker_endpoint.clone(),
+    });
+    let speech_backend = speech.map(|model| TrtSpeechBackend {
+        endpoint: broker_endpoint.to_owned(),
         model: model.id.clone(),
         revision: model.revision.clone(),
-        confidence: *detector_confidence,
+        language: Some(language.to_owned()),
     });
-    let caption_backend = caption.as_ref().map(|model| TrtCaptionBackend {
-        endpoint: broker_endpoint.clone(),
-        model: model.id.clone(),
-        revision: model.revision.clone(),
-        prompt: caption_prompt.clone(),
-    });
-    let embedding_backend = embedding.as_ref().map(|model| TrtEmbeddingBackend {
-        endpoint: broker_endpoint.clone(),
+    let diarize_backend = diarization.map(|model| TrtDiarizeBackend {
+        endpoint: broker_endpoint.to_owned(),
         model: model.id.clone(),
         revision: model.revision.clone(),
     });
-    let detections = match tier {
-        VideoTier::Tier1 => DetectionInput::None,
-        VideoTier::Overnight => DetectionInput::Live(
-            detector_backend
-                .as_ref()
-                .ok_or("overnight profile omitted its detector")?,
-        ),
+    let detector_backend = detector.map(|model| TrtVisionBackend {
+        endpoint: broker_endpoint.to_owned(),
+        model: model.id.clone(),
+        revision: model.revision.clone(),
+        confidence: detector_confidence,
+    });
+    let caption_backend = caption.map(|model| TrtCaptionBackend {
+        endpoint: broker_endpoint.to_owned(),
+        model: model.id.clone(),
+        revision: model.revision.clone(),
+        prompt: caption_prompt.to_owned(),
+    });
+    let embedding_backend = embedding.map(|model| TrtEmbeddingBackend {
+        endpoint: broker_endpoint.to_owned(),
+        model: model.id.clone(),
+        revision: model.revision.clone(),
+    });
+    let detections = match (tier, detector_backend.as_ref()) {
+        (VideoTier::Overnight, Some(backend)) => DetectionInput::Live(backend),
+        _ => DetectionInput::None,
     };
-    let captions = match tier {
-        VideoTier::Tier1 => CaptionInput::None,
-        VideoTier::Overnight => CaptionInput::Live(
-            caption_backend
-                .as_ref()
-                .ok_or("overnight profile omitted its caption model")?,
-        ),
+    let captions = match (tier, caption_backend.as_ref()) {
+        (VideoTier::Overnight, Some(backend)) => CaptionInput::Live(backend),
+        _ => CaptionInput::None,
     };
-    let (batch, index) = analyze_and_embed(
+    let clocks = match clock_backend.as_ref() {
+        Some(backend) => ClockInput::Live(backend),
+        None => ClockInput::None,
+    };
+    let soundtrack = match (speech_backend.as_ref(), diarize_backend.as_ref()) {
+        (Some(speech_b), Some(diarize_b)) => SoundtrackInput::LiveDiarized {
+            speech: speech_b,
+            diarize: diarize_b,
+        },
+        (Some(backend), None) => SoundtrackInput::Live(backend),
+        (None, _) => SoundtrackInput::None,
+    };
+    let soundtrack_options = SoundtrackOptions {
+        gap_ms,
+        mute_gap_ms,
+        ..SoundtrackOptions::default()
+    };
+    let (batch, index) = analyze_and_embed_with_options(
         &scene_request,
         detections,
         captions,
-        ClockInput::Live(&clock),
-        SoundtrackInput::Live(&speech),
+        clocks,
+        soundtrack,
+        soundtrack_options,
         embedding_backend
             .as_ref()
             .map(|backend| backend as &dyn EmbeddingBackend),
@@ -962,10 +1124,198 @@ fn run_job(path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     }
     .write_atomic(&request.artifacts_dir.join("result.json"))?;
     emit_job(
-        &request,
+        request,
         "completed",
         AdapterEventKind::Completed,
+        None,
+        None,
         "Video result is ready to import",
+    )?;
+    Ok(())
+}
+
+fn run_video_sync_job(
+    request: &AdapterJobRequest,
+    candidates: &[SyncCandidate],
+    skip_pairs: &[(String, String)],
+    options: SyncOptions,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for candidate in candidates {
+        let (hash, length) = file_identity(&candidate.path)?;
+        if length != candidate.byte_length || !hash.eq_ignore_ascii_case(&candidate.sha256) {
+            return Err(format!(
+                "sync candidate `{}` changed after the job was queued",
+                candidate.logical_name
+            )
+            .into());
+        }
+    }
+    fs::create_dir_all(&request.artifacts_dir)?;
+    emit_job(
+        request,
+        "audio_sync",
+        AdapterEventKind::Started,
+        Some(0),
+        Some(candidates.len() as u64),
+        &format!("Correlating {} recordings", candidates.len()),
+    )?;
+    let sides: Vec<SyncSide> = candidates
+        .iter()
+        .map(|candidate| SyncSide {
+            source_id: candidate.source_id.clone(),
+            logical_name: candidate.logical_name.clone(),
+            path: candidate.path.clone(),
+        })
+        .collect();
+    let outcome = sync_group(
+        &CaseId(request.case_id.clone()),
+        &sides,
+        skip_pairs,
+        &options,
+        |completed, total, message| {
+            let _ = emit_job(
+                request,
+                "audio_sync",
+                AdapterEventKind::Progress,
+                Some(completed),
+                Some(total),
+                message,
+            );
+        },
+    )?;
+    let batch_path = request.artifacts_dir.join("normalized-batch.json");
+    fs::write(&batch_path, serde_json::to_vec_pretty(&outcome.batch)?)?;
+    let (batch_hash, _) = file_identity(&batch_path)?;
+    let artifacts = vec![AdapterArtifact {
+        kind: "normalized_batch".to_owned(),
+        path: batch_path.clone(),
+        sha256: Some(batch_hash),
+    }];
+    AdapterResultManifest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: request.job_id.clone(),
+        batch_path,
+        keyframe_index_path: None,
+        source_locations: Vec::new(),
+        artifacts,
+    }
+    .write_atomic(&request.artifacts_dir.join("result.json"))?;
+    emit_job(
+        request,
+        "completed",
+        AdapterEventKind::Completed,
+        Some(outcome.pairs_checked as u64),
+        Some(outcome.pairs_checked as u64),
+        &format!(
+            "Audio sync checked {} pair(s), found {} alignment(s), skipped {} existing and {} silent",
+            outcome.pairs_checked,
+            outcome.alignments_found,
+            outcome.pairs_skipped_existing,
+            outcome.tracks_silent
+        ),
+    )?;
+    Ok(())
+}
+
+fn run_video_embed_job(
+    request: &AdapterJobRequest,
+    broker_endpoint: &str,
+    embedding: &evidence_adapter_protocol::ModelRef,
+    stills: &[EmbedStillCandidate],
+) -> Result<(), Box<dyn std::error::Error>> {
+    for still in stills {
+        let (hash, length) = file_identity(&still.path)?;
+        if length != still.byte_length || !hash.eq_ignore_ascii_case(&still.sha256) {
+            return Err(format!(
+                "retained still `{}` changed after visual indexing was queued",
+                still.source_id
+            )
+            .into());
+        }
+    }
+    fs::create_dir_all(&request.artifacts_dir)?;
+    let total = stills.len() as u64;
+    emit_job(
+        request,
+        "visual_index",
+        AdapterEventKind::Started,
+        Some(0),
+        Some(total),
+        &format!(
+            "Indexing {total} retained keyframe(s) with {}",
+            embedding.id
+        ),
+    )?;
+    let backend = TrtEmbeddingBackend {
+        endpoint: broker_endpoint.to_owned(),
+        model: embedding.id.clone(),
+        revision: embedding.revision.clone(),
+    };
+    let mut entries = Vec::with_capacity(stills.len());
+    for (idx, still) in stills.iter().enumerate() {
+        let vector = backend.embed_still(&still.path)?;
+        entries.push(IndexedKeyframe {
+            source_id: still.source_id.clone(),
+            model: embedding.id.clone(),
+            extractor: EXTRACTOR_EMBED.to_owned(),
+            version: embedding.revision.clone(),
+            vector,
+        });
+        emit_job(
+            request,
+            "visual_index",
+            AdapterEventKind::Progress,
+            Some((idx + 1) as u64),
+            Some(total),
+            &format!("Indexed {}/{total} keyframe(s)", idx + 1),
+        )?;
+    }
+
+    let empty_batch = NormalizedBatch {
+        case_id: CaseId(request.case_id.clone()),
+        sources: Vec::new(),
+        edges: Vec::new(),
+    };
+    let batch_path = request.artifacts_dir.join("normalized-batch.json");
+    fs::write(&batch_path, serde_json::to_vec_pretty(&empty_batch)?)?;
+
+    let index = KeyframeIndex {
+        case_id: CaseId(request.case_id.clone()),
+        embeddings: entries,
+    };
+    let index_path = request.artifacts_dir.join("keyframe-index.json");
+    fs::write(&index_path, serde_json::to_vec_pretty(&index)?)?;
+
+    let (batch_hash, _) = file_identity(&batch_path)?;
+    let (index_hash, _) = file_identity(&index_path)?;
+    let artifacts = vec![
+        AdapterArtifact {
+            kind: "normalized_batch".to_owned(),
+            path: batch_path.clone(),
+            sha256: Some(batch_hash),
+        },
+        AdapterArtifact {
+            kind: "keyframe_index".to_owned(),
+            path: index_path.clone(),
+            sha256: Some(index_hash),
+        },
+    ];
+    AdapterResultManifest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: request.job_id.clone(),
+        batch_path,
+        keyframe_index_path: Some(index_path),
+        source_locations: Vec::new(),
+        artifacts,
+    }
+    .write_atomic(&request.artifacts_dir.join("result.json"))?;
+    emit_job(
+        request,
+        "completed",
+        AdapterEventKind::Completed,
+        Some(total),
+        Some(total),
+        &format!("Indexed {total} keyframe(s) for visual search"),
     )?;
     Ok(())
 }
@@ -974,6 +1324,8 @@ fn emit_job(
     request: &AdapterJobRequest,
     stage: &str,
     kind: AdapterEventKind,
+    completed: Option<u64>,
+    total: Option<u64>,
     message: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let event = AdapterEvent {
@@ -981,8 +1333,8 @@ fn emit_job(
         job_id: request.job_id.clone(),
         stage: stage.to_owned(),
         kind,
-        completed: None,
-        total: None,
+        completed,
+        total,
         message: message.to_owned(),
     };
     let mut stdout = io::stdout().lock();

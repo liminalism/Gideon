@@ -46,3 +46,9 @@ __pycache__/
 /agent-pack.exe
 /Evidence-intake-project-agent-pack-*.7z
 *.7z
+
+# Build SDKs for the NVIDIA edition, prepared by scripts/setup_windows_nvidia_sdk.ps1
+# (TensorRT extraction, OpenCV build, windows-nvidia.json). Local to this machine.
+/.sdk/
+# The TensorRT zip from developer.nvidia.com, which that script looks for here.
+/TensorRT*.zip

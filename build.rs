@@ -3,8 +3,9 @@
 //! The one committed artwork is the source of truth; every size a platform
 //! asks for is resampled from it here, at compile time, into `OUT_DIR`:
 //!
-//! - Windows: a multi-resolution `gideon.ico` (16–256 px) compiled into every
-//!   binary as icon resource 1, plus the version-info block Explorer shows.
+//! - Windows: a multi-resolution `gideon.ico` (16–256 px) compiled into the
+//!   desktop shell (`gideon-desktop`) as icon resource 1, plus the version-info
+//!   block Explorer shows; the CLI gets the version block without the icon.
 //!   The desktop shell also loads resource 1 for its title bar and taskbar.
 //! - Linux and other Unix desktops: `icons/<N>x<N>/gideon.png` for the
 //!   freedesktop hicolor theme (installed by `scripts/install_linux.sh`), and
@@ -106,17 +107,29 @@ fn windows(source: &Emblem, out: &Path) {
     dir.write(BufWriter::new(create(&ico_path)))
         .expect("write gideon.ico");
 
-    let mut resource = winresource::WindowsResource::new();
-    resource
-        .set_icon(path_str(&ico_path))
-        .set("ProductName", "Gideon")
-        .set("FileDescription", "Gideon evidence collation")
-        .set("CompanyName", "Gideon contributors")
-        .set("LegalCopyright", "AGPL-3.0-or-later");
-    if let Err(error) = resource.compile() {
-        // A missing resource compiler costs the icon and version block, not
-        // the build: the binaries still work, they just look generic.
-        println!("cargo:warning=program icon not embedded: {error}");
+    // The icon belongs to the program people open: the desktop shell. The CLI
+    // carries the version block only, so Explorer and the taskbar never show
+    // the console tool as "Gideon". Each resource is linked into its named
+    // binary alone (`rustc-link-arg-bin`); a bare `compile()` would put one
+    // resource into every binary and test of the package.
+    for (binary, description, icon) in [
+        ("gideon-desktop", "Gideon", true),
+        ("gideon", "Gideon command line", false),
+    ] {
+        let mut resource = winresource::WindowsResource::new();
+        resource
+            .set("ProductName", "Gideon")
+            .set("FileDescription", description)
+            .set("CompanyName", "Gideon contributors")
+            .set("LegalCopyright", "AGPL-3.0-or-later");
+        if icon {
+            resource.set_icon(path_str(&ico_path));
+        }
+        if let Err(error) = resource.compile_for(binary) {
+            // A missing resource compiler costs the icon and version block,
+            // not the build: the binaries still work, they just look generic.
+            println!("cargo:warning=resources not embedded in {binary}: {error}");
+        }
     }
 }
 

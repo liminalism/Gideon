@@ -4,13 +4,11 @@
 
 use std::path::PathBuf;
 
-use gideon::{
-    CaseId, ContentKind, DemoFixture, ReviewState, SourceKind, Store, TemporalRelation,
-};
 use evidence_video::{
     Detection, EXTRACTOR_DETECT, Keyframe, Scene, SceneAnalysis, VideoIdentity, attach_detections,
     coco_label, parse_yolo_txt, place_on_scene, scenes_and_detections_to_batch, scenes_to_batch,
 };
+use gideon::{CaseId, ContentKind, DemoFixture, ReviewState, SourceKind, Store, TemporalRelation};
 
 fn identity(case_id: CaseId) -> VideoIdentity {
     VideoIdentity {

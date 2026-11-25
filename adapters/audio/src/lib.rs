@@ -16,6 +16,7 @@ mod backend;
 mod channel;
 mod clean;
 mod decode;
+mod diarize;
 mod error;
 mod map;
 mod media;
@@ -29,6 +30,11 @@ pub use channel::{
 };
 pub use clean::{PHONE_HIGH_HZ, PHONE_LOW_HZ, WORKING_RATE, prepare_working_copy, resample_to};
 pub use decode::{DecodedAudio, decode_wav, write_wav};
+pub use diarize::{
+    DiarizationBackend, JsonFileDiarizeBackend, SpeakerTurn, TrtDiarizeBackend,
+    align_turns_to_segments, apply_diarization_to_transcript, build_additive_diarization_batch,
+    validate_anonymous_speaker_label,
+};
 pub use error::{Error, Result};
 pub use map::{
     ANALYSIS_VERSION, EXTRACTOR_CHANNEL, EXTRACTOR_DIARIZE, EXTRACTOR_LEVEL, EXTRACTOR_NO_SPEECH,
@@ -79,6 +85,15 @@ pub fn transcribe(
     request: &IntakeRequest,
     backend: &dyn TranscriptBackend,
 ) -> Result<NormalizedBatch> {
+    transcribe_with_diarization(request, backend, None)
+}
+
+/// Decode, analyse, optionally clean, transcribe, optionally diarize, and map one file.
+pub fn transcribe_with_diarization(
+    request: &IntakeRequest,
+    backend: &dyn TranscriptBackend,
+    diarization: Option<&dyn DiarizationBackend>,
+) -> Result<NormalizedBatch> {
     let opened = open_media(&request.path)?;
     let working = prepare_working_copy(&opened.audio, request.phone_band)?;
     let working_file = tempfile::Builder::new()
@@ -87,15 +102,23 @@ pub fn transcribe(
         .tempfile()?;
     write_wav(working_file.path(), &working)?;
 
-    let transcript = backend.transcribe(working_file.path())?;
+    let mut transcript = backend.transcribe(working_file.path())?;
+    let diarize_version = if let Some(diarizer) = diarization {
+        let turns = diarizer.turns(working_file.path())?;
+        apply_diarization_to_transcript(&mut transcript, &turns);
+        Some(diarizer.version())
+    } else {
+        None
+    };
     let identity = source_identity(request, &opened);
-    let options = analysis_options(
+    let mut options = analysis_options(
         request,
         &opened.audio,
         &transcript,
         backend.extractor(),
         backend.version(),
     );
+    options.diarize_version = diarize_version;
     transcript_to_batch(&identity, &transcript, &options)
 }
 
@@ -108,20 +131,38 @@ pub fn map_json_file(
     json_path: &Path,
     version: impl Into<String>,
 ) -> Result<NormalizedBatch> {
+    map_json_file_with_diarization(request, json_path, version, None)
+}
+
+/// Map an already-produced transcript JSON document with optional speaker turns.
+pub fn map_json_file_with_diarization(
+    request: &IntakeRequest,
+    json_path: &Path,
+    version: impl Into<String>,
+    diarization: Option<&dyn DiarizationBackend>,
+) -> Result<NormalizedBatch> {
     let opened = open_media(&request.path)?;
     let backend = JsonFileBackend {
         path: json_path.to_path_buf(),
         version: version.into(),
     };
-    let transcript = backend.transcribe(&request.path)?;
+    let mut transcript = backend.transcribe(&request.path)?;
+    let diarize_version = if let Some(diarizer) = diarization {
+        let turns = diarizer.turns(&request.path)?;
+        apply_diarization_to_transcript(&mut transcript, &turns);
+        Some(diarizer.version())
+    } else {
+        None
+    };
     let identity = source_identity(request, &opened);
-    let options = analysis_options(
+    let mut options = analysis_options(
         request,
         &opened.audio,
         &transcript,
         EXTRACTOR_WHISPERX,
         backend.version(),
     );
+    options.diarize_version = diarize_version;
     transcript_to_batch(&identity, &transcript, &options)
 }
 
@@ -178,5 +219,6 @@ fn analysis_options(
         gap_ms: request.gap_ms,
         channel_splits,
         level_splits,
+        diarize_version: None,
     }
 }

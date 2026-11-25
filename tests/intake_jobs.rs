@@ -4,11 +4,14 @@
 
 use evidence_adapter_protocol::{
     ADAPTER_PROTOCOL_VERSION, AdapterArtifact, AdapterJobRequest, AdapterProfile,
-    AdapterResultManifest, AdapterSourceLocation, ModelRef, TemporalRelationArg,
+    AdapterResultManifest, AdapterSourceLocation, DEFAULT_DIARIZATION_MODEL, DEFAULT_EMBED_MODEL,
+    DEFAULT_SPEECH_MODEL, EmbedStillCandidate, ModelRef, TemporalRelationArg, VideoTier,
 };
 use gideon::{
-    CaseId, IntakeJobState, NewIntakeJob, NormalizedBatch, NormalizedSource, ProposedCase,
-    SourceKind, Store, TemporalRelation,
+    CaseId, ContentKind, EdgeKind, ExtractionProvenance, IndexedKeyframe, IntakeJobState,
+    KeyframeIndex, NewIntakeJob, NodeKind, NormalizedBatch, NormalizedContent, NormalizedEdge,
+    NormalizedSegment, NormalizedSource, ProposedCase, ReviewDecision, ReviewState, ReviewTarget,
+    SourceKind, Store, SuggestionKind, TemporalRelation,
 };
 use sha2::{Digest, Sha256};
 
@@ -44,9 +47,10 @@ fn request(root: &std::path::Path, production: &str, job: &str) -> AdapterJobReq
         profile: AdapterProfile::Audio {
             broker_endpoint: "evidence-trt".to_owned(),
             speech: ModelRef {
-                id: "phonon-2".to_owned(),
+                id: DEFAULT_SPEECH_MODEL.to_owned(),
                 revision: "revision".to_owned(),
             },
+            diarization: None,
             language: "en".to_owned(),
             phone_band: false,
             level_split: false,
@@ -261,5 +265,964 @@ fn escaped_artifact_path_is_rejected_without_partial_import() {
     assert_eq!(
         store.intake_job(&request.job_id).expect("job").state,
         IntakeJobState::Importing
+    );
+}
+
+#[test]
+fn committing_job_appends_segments_to_already_registered_zero_segment_source() {
+    let temp = tempfile::tempdir().expect("temp");
+    let mut store = Store::open(temp.path().join("case.sqlite")).expect("store");
+    let (case_id, production) = open_case(&mut store);
+    let request = request(temp.path(), &production, "job-append");
+
+    // 1. Register the untouched original immediately with zero segments and its location.
+    store
+        .import_normalized(&batch(&request))
+        .expect("initial zero-segment registration");
+    store
+        .relink_source(&request.source_id, &request.original_path)
+        .expect("initial location");
+
+    // 2. Queue and commit an adapter result carrying real transcript segments on the same source_id.
+    enqueue(&mut store, &request);
+    store.claim_next_intake_job().expect("claim").expect("job");
+    store
+        .mark_intake_importing(&request.job_id)
+        .expect("importing");
+    std::fs::create_dir_all(&request.artifacts_dir).expect("artifact directory");
+
+    let mut populated = batch(&request);
+    populated.sources[0].segments.push(NormalizedSegment {
+        id: "seg-spoken-1".to_owned(),
+        locator: "00:00:00.500-00:00:02.000".to_owned(),
+        page: None,
+        start_ms: Some(500),
+        end_ms: Some(2_000),
+        bounding_box: None,
+        content: vec![NormalizedContent {
+            id: "cnt-spoken-1".to_owned(),
+            kind: ContentKind::Statement,
+            text: "Dispatch, copy.".to_owned(),
+            speaker_entity_id: None,
+            attributed_to_entity_id: None,
+            parent_content_id: None,
+            raw_time: None,
+            content_created_at: None,
+            asserted_time: None,
+            normalized_start: None,
+            normalized_end: None,
+            time_basis: None,
+            location_text: None,
+            extraction: ExtractionProvenance {
+                extractor: "broker_asr".to_owned(),
+                version: "broker_asr@parakeet-tdt-0.6b-v3/rev".to_owned(),
+                machine_generated: true,
+                confidence: None,
+                review_state: ReviewState::Suggested,
+            },
+        }],
+    });
+    let batch_path = request.artifacts_dir.join("normalized-batch.json");
+    std::fs::write(
+        &batch_path,
+        serde_json::to_vec_pretty(&populated).expect("batch JSON"),
+    )
+    .expect("write batch");
+    let manifest = AdapterResultManifest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: request.job_id.clone(),
+        batch_path: batch_path.clone(),
+        keyframe_index_path: None,
+        source_locations: vec![AdapterSourceLocation {
+            source_id: request.source_id.clone(),
+            path: request.original_path.clone(),
+            sha256: request.original_sha256.clone(),
+            byte_length: request.original_byte_length,
+        }],
+        artifacts: vec![AdapterArtifact {
+            kind: "normalized_batch".to_owned(),
+            path: batch_path,
+            sha256: None,
+        }],
+    };
+    store
+        .commit_intake_result(&request.job_id, &manifest)
+        .expect("append commit onto existing source");
+
+    assert_eq!(
+        store.intake_job(&request.job_id).expect("job").state,
+        IntakeJobState::Completed
+    );
+    let hits = store.search(&case_id, "Dispatch", 10).expect("search");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].source, request.logical_name);
+}
+
+#[test]
+fn video_sync_edges_only_job_commits_and_rejects_undeclared_sources() {
+    use evidence_adapter_protocol::{
+        DEFAULT_SYNC_MIN_PEAK, DEFAULT_SYNC_MIN_PROMINENCE, DEFAULT_SYNC_WORK_RATE_HZ,
+        SyncCandidate,
+    };
+    use gideon::{EdgeKind, NodeKind, NormalizedEdge};
+
+    let temp = tempfile::tempdir().expect("temp");
+    let database = temp.path().join("case.sqlite");
+    let mut store = Store::open(&database).expect("store");
+    let (case_id, production) = open_case(&mut store);
+
+    let file_a = temp.path().join("cam_a.wav");
+    let file_b = temp.path().join("cam_b.wav");
+    std::fs::write(&file_a, b"camera-a-bytes").expect("write a");
+    std::fs::write(&file_b, b"camera-b-bytes").expect("write b");
+    let hash_a = format!("{:x}", Sha256::digest(b"camera-a-bytes"));
+    let hash_b = format!("{:x}", Sha256::digest(b"camera-b-bytes"));
+
+    store
+        .import_normalized(&NormalizedBatch {
+            case_id: case_id.clone(),
+            sources: vec![
+                NormalizedSource {
+                    id: "src-a".to_owned(),
+                    production_id: production.clone(),
+                    logical_name: "cam_a.wav".to_owned(),
+                    media_type: "audio/wav".to_owned(),
+                    source_kind: SourceKind::Audio,
+                    temporal_relation: TemporalRelation::Contemporaneous,
+                    sha256: hash_a.clone(),
+                    byte_length: 14,
+                    segments: Vec::new(),
+                },
+                NormalizedSource {
+                    id: "src-b".to_owned(),
+                    production_id: production.clone(),
+                    logical_name: "cam_b.wav".to_owned(),
+                    media_type: "audio/wav".to_owned(),
+                    source_kind: SourceKind::Audio,
+                    temporal_relation: TemporalRelation::Contemporaneous,
+                    sha256: hash_b.clone(),
+                    byte_length: 14,
+                    segments: Vec::new(),
+                },
+            ],
+            edges: Vec::new(),
+        })
+        .expect("import two sources");
+    store.relink_source("src-a", &file_a).expect("loc a");
+    store.relink_source("src-b", &file_b).expect("loc b");
+
+    // Enqueue a VideoSync job on the two registered sources.
+    let sync_req = AdapterJobRequest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: "job-sync-1".to_owned(),
+        case_id: case_id.0.clone(),
+        production_id: production.clone(),
+        source_id: "src-a".to_owned(),
+        original_path: file_a.clone(),
+        original_sha256: hash_a.clone(),
+        original_byte_length: 14,
+        logical_name: "Audio sync (2 recordings)".to_owned(),
+        temporal_relation: TemporalRelationArg::Unknown,
+        artifacts_dir: temp.path().join("job-sync-1"),
+        profile: AdapterProfile::VideoSync {
+            sources: vec![
+                SyncCandidate {
+                    source_id: "src-a".to_owned(),
+                    logical_name: "cam_a.wav".to_owned(),
+                    path: file_a.clone(),
+                    sha256: hash_a.clone(),
+                    byte_length: 14,
+                },
+                SyncCandidate {
+                    source_id: "src-b".to_owned(),
+                    logical_name: "cam_b.wav".to_owned(),
+                    path: file_b.clone(),
+                    sha256: hash_b.clone(),
+                    byte_length: 14,
+                },
+            ],
+            skip_pairs: Vec::new(),
+            work_rate_hz: DEFAULT_SYNC_WORK_RATE_HZ,
+            max_lag_ms: None,
+            min_peak: DEFAULT_SYNC_MIN_PEAK,
+            min_prominence: DEFAULT_SYNC_MIN_PROMINENCE,
+        },
+    };
+    enqueue(&mut store, &sync_req);
+    store.claim_next_intake_job().expect("claim").expect("job");
+    store
+        .mark_intake_importing(&sync_req.job_id)
+        .expect("importing");
+    std::fs::create_dir_all(&sync_req.artifacts_dir).expect("artifacts dir");
+
+    // 1. An edge pointing to an undeclared source must be refused.
+    let bad_batch = NormalizedBatch {
+        case_id: case_id.clone(),
+        sources: Vec::new(),
+        edges: vec![NormalizedEdge {
+            id: "sync-bad".to_owned(),
+            from_kind: NodeKind::Source,
+            from_id: "src-a".to_owned(),
+            relation: EdgeKind::TemporallyOverlaps,
+            to_kind: NodeKind::Source,
+            to_id: "src-undeclared".to_owned(),
+            rationale: "bad".to_owned(),
+            extraction: ExtractionProvenance {
+                extractor: "audio_cross_correlation".to_owned(),
+                version: "0.1.0".to_owned(),
+                machine_generated: true,
+                confidence: None,
+                review_state: ReviewState::Suggested,
+            },
+        }],
+    };
+    let batch_path = sync_req.artifacts_dir.join("normalized-batch.json");
+    std::fs::write(&batch_path, serde_json::to_vec(&bad_batch).expect("json")).expect("write");
+    let manifest = AdapterResultManifest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: sync_req.job_id.clone(),
+        batch_path: batch_path.clone(),
+        keyframe_index_path: None,
+        source_locations: Vec::new(),
+        artifacts: vec![AdapterArtifact {
+            kind: "normalized_batch".to_owned(),
+            path: batch_path.clone(),
+            sha256: None,
+        }],
+    };
+    assert!(
+        store
+            .commit_intake_result(&sync_req.job_id, &manifest)
+            .is_err()
+    );
+
+    // 2. A valid edges-only batch commits cleanly and surfaces in source_sync_alignments.
+    let good_batch = NormalizedBatch {
+        case_id: case_id.clone(),
+        sources: Vec::new(),
+        edges: vec![NormalizedEdge {
+            id: "sync-src-a-src-b".to_owned(),
+            from_kind: NodeKind::Source,
+            from_id: "src-a".to_owned(),
+            relation: EdgeKind::TemporallyOverlaps,
+            to_kind: NodeKind::Source,
+            to_id: "src-b".to_owned(),
+            rationale: "audio cross-correlation: `cam_b.wav` lags `cam_a.wav` by 1500 ms"
+                .to_owned(),
+            extraction: ExtractionProvenance {
+                extractor: "audio_cross_correlation".to_owned(),
+                version: "0.1.0".to_owned(),
+                machine_generated: true,
+                confidence: None,
+                review_state: ReviewState::Suggested,
+            },
+        }],
+    };
+    std::fs::write(&batch_path, serde_json::to_vec(&good_batch).expect("json")).expect("write");
+    store
+        .commit_intake_result(&sync_req.job_id, &manifest)
+        .expect("commit edges-only sync batch");
+
+    assert_eq!(
+        store.intake_job(&sync_req.job_id).expect("job").state,
+        IntakeJobState::Completed
+    );
+    let alignments_a = store
+        .source_sync_alignments(&case_id, "src-a")
+        .expect("alignments a");
+    assert_eq!(alignments_a.len(), 1);
+    assert_eq!(alignments_a[0].partner_source_id, "src-b");
+    let alignments_b = store
+        .source_sync_alignments(&case_id, "src-b")
+        .expect("alignments b");
+    assert_eq!(alignments_b.len(), 1);
+    assert_eq!(alignments_b[0].partner_source_id, "src-a");
+
+    // 3. A second additive job with a different profile on src-a is admitted after migration.
+    let transcript_req = AdapterJobRequest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: "job-audio-a".to_owned(),
+        case_id: case_id.0,
+        production_id: production,
+        source_id: "src-a".to_owned(),
+        original_path: file_a,
+        original_sha256: hash_a,
+        original_byte_length: 14,
+        logical_name: "cam_a.wav".to_owned(),
+        temporal_relation: TemporalRelationArg::Unknown,
+        artifacts_dir: temp.path().join("job-audio-a"),
+        profile: AdapterProfile::Audio {
+            broker_endpoint: "evidence-trt".to_owned(),
+            speech: ModelRef {
+                id: DEFAULT_SPEECH_MODEL.to_owned(),
+                revision: "rev-1".to_owned(),
+            },
+            diarization: None,
+            language: "auto".to_owned(),
+            phone_band: false,
+            level_split: false,
+            gap_ms: 2_000,
+        },
+    };
+    enqueue(&mut store, &transcript_req);
+    assert_eq!(
+        store.intake_job("job-audio-a").expect("audio job").state,
+        IntakeJobState::Queued
+    );
+}
+
+#[test]
+fn legacy_unique_source_id_intake_jobs_table_migrates_cleanly() {
+    let temp = tempfile::tempdir().expect("temp");
+    let database = temp.path().join("legacy.sqlite");
+    {
+        let mut store = Store::open(&database).expect("initial open");
+        let (_, production) = open_case(&mut store);
+        let first = request(temp.path(), &production, "job-legacy");
+        enqueue(&mut store, &first);
+    }
+    // Simulate a pre-v13 database whose intake_jobs table carries UNIQUE(case_id, source_id).
+    {
+        let conn = rusqlite::Connection::open(&database).expect("raw sqlite");
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             BEGIN;
+             CREATE TABLE intake_jobs_old (
+                 id TEXT PRIMARY KEY,
+                 case_id TEXT NOT NULL REFERENCES cases(id),
+                 production_id TEXT NOT NULL REFERENCES productions(id),
+                 source_id TEXT NOT NULL,
+                 modality TEXT NOT NULL CHECK(modality IN ('document','audio','video')),
+                 profile TEXT NOT NULL,
+                 original_path TEXT NOT NULL,
+                 original_sha256 TEXT NOT NULL CHECK(length(original_sha256) = 64),
+                 original_byte_length INTEGER NOT NULL CHECK(original_byte_length > 0),
+                 logical_name TEXT NOT NULL,
+                 request_json TEXT NOT NULL CHECK(json_valid(request_json)),
+                 artifact_dir TEXT NOT NULL,
+                 state TEXT NOT NULL CHECK(state IN ('queued','running','importing','completed','failed','interrupted')),
+                 attempt INTEGER NOT NULL DEFAULT 1 CHECK(attempt > 0),
+                 stage TEXT,
+                 progress_completed INTEGER CHECK(progress_completed IS NULL OR progress_completed >= 0),
+                 progress_total INTEGER CHECK(progress_total IS NULL OR progress_total >= 0),
+                 message TEXT,
+                 error TEXT,
+                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                 started_at TEXT,
+                 finished_at TEXT,
+                 UNIQUE(case_id, source_id)
+             ) STRICT;
+             INSERT INTO intake_jobs_old SELECT * FROM intake_jobs;
+             DROP TABLE intake_jobs;
+             ALTER TABLE intake_jobs_old RENAME TO intake_jobs;
+             COMMIT;
+             PRAGMA user_version = 12;
+             PRAGMA foreign_keys = ON;",
+        )
+        .expect("simulate v12 schema");
+    }
+
+    // Reopening via Store::open migrates to v13 and preserves existing jobs.
+    let store = Store::open(&database).expect("reopen and migrate");
+    assert_eq!(
+        store.intake_job("job-legacy").expect("preserved job").state,
+        IntakeJobState::Queued
+    );
+}
+
+#[test]
+fn video_embed_job_commits_index_only_rejects_undeclared_stills_and_skips_indexed() {
+    let temp = tempfile::tempdir().expect("temp");
+    let mut store = Store::open(temp.path().join("embed.sqlite")).expect("open");
+    let (case_id, production) = open_case(&mut store);
+
+    let video_path = temp.path().join("bwc_001.mp4");
+    let still_1_path = temp.path().join("still_001.jpg");
+    let still_2_path = temp.path().join("still_002.jpg");
+    std::fs::write(&video_path, b"video-bytes").expect("write video");
+    std::fs::write(&still_1_path, b"fake-jpeg-still-one").expect("write still 1");
+    std::fs::write(&still_2_path, b"fake-jpeg-still-two").expect("write still 2");
+    let hash_vid = format!("{:x}", Sha256::digest(b"video-bytes"));
+    let hash_1 = format!("{:x}", Sha256::digest(b"fake-jpeg-still-one"));
+    let hash_2 = format!("{:x}", Sha256::digest(b"fake-jpeg-still-two"));
+
+    // Tier 1 video job commits the parent video, two derived still sources,
+    // derived_from edges, and retained still source_locations.
+    let tier1_dir = temp.path().join("job-video-t1");
+    std::fs::create_dir_all(&tier1_dir).expect("mkdir t1");
+    let tier1_req = AdapterJobRequest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: "job-video-t1".to_owned(),
+        case_id: case_id.0.clone(),
+        production_id: production.clone(),
+        source_id: "vid-1".to_owned(),
+        original_path: video_path,
+        original_sha256: hash_vid.clone(),
+        original_byte_length: 11,
+        logical_name: "bwc_001.mp4".to_owned(),
+        temporal_relation: TemporalRelationArg::Unknown,
+        artifacts_dir: tier1_dir.clone(),
+        profile: AdapterProfile::Video {
+            broker_endpoint: "evidence-trt".to_owned(),
+            tier: VideoTier::Tier1,
+            ocr: None,
+            speech: None,
+            diarization: None,
+            embedding: None,
+            detector: None,
+            caption: None,
+            language: "auto".to_owned(),
+            threshold: 0.35,
+            gap_ms: 2_000,
+            mute_gap_ms: 0,
+            sample_gap_ms: 10_000,
+            sample_dedup_ms: 1_500,
+            detector_confidence: 0.5,
+            caption_prompt: String::new(),
+        },
+    };
+    enqueue(&mut store, &tier1_req);
+    store.claim_next_intake_job().expect("claim t1");
+    store
+        .mark_intake_importing(&tier1_req.job_id)
+        .expect("importing t1");
+
+    let derived_prov = ExtractionProvenance {
+        extractor: "evidence-video".to_owned(),
+        version: "0.1.0".to_owned(),
+        machine_generated: true,
+        confidence: None,
+        review_state: ReviewState::Suggested,
+    };
+    let still_content = |id: &str, text: &str| NormalizedContent {
+        id: id.to_owned(),
+        kind: ContentKind::Observation,
+        text: text.to_owned(),
+        speaker_entity_id: None,
+        attributed_to_entity_id: None,
+        parent_content_id: None,
+        raw_time: None,
+        content_created_at: None,
+        asserted_time: None,
+        normalized_start: None,
+        normalized_end: None,
+        time_basis: None,
+        location_text: None,
+        extraction: derived_prov.clone(),
+    };
+    let tier1_batch = NormalizedBatch {
+        case_id: case_id.clone(),
+        sources: vec![
+            NormalizedSource {
+                id: "vid-1".to_owned(),
+                production_id: production.clone(),
+                logical_name: "bwc_001.mp4".to_owned(),
+                media_type: "video/mp4".to_owned(),
+                source_kind: SourceKind::Video,
+                temporal_relation: TemporalRelation::Unknown,
+                sha256: hash_vid.clone(),
+                byte_length: 11,
+                segments: Vec::new(),
+            },
+            NormalizedSource {
+                id: "still-1".to_owned(),
+                production_id: production.clone(),
+                logical_name: "bwc_001_0005s.jpg".to_owned(),
+                media_type: "image/jpeg".to_owned(),
+                source_kind: SourceKind::Other,
+                temporal_relation: TemporalRelation::Unknown,
+                sha256: hash_1.clone(),
+                byte_length: 19,
+                segments: vec![NormalizedSegment {
+                    id: "seg-still-1".to_owned(),
+                    locator: "00:00:05.000".to_owned(),
+                    page: None,
+                    start_ms: Some(5_000),
+                    end_ms: Some(5_000),
+                    bounding_box: None,
+                    content: vec![still_content("cnt-still-1", "keyframe at 00:00:05.000")],
+                }],
+            },
+            NormalizedSource {
+                id: "still-2".to_owned(),
+                production_id: production.clone(),
+                logical_name: "bwc_001_0015s.jpg".to_owned(),
+                media_type: "image/jpeg".to_owned(),
+                source_kind: SourceKind::Other,
+                temporal_relation: TemporalRelation::Unknown,
+                sha256: hash_2.clone(),
+                byte_length: 19,
+                segments: vec![NormalizedSegment {
+                    id: "seg-still-2".to_owned(),
+                    locator: "00:00:15.000".to_owned(),
+                    page: None,
+                    start_ms: Some(15_000),
+                    end_ms: Some(15_000),
+                    bounding_box: None,
+                    content: vec![still_content("cnt-still-2", "keyframe at 00:00:15.000")],
+                }],
+            },
+        ],
+        edges: vec![
+            NormalizedEdge {
+                id: "der-still-1".to_owned(),
+                from_kind: NodeKind::Source,
+                from_id: "still-1".to_owned(),
+                relation: EdgeKind::DerivedFrom,
+                to_kind: NodeKind::Source,
+                to_id: "vid-1".to_owned(),
+                rationale: "scene keyframe".to_owned(),
+                extraction: derived_prov.clone(),
+            },
+            NormalizedEdge {
+                id: "der-still-2".to_owned(),
+                from_kind: NodeKind::Source,
+                from_id: "still-2".to_owned(),
+                relation: EdgeKind::DerivedFrom,
+                to_kind: NodeKind::Source,
+                to_id: "vid-1".to_owned(),
+                rationale: "scene keyframe".to_owned(),
+                extraction: derived_prov,
+            },
+        ],
+    };
+    let t1_batch_path = tier1_dir.join("normalized-batch.json");
+    std::fs::write(
+        &t1_batch_path,
+        serde_json::to_vec(&tier1_batch).expect("json"),
+    )
+    .expect("write t1");
+    let t1_manifest = AdapterResultManifest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: tier1_req.job_id.clone(),
+        batch_path: t1_batch_path,
+        keyframe_index_path: None,
+        source_locations: vec![
+            AdapterSourceLocation {
+                source_id: "vid-1".to_owned(),
+                path: tier1_req.original_path.clone(),
+                sha256: hash_vid,
+                byte_length: 11,
+            },
+            AdapterSourceLocation {
+                source_id: "still-1".to_owned(),
+                path: still_1_path.clone(),
+                sha256: hash_1.clone(),
+                byte_length: 19,
+            },
+            AdapterSourceLocation {
+                source_id: "still-2".to_owned(),
+                path: still_2_path,
+                sha256: hash_2,
+                byte_length: 19,
+            },
+        ],
+        artifacts: Vec::new(),
+    };
+    store
+        .commit_intake_result(&tier1_req.job_id, &t1_manifest)
+        .expect("commit tier1 video");
+
+    let candidates = store
+        .visual_index_candidates(&case_id, DEFAULT_EMBED_MODEL, None)
+        .expect("candidates");
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].video_source_id, "vid-1");
+    assert_eq!(candidates[0].total_stills, 2);
+    assert_eq!(candidates[0].indexed_stills, 0);
+    assert_eq!(candidates[0].unindexed_stills, 2);
+
+    let unindexed = store
+        .unindexed_stills(&case_id, DEFAULT_EMBED_MODEL, &[])
+        .expect("unindexed");
+    assert_eq!(unindexed.len(), 2);
+
+    // Enqueue a VideoEmbed job covering only still-1 first.
+    let job_dir = temp.path().join("job-embed-1");
+    std::fs::create_dir_all(&job_dir).expect("mkdir");
+    let embed_req = AdapterJobRequest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: "job-embed-1".to_owned(),
+        case_id: case_id.0.clone(),
+        production_id: production.clone(),
+        source_id: "vid-1".to_owned(),
+        original_path: still_1_path.clone(),
+        original_sha256: hash_1.clone(),
+        original_byte_length: 19,
+        logical_name: "Visual index (1 frame)".to_owned(),
+        temporal_relation: TemporalRelationArg::Unknown,
+        artifacts_dir: job_dir.clone(),
+        profile: AdapterProfile::VideoEmbed {
+            broker_endpoint: "evidence-trt".to_owned(),
+            embedding: ModelRef {
+                id: DEFAULT_EMBED_MODEL.to_owned(),
+                revision: "rev-siglip2".to_owned(),
+            },
+            stills: vec![EmbedStillCandidate {
+                source_id: "still-1".to_owned(),
+                path: still_1_path,
+                sha256: hash_1,
+                byte_length: 19,
+            }],
+        },
+    };
+    enqueue(&mut store, &embed_req);
+    store.claim_next_intake_job().expect("claim embed");
+    store
+        .mark_intake_importing(&embed_req.job_id)
+        .expect("importing embed");
+
+    let empty_batch = NormalizedBatch {
+        case_id: case_id.clone(),
+        sources: Vec::new(),
+        edges: Vec::new(),
+    };
+    let batch_path = job_dir.join("normalized-batch.json");
+    std::fs::write(&batch_path, serde_json::to_vec(&empty_batch).expect("json")).expect("write");
+
+    let index_path = job_dir.join("keyframe-index.json");
+    let bad_index = KeyframeIndex {
+        case_id: case_id.clone(),
+        embeddings: vec![IndexedKeyframe {
+            source_id: "still-2".to_owned(), // NOT declared in embed_req.stills!
+            model: DEFAULT_EMBED_MODEL.to_owned(),
+            extractor: "evidence-video".to_owned(),
+            version: "0.1.0".to_owned(),
+            vector: vec![0.0, 1.0, 0.0, 0.0],
+        }],
+    };
+    std::fs::write(&index_path, serde_json::to_vec(&bad_index).expect("json")).expect("write");
+
+    let manifest = AdapterResultManifest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: embed_req.job_id.clone(),
+        batch_path,
+        keyframe_index_path: Some(index_path.clone()),
+        source_locations: Vec::new(),
+        artifacts: Vec::new(),
+    };
+    assert!(
+        store
+            .commit_intake_result(&embed_req.job_id, &manifest)
+            .is_err(),
+        "VideoEmbed must refuse undeclared still source IDs"
+    );
+
+    // Fix the index to reference the declared still-1 and commit cleanly.
+    let good_index = KeyframeIndex {
+        case_id: case_id.clone(),
+        embeddings: vec![IndexedKeyframe {
+            source_id: "still-1".to_owned(),
+            model: DEFAULT_EMBED_MODEL.to_owned(),
+            extractor: "evidence-video".to_owned(),
+            version: "0.1.0".to_owned(),
+            vector: vec![1.0, 0.0, 0.0, 0.0],
+        }],
+    };
+    std::fs::write(&index_path, serde_json::to_vec(&good_index).expect("json")).expect("write");
+    store
+        .commit_intake_result(&embed_req.job_id, &manifest)
+        .expect("commit valid VideoEmbed index");
+    assert_eq!(
+        store.intake_job(&embed_req.job_id).expect("job").state,
+        IntakeJobState::Completed
+    );
+
+    // Incremental check: only still-2 remains unindexed.
+    let remaining = store
+        .unindexed_stills(&case_id, DEFAULT_EMBED_MODEL, &[])
+        .expect("remaining");
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].source_id, "still-2");
+
+    // Visual search retrieves still-1 and enriches it with parent video + local still path.
+    let raw_hits = store
+        .search_keyframes(&case_id, DEFAULT_EMBED_MODEL, &[1.0, 0.0, 0.0, 0.0], 10)
+        .expect("search keyframes");
+    assert_eq!(raw_hits.len(), 1);
+    assert_eq!(raw_hits[0].source_id, "still-1");
+    let enriched = store
+        .enrich_keyframe_hits(&case_id, raw_hits)
+        .expect("enrich hits");
+    assert_eq!(enriched.len(), 1);
+    assert_eq!(enriched[0].video_source_id, "vid-1");
+    assert_eq!(enriched[0].hit.source, "bwc_001.mp4");
+    assert_eq!(enriched[0].start_ms, Some(5_000));
+    assert!(enriched[0].still_path.is_some());
+}
+
+#[test]
+fn audio_diarize_job_appends_observations_without_touching_reviewed_statements() {
+    let temp = tempfile::tempdir().expect("temp");
+    let mut store = Store::open(temp.path().join("diarize.sqlite")).expect("open");
+    let (case_id, production) = open_case(&mut store);
+
+    let audio_path = temp.path().join("bwc_interview.wav");
+    std::fs::write(&audio_path, b"synthetic-wav-payload").expect("write wav");
+    let hash_audio = format!("{:x}", Sha256::digest(b"synthetic-wav-payload"));
+
+    let asr_prov = ExtractionProvenance {
+        extractor: "broker_asr".to_owned(),
+        version: "parakeet-tdt-0.6b-v3@rev".to_owned(),
+        machine_generated: true,
+        confidence: None,
+        review_state: ReviewState::Suggested,
+    };
+    let legacy_diarize_prov = ExtractionProvenance {
+        extractor: "whisperx_diarize".to_owned(),
+        version: "0.1.0".to_owned(),
+        machine_generated: true,
+        confidence: None,
+        review_state: ReviewState::Suggested,
+    };
+    let initial = NormalizedBatch {
+        case_id: case_id.clone(),
+        sources: vec![NormalizedSource {
+            id: "aud-1".to_owned(),
+            production_id: production.clone(),
+            logical_name: "bwc_interview.wav".to_owned(),
+            media_type: "audio/wav".to_owned(),
+            source_kind: SourceKind::Audio,
+            temporal_relation: TemporalRelation::Contemporaneous,
+            sha256: hash_audio.clone(),
+            byte_length: 21,
+            segments: vec![
+                NormalizedSegment {
+                    id: "aud-1-seg-0000".to_owned(),
+                    locator: "00:00:00.000-00:00:03.000".to_owned(),
+                    page: None,
+                    start_ms: Some(0),
+                    end_ms: Some(3_000),
+                    bounding_box: None,
+                    content: vec![NormalizedContent {
+                        id: "aud-1-stmt-0000".to_owned(),
+                        kind: ContentKind::Statement,
+                        text: "State your name for the record.".to_owned(),
+                        speaker_entity_id: None,
+                        attributed_to_entity_id: None,
+                        parent_content_id: None,
+                        raw_time: None,
+                        content_created_at: None,
+                        asserted_time: None,
+                        normalized_start: None,
+                        normalized_end: None,
+                        time_basis: None,
+                        location_text: None,
+                        extraction: asr_prov.clone(),
+                    }],
+                },
+                NormalizedSegment {
+                    id: "aud-1-seg-legacy".to_owned(),
+                    locator: "00:00:03.500-00:00:06.000".to_owned(),
+                    page: None,
+                    start_ms: Some(3_500),
+                    end_ms: Some(6_000),
+                    bounding_box: None,
+                    content: vec![
+                        NormalizedContent {
+                            id: "aud-1-stmt-legacy".to_owned(),
+                            kind: ContentKind::Statement,
+                            text: "Legacy diarized statement.".to_owned(),
+                            speaker_entity_id: None,
+                            attributed_to_entity_id: None,
+                            parent_content_id: None,
+                            raw_time: None,
+                            content_created_at: None,
+                            asserted_time: None,
+                            normalized_start: None,
+                            normalized_end: None,
+                            time_basis: None,
+                            location_text: None,
+                            extraction: asr_prov,
+                        },
+                        NormalizedContent {
+                            id: "aud-1-spk-legacy".to_owned(),
+                            kind: ContentKind::Observation,
+                            text: "Diarization label SPEAKER_09.".to_owned(),
+                            speaker_entity_id: None,
+                            attributed_to_entity_id: None,
+                            parent_content_id: None,
+                            raw_time: None,
+                            content_created_at: None,
+                            asserted_time: None,
+                            normalized_start: None,
+                            normalized_end: None,
+                            time_basis: None,
+                            location_text: None,
+                            extraction: legacy_diarize_prov,
+                        },
+                    ],
+                },
+            ],
+        }],
+        edges: Vec::new(),
+    };
+    store.import_normalized(&initial).expect("import audio");
+    store
+        .relink_source("aud-1", &audio_path)
+        .expect("record audio location");
+
+    // Mark the first statement reviewed by a human before running diarization.
+    store
+        .apply_review(
+            &case_id,
+            &ReviewDecision {
+                target: ReviewTarget::Content,
+                target_id: "aud-1-stmt-0000".to_owned(),
+                to_state: ReviewState::Reviewed,
+                actor: "defender-test".to_owned(),
+                basis: Some("Verified against audio".to_owned()),
+                verified_against_locator: None,
+            },
+        )
+        .expect("review statement");
+
+    // Legacy whisperx_diarize observation still proposes a speaker_candidate edge!
+    let legacy_suggest = store
+        .suggest(&case_id, &[SuggestionKind::DiarizationSpeaker])
+        .expect("suggest legacy");
+    assert_eq!(legacy_suggest.proposed, 1);
+
+    // diarize_targets must select ONLY the un-diarized segment `aud-1-seg-0000`.
+    let targets = store
+        .diarize_targets(&case_id, &[])
+        .expect("diarize targets");
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].segments.len(), 1);
+    assert_eq!(targets[0].segments[0].segment_id, "aud-1-seg-0000");
+
+    let job_dir = temp.path().join("job-diarize-1");
+    std::fs::create_dir_all(&job_dir).expect("mkdir");
+    let diarize_req = AdapterJobRequest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: "job-diarize-1".to_owned(),
+        case_id: case_id.0.clone(),
+        production_id: production.clone(),
+        source_id: "aud-1".to_owned(),
+        original_path: audio_path,
+        original_sha256: hash_audio.clone(),
+        original_byte_length: 21,
+        logical_name: "Speaker diarization (1 recording)".to_owned(),
+        temporal_relation: TemporalRelationArg::Unknown,
+        artifacts_dir: job_dir.clone(),
+        profile: AdapterProfile::AudioDiarize {
+            broker_endpoint: "evidence-trt".to_owned(),
+            diarization: ModelRef {
+                id: DEFAULT_DIARIZATION_MODEL.to_owned(),
+                revision: "rev-diarize".to_owned(),
+            },
+            targets: targets.clone(),
+        },
+    };
+    enqueue(&mut store, &diarize_req);
+    store.claim_next_intake_job().expect("claim");
+    store
+        .mark_intake_importing(&diarize_req.job_id)
+        .expect("importing");
+
+    let diarize_prov = ExtractionProvenance {
+        extractor: "broker_diarize".to_owned(),
+        version: "broker_diarize@speaker-turns/rev-diarize".to_owned(),
+        machine_generated: true,
+        confidence: None,
+        review_state: ReviewState::Suggested,
+    };
+    let good_batch = NormalizedBatch {
+        case_id: case_id.clone(),
+        sources: vec![NormalizedSource {
+            id: "aud-1".to_owned(),
+            production_id: production,
+            logical_name: "bwc_interview.wav".to_owned(),
+            media_type: "audio/wav".to_owned(),
+            source_kind: SourceKind::Audio,
+            temporal_relation: TemporalRelation::Unknown,
+            sha256: hash_audio,
+            byte_length: 21,
+            segments: vec![NormalizedSegment {
+                id: "aud-1-seg-0000".to_owned(),
+                locator: "00:00:00.000-00:00:03.000".to_owned(),
+                page: None,
+                start_ms: Some(0),
+                end_ms: Some(3_000),
+                bounding_box: None,
+                content: vec![NormalizedContent {
+                    id: "aud-1-stmt-0000-spk".to_owned(),
+                    kind: ContentKind::Observation,
+                    text: "Diarization label SPEAKER_00.".to_owned(),
+                    speaker_entity_id: None,
+                    attributed_to_entity_id: None,
+                    parent_content_id: None,
+                    raw_time: None,
+                    content_created_at: None,
+                    asserted_time: None,
+                    normalized_start: None,
+                    normalized_end: None,
+                    time_basis: None,
+                    location_text: None,
+                    extraction: diarize_prov.clone(),
+                }],
+            }],
+        }],
+        edges: vec![NormalizedEdge {
+            id: "aud-1-stmt-0000-speaker-candidate".to_owned(),
+            from_kind: NodeKind::Content,
+            from_id: "aud-1-stmt-0000".to_owned(),
+            relation: EdgeKind::SpeakerCandidate,
+            to_kind: NodeKind::Content,
+            to_id: "aud-1-stmt-0000-spk".to_owned(),
+            rationale:
+                "The diarization adapter aligned `SPEAKER_00` to this exact transcript segment."
+                    .to_owned(),
+            extraction: diarize_prov,
+        }],
+    };
+    let batch_path = job_dir.join("normalized-batch.json");
+    std::fs::write(&batch_path, serde_json::to_vec(&good_batch).expect("json")).expect("write");
+    let manifest = AdapterResultManifest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: diarize_req.job_id.clone(),
+        batch_path,
+        keyframe_index_path: None,
+        source_locations: Vec::new(),
+        artifacts: Vec::new(),
+    };
+    store
+        .commit_intake_result(&diarize_req.job_id, &manifest)
+        .expect("commit additive diarization");
+    assert_eq!(
+        store.intake_job(&diarize_req.job_id).expect("job").state,
+        IntakeJobState::Completed
+    );
+
+    // Reviewed statement remains reviewed, and speaker_candidates surfaces SPEAKER_00.
+    let passages = store
+        .enrichment_passages(&case_id, "aud-1")
+        .expect("passages");
+    let stmt = passages
+        .iter()
+        .find(|p| p.content_id == "aud-1-stmt-0000")
+        .expect("statement still present");
+    assert_eq!(stmt.content_review_state, "reviewed");
+    assert!(stmt.effective.speaker_entity_id.is_none());
+
+    let candidates = store
+        .source_speaker_candidates(&case_id, "aud-1")
+        .expect("speaker candidates");
+    assert_eq!(
+        candidates.get("aud-1-stmt-0000").map(String::as_str),
+        Some("SPEAKER_00")
+    );
+    assert_eq!(
+        candidates.get("aud-1-stmt-legacy").map(String::as_str),
+        Some("SPEAKER_09")
+    );
+
+    // Re-querying diarize_targets now returns empty (all statements diarized).
+    assert_eq!(
+        store
+            .diarize_targets(&case_id, &[])
+            .expect("after diarize")
+            .len(),
+        0
     );
 }

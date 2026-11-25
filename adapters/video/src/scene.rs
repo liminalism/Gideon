@@ -197,16 +197,88 @@ pub fn dropout_span(
     }
 }
 
-/// Whether `ffprobe` is on PATH.
+/// Resolves `ffmpeg` or `ffprobe`: checks `GIDEON_FFMPEG_BIN` /
+/// `GIDEON_FFPROBE_BIN`, then beside the running executable (packaged install),
+/// then `PATH`.
+pub fn resolve_media_tool(stem: &str) -> PathBuf {
+    let env_name = match stem {
+        "ffmpeg" => "GIDEON_FFMPEG_BIN",
+        "ffprobe" => "GIDEON_FFPROBE_BIN",
+        _ => "",
+    };
+    if !env_name.is_empty()
+        && let Some(explicit) = std::env::var_os(env_name)
+    {
+        let path = PathBuf::from(explicit);
+        if !path.as_os_str().is_empty() {
+            return path;
+        }
+    }
+    let filename = if cfg!(windows) {
+        format!("{stem}.exe")
+    } else {
+        stem.to_owned()
+    };
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join(&filename);
+        if sibling.is_file() {
+            return sibling;
+        }
+    }
+    PathBuf::from(stem)
+}
+
+#[cfg(target_os = "windows")]
+fn hide_console_window(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(target_os = "windows"))]
+fn hide_console_window(_command: &mut Command) {}
+
+/// Whether `ffprobe` is available beside the executable or on PATH.
 pub fn ffprobe_available() -> bool {
-    Command::new("ffprobe")
-        .arg("-version")
+    let mut command = Command::new(resolve_media_tool("ffprobe"));
+    command.arg("-version");
+    hide_console_window(&mut command);
+    command.output().is_ok_and(|output| output.status.success())
+}
+
+/// Whether the container carries at least one audio stream.
+pub fn probe_has_audio_stream(path: &Path) -> Result<bool> {
+    let mut command = Command::new(resolve_media_tool("ffprobe"));
+    command
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a",
+            "-show_entries",
+            "stream=index",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path);
+    hide_console_window(&mut command);
+    let output = command
         .output()
-        .is_ok_and(|output| output.status.success())
+        .map_err(|error| Error::Probe(format!("could not run ffprobe audio check: {error}")))?;
+    if !output.status.success() {
+        return Err(Error::Probe(format!(
+            "ffprobe audio check failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    Ok(!String::from_utf8_lossy(&output.stdout).trim().is_empty())
 }
 
 fn probe_duration_ms(path: &Path) -> Result<u64> {
-    let output = Command::new("ffprobe")
+    let mut command = Command::new(resolve_media_tool("ffprobe"));
+    command
         .args([
             "-v",
             "error",
@@ -215,7 +287,9 @@ fn probe_duration_ms(path: &Path) -> Result<u64> {
             "-of",
             "default=noprint_wrappers=1:nokey=1",
         ])
-        .arg(path)
+        .arg(path);
+    hide_console_window(&mut command);
+    let output = command
         .output()
         .map_err(|error| Error::Probe(format!("could not run ffprobe: {error}")))?;
     if !output.status.success() {
@@ -233,7 +307,8 @@ fn probe_duration_ms(path: &Path) -> Result<u64> {
 }
 
 fn probe_last_video_pts_ms(path: &Path) -> Result<Option<u64>> {
-    let output = Command::new("ffprobe")
+    let mut command = Command::new(resolve_media_tool("ffprobe"));
+    command
         .args([
             "-v",
             "error",
@@ -244,7 +319,9 @@ fn probe_last_video_pts_ms(path: &Path) -> Result<Option<u64>> {
             "-of",
             "default=noprint_wrappers=1:nokey=1",
         ])
-        .arg(path)
+        .arg(path);
+    hide_console_window(&mut command);
+    let output = command
         .output()
         .map_err(|error| Error::Probe(format!("could not run ffprobe stream duration: {error}")))?;
     if !output.status.success() {
@@ -256,7 +333,8 @@ fn probe_last_video_pts_ms(path: &Path) -> Result<Option<u64>> {
 }
 
 fn probe_frame_interval_ms(path: &Path) -> Result<u64> {
-    let output = Command::new("ffprobe")
+    let mut command = Command::new(resolve_media_tool("ffprobe"));
+    command
         .args([
             "-v",
             "error",
@@ -267,7 +345,9 @@ fn probe_frame_interval_ms(path: &Path) -> Result<u64> {
             "-of",
             "default=noprint_wrappers=1:nokey=1",
         ])
-        .arg(path)
+        .arg(path);
+    hide_console_window(&mut command);
+    let output = command
         .output()
         .map_err(|error| Error::Probe(format!("could not probe video frame rate: {error}")))?;
     if !output.status.success() {
@@ -325,16 +405,17 @@ fn extract_samples(
     let filter = format!(
         "setpts=PTS-STARTPTS,select='isnan(prev_selected_t){periodic}+gte(t-prev_selected_t,{dedup_s:.6})*gte(scene,{threshold:.6})',metadata=print:file=selected.txt"
     );
-    let status = Command::new("ffmpeg")
+    let mut command = Command::new(resolve_media_tool("ffmpeg"));
+    command
         .current_dir(report_dir.path())
         .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(&input)
         .args(["-filter:v", &filter, "-an", "-fps_mode", "vfr", "-q:v", "3"])
-        .arg(&pattern)
-        .status()
-        .map_err(|error| {
-            Error::Probe(format!("could not run ffmpeg sample extraction: {error}"))
-        })?;
+        .arg(&pattern);
+    hide_console_window(&mut command);
+    let status = command.status().map_err(|error| {
+        Error::Probe(format!("could not run ffmpeg sample extraction: {error}"))
+    })?;
     if !status.success() {
         return Err(Error::Probe(format!(
             "ffmpeg sample extraction exited with {status}"

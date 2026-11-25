@@ -107,23 +107,53 @@ thread count. The resulting directory is handed to
 
 ## Windows package
 
-First build the self-contained Lege OCR TensorRT payload with its own
-`package_windows_tensorrt.ps1`. Gideon converts that payload into the
-checksummed `turbo-ocr` broker pack automatically; pass only the other exported
-model packs:
+Run `scripts\setup_windows_nvidia_sdk.ps1` once first: it finds or prepares
+the TensorRT SDK, CUDA toolkit and OpenCV that TurboOCR's native worker builds
+against, and records them in `.sdk\windows-nvidia.json` (see the root README,
+"Who needs what").
+
+The OCR payload is then built from GitHub: the script fetches Lege at the `rev`
+`Cargo.toml` pins for `rfd`, with its TurboOCR submodule
+(`liminalism/TurboOCR`), compiles `turboocr-text.exe` with CMake and Ninja,
+fetches its release models, copies every DLL its import table names plus
+TensorRT's engine builders for `-TensorRTBuilderArchitectures`, and builds
+`lege-ocr`. Pass `-TurboOcrPayload` instead to use a prebuilt bundle. Gideon
+converts the payload into the checksummed `turbo-ocr` broker pack
+automatically; pass only the other exported model packs:
 
 ```powershell
 .\scripts\package_windows_tensorrt.ps1 `
-  -LegeOcrPayload D:\packages\lege-ocr `
+  -Flavor nvidia `
+  -OutputDirectory target\gideon-nvidia -ReplaceOutput `
   -ModelPacks D:\models\siglip,D:\models\yolo,D:\models\phonon-2,D:\models\qwen `
-  -TensorRTVersion 10.13 `
-  -TensorRTLLMVersion 1.1 `
-  -Gpu 'NVIDIA GeForce RTX 4060 Laptop GPU'
+  -TensorRTLLMVersion 1.1
+
+# Or build the self-extracting Windows installer (CPU or NVIDIA flavor):
+.\scripts\build_windows_installer.ps1 -Flavor cpu
+.\scripts\build_windows_installer.ps1 -Flavor nvidia
 ```
+
+`-TensorRTRuntime download` leaves NVIDIA's TensorRT DLLs out of the package
+and writes `tensorrt-runtime-lock.json` instead: the doctor runs on the DLLs of
+NVIDIA's `tensorrt-cu<major>-libs` wheel from `pypi.nvidia.com`, and the lock
+pins the wheel and each member's size and SHA-256, for `gideon-installer` to
+fetch the runtime and the one engine builder the user's GPU needs, and add
+them to this pack's manifest once they match. `build_windows_installer.ps1
+-Flavor nvidia` uses it by default.
+
+`-TensorRTVersion` and `-Gpu` default to the bundled TensorRT and this PC's GPU.
+The doctors run with the CUDA toolkit, TensorRT and OpenCV taken off `PATH`, as
+on an end user's PC.
 
 Staging fails if either doctor fails. The Lege doctor runs real OCR inference;
 the Evidence doctor verifies every manifest and requires every worker's real
-load probe. `run_windows_tensorrt.ps1` starts the packaged broker. No Python
+load probe. On end-user machines, `gideon-installer` probes the local NVIDIA GPU
+via `nvidia-smi` (no CUDA Toolkit required — only the NVIDIA display driver),
+writes a host-specific `runtime-config.json`, and runs `evidence-trt-broker doctor`
+to compile and cache the TensorRT engines once per GPU/driver/path (re-runnable
+later in `gideon-desktop` under **Tools → Setup & Hardware...**). `gideon-desktop`
+starts `evidence-trt-broker` on demand when a scanned PDF is queued and stops it
+on exit. `run_windows_tensorrt.ps1` starts the packaged broker manually. No Python
 runtime or network model lookup is included. `run_windows_document.ps1`
 invokes the packaged document adapter and points Lege at that same `turbo-ocr`
 pack, avoiding a second copy of TensorRT, OpenCV, and the OCR graphs.

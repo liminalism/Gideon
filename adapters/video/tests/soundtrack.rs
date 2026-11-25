@@ -6,11 +6,11 @@ use evidence_audio::{
     EXTRACTOR_DIARIZE, MappingOptions, SourceIdentity, WhisperxTranscript, format_locator,
     transcript_to_batch,
 };
+use evidence_video::{Scene, SceneAnalysis, VideoIdentity, merge_soundtrack, scenes_to_batch};
 use gideon::{
     CaseId, ContentKind, DemoFixture, NormalizedBatch, ReviewState, SourceKind, Store,
     TemporalRelation,
 };
-use evidence_video::{Scene, SceneAnalysis, VideoIdentity, merge_soundtrack, scenes_to_batch};
 
 const ORIGINAL_HASH: &str = "5050505050505050505050505050505050505050505050505050505050505050";
 const ORIGINAL_BYTES: u64 = 12_280_334;
@@ -239,4 +239,78 @@ fn machine_soundtrack_cannot_arrive_verified() {
         error.to_string().contains("must enter as suggested"),
         "{error}"
     );
+}
+
+#[test]
+fn bwc_mute_detector_finds_pre_event_and_mid_clip_silence_without_ambient_false_positives() {
+    use evidence_audio::DecodedAudio;
+    use evidence_video::{
+        DEFAULT_MUTE_GAP_MS, EXTRACTOR_VIDEO_AUDIO_SILENCE, MUTE_SILENCE_RMS,
+        attach_audio_silence_gaps, detect_audio_silence_spans,
+    };
+    use gideon::ContentKind;
+
+    let rate = 16_000_usize;
+    let mut pcm = Vec::new();
+    // 0..4s: digital silence (BWC pre-event buffer)
+    pcm.extend(std::iter::repeat_n(0.0_f32, 4 * rate));
+    // 4..8s: quiet ambient room tone (RMS ~0.014, well above -60 dBFS)
+    pcm.extend((0..(4 * rate)).map(|i| ((i as f32 * 0.1).sin()) * 0.02));
+    // 8..9s: short 1s pause (below 3s threshold, must not emit a gap)
+    pcm.extend(std::iter::repeat_n(0.0_f32, rate));
+    // 9..12s: ambient sound again
+    pcm.extend((0..(3 * rate)).map(|i| ((i as f32 * 0.15).sin()) * 0.03));
+    // 12..15.5s: 3.5s mid-recording BWC mute
+    pcm.extend(std::iter::repeat_n(0.0_f32, 3 * rate + rate / 2));
+
+    let audio = DecodedAudio {
+        sha256: "bb".repeat(32),
+        byte_length: (pcm.len() * 2) as u64,
+        media_type: "audio/wav".to_owned(),
+        sample_rate: rate as u32,
+        channels: 1,
+        samples: pcm,
+    };
+
+    let report = detect_audio_silence_spans(&audio, DEFAULT_MUTE_GAP_MS, MUTE_SILENCE_RMS);
+    assert!(!report.entirely_silent);
+    assert_eq!(report.spans.len(), 2, "spans: {:?}", report.spans);
+    assert_eq!(report.spans[0].start_ms, 0);
+    assert_eq!(report.spans[0].end_ms, 4_000);
+    assert_eq!(report.spans[1].start_ms, 12_000);
+    assert_eq!(report.spans[1].end_ms, 15_500);
+
+    // Attach onto a video batch and verify suggested RecordingGap provenance.
+    let (_, case_id) = seeded();
+    let id = identity(case_id);
+    let mut batch = scenes_to_batch(&id, &fixture_scenes()).expect("scenes");
+    attach_audio_silence_gaps(&mut batch, &id, &report.spans).expect("attach mute gaps");
+    let mute_gaps: Vec<_> = batch.sources[0]
+        .segments
+        .iter()
+        .flat_map(|seg| &seg.content)
+        .filter(|c| c.extraction.extractor == EXTRACTOR_VIDEO_AUDIO_SILENCE)
+        .collect();
+    assert_eq!(mute_gaps.len(), 2);
+    for gap in mute_gaps {
+        assert_eq!(gap.kind, ContentKind::RecordingGap);
+        assert_eq!(gap.extraction.review_state, ReviewState::Suggested);
+        assert!(gap.extraction.machine_generated);
+    }
+
+    // 100%-silent muted audio track sets entirely_silent = true.
+    let all_muted = DecodedAudio {
+        sha256: "cc".repeat(32),
+        byte_length: (5 * rate * 2) as u64,
+        media_type: "audio/wav".to_owned(),
+        sample_rate: rate as u32,
+        channels: 1,
+        samples: vec![0.0_f32; 5 * rate],
+    };
+    let muted_report =
+        detect_audio_silence_spans(&all_muted, DEFAULT_MUTE_GAP_MS, MUTE_SILENCE_RMS);
+    assert!(muted_report.entirely_silent);
+    assert_eq!(muted_report.spans.len(), 1);
+    assert_eq!(muted_report.spans[0].start_ms, 0);
+    assert_eq!(muted_report.spans[0].end_ms, 5_000);
 }

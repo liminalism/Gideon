@@ -5,13 +5,11 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
-use gideon::{
-    CaseId, ContentKind, DemoFixture, ReviewState, SourceKind, Store, TemporalRelation,
-};
 use evidence_video::{
     CaptionBackend, EXTRACTOR_CAPTION, Keyframe, Scene, SceneAnalysis, SceneCaption, VideoIdentity,
     attach_captions, caption_scene, caption_scenes, scenes_and_captions_to_batch, scenes_to_batch,
 };
+use gideon::{CaseId, ContentKind, DemoFixture, ReviewState, SourceKind, Store, TemporalRelation};
 
 fn identity(case_id: CaseId) -> VideoIdentity {
     VideoIdentity {

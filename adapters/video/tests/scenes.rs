@@ -5,15 +5,15 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use gideon::{
-    CaseId, ContentKind, DemoFixture, EdgeKind, NodeKind, ReviewState, SourceKind, Store,
-    TemporalRelation,
-};
 use evidence_video::{
     DEFAULT_SAMPLE_DEDUP_MS, DEFAULT_SAMPLE_GAP_MS, EXTRACTOR_SCENE, Keyframe, Scene,
     SceneAnalysis, SceneRequest, VideoIdentity, cut_scenes, detect_scenes,
     detect_scenes_with_sampling, dropout_span, ffprobe_available, parse_scene_report,
     scenes_to_batch,
+};
+use gideon::{
+    CaseId, ContentKind, DemoFixture, EdgeKind, NodeKind, ReviewState, SourceKind, Store,
+    TemporalRelation,
 };
 
 fn ffmpeg_available() -> bool {

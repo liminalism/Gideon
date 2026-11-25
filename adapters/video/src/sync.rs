@@ -13,9 +13,10 @@
 //! failure -- the alternative is a guessed alignment a reviewer would have no
 //! way to tell apart from a measured one.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
-use evidence_audio::DecodedAudio;
+use evidence_audio::{DecodedAudio, MediaClass, classify};
 use gideon::{
     CaseId, EdgeKind, ExtractionProvenance, NodeKind, NormalizedBatch, NormalizedEdge, ReviewState,
 };
@@ -24,6 +25,7 @@ use rustfft::num_complex::Complex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::scene::probe_has_audio_stream;
 use crate::{Error, Result};
 
 /// Extractor name stamped on every offset edge.
@@ -63,10 +65,12 @@ const MAX_WORK_SAMPLES: usize = 8_000_000;
 /// How hard to look for the offset between two recordings.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SyncOptions {
-    /// Mono rate the correlation runs at. Lower is faster and coarser.
+    /// Initial mono rate the correlation runs at. Automatically stepped down
+    /// when a long recording pair would otherwise exceed `MAX_WORK_SAMPLES`.
     pub work_rate_hz: u32,
-    /// Largest offset, in milliseconds, considered in either direction.
-    pub max_lag_ms: u64,
+    /// Optional cap on the absolute offset considered, in milliseconds.
+    /// `None` searches the entire valid overlap between the two recordings.
+    pub max_lag_ms: Option<u64>,
     /// Least peak height, in units of the correlation's RMS over the searched
     /// lags, that counts as a measurement rather than as background.
     pub min_prominence: f64,
@@ -78,7 +82,7 @@ impl Default for SyncOptions {
     fn default() -> Self {
         Self {
             work_rate_hz: 4_000,
-            max_lag_ms: 120_000,
+            max_lag_ms: None,
             min_prominence: 8.0,
             min_peak: 0.2,
         }
@@ -155,8 +159,8 @@ pub fn measure_offset(
     b: &DecodedAudio,
     options: &SyncOptions,
 ) -> Result<Option<SyncMeasurement>> {
-    let work_rate = options.work_rate_hz;
-    if work_rate == 0 {
+    let initial_rate = options.work_rate_hz;
+    if initial_rate == 0 {
         return Err(Error::Mapping(
             "the correlation work rate must be positive".to_owned(),
         ));
@@ -167,10 +171,48 @@ pub fn measure_offset(
         ));
     }
 
+    let combined_ms = a.duration_ms().saturating_add(b.duration_ms());
+    let work_rate = effective_work_rate(initial_rate, combined_ms)?;
     let (Some(signal_a), Some(signal_b)) = (work_signal(a, work_rate)?, work_signal(b, work_rate)?)
     else {
         return Ok(None);
     };
+    correlate_work_signals(
+        &signal_a,
+        a.duration_ms(),
+        &signal_b,
+        b.duration_ms(),
+        work_rate,
+        options,
+    )
+}
+
+fn effective_work_rate(requested_hz: u32, combined_duration_ms: u64) -> Result<u32> {
+    let fits = |rate: u32| -> bool {
+        let est = combined_duration_ms.saturating_mul(u64::from(rate)) / 1_000;
+        est <= MAX_WORK_SAMPLES as u64
+    };
+    if fits(requested_hz) {
+        return Ok(requested_hz);
+    }
+    for candidate in [2_000_u32, 1_000, 500] {
+        if candidate < requested_hz && fits(candidate) {
+            return Ok(candidate);
+        }
+    }
+    Err(Error::Mapping(format!(
+        "combined recording duration ({combined_duration_ms} ms) exceeds the {MAX_WORK_SAMPLES}-sample correlation ceiling even at 500 Hz"
+    )))
+}
+
+fn correlate_work_signals(
+    signal_a: &[f64],
+    a_duration_ms: u64,
+    signal_b: &[f64],
+    b_duration_ms: u64,
+    work_rate: u32,
+    options: &SyncOptions,
+) -> Result<Option<SyncMeasurement>> {
     let (len_a, len_b) = (signal_a.len(), signal_b.len());
     if len_a.saturating_add(len_b) > MAX_WORK_SAMPLES {
         return Err(Error::Mapping(format!(
@@ -178,16 +220,19 @@ pub fn measure_offset(
              ceiling; lower the work rate or correlate a shorter span"
         )));
     }
-
-    let correlation = raw_correlation(&signal_a, &signal_b);
-    let evaluated = normalized_lags(&signal_a, &signal_b, &correlation, options);
+    let effective = SyncOptions {
+        work_rate_hz: work_rate,
+        ..*options
+    };
+    let correlation = raw_correlation(signal_a, signal_b);
+    let evaluated = normalized_lags(signal_a, signal_b, &correlation, &effective);
     let Some(&(best_lag, peak)) = evaluated
         .iter()
         .max_by(|left, right| left.1.total_cmp(&right.1))
     else {
         return Ok(None);
     };
-    if peak < options.min_peak {
+    if peak < effective.min_peak {
         return Ok(None);
     }
 
@@ -209,7 +254,7 @@ pub fn measure_offset(
     }
     let background = (sum_squares / counted as f64).sqrt().max(1e-12);
     let prominence = (peak / background).min(MAX_PROMINENCE);
-    if prominence < options.min_prominence {
+    if prominence < effective.min_prominence {
         return Ok(None);
     }
     if rival >= AMBIGUITY_RATIO * peak {
@@ -227,9 +272,218 @@ pub fn measure_offset(
         prominence,
         work_rate_hz: work_rate,
         searched_lag_ms: searched * 1_000 / u64::from(work_rate),
-        a_duration_ms: a.duration_ms(),
-        b_duration_ms: b.duration_ms(),
+        a_duration_ms,
+        b_duration_ms,
     }))
+}
+
+/// Pre-decoded, band-limited, unit-RMS mono work signal for one recording so a
+/// multi-camera batch decodes each original once instead of once per pair.
+#[derive(Debug, Clone)]
+pub struct PreparedSyncTrack {
+    /// Owning original identity.
+    pub side: SyncSide,
+    /// Work sample rate of `samples`.
+    pub work_rate_hz: u32,
+    /// Original audio duration in milliseconds.
+    pub duration_ms: u64,
+    /// Zero-mean, unit-RMS mono signal at `work_rate_hz`.
+    pub samples: Vec<f64>,
+}
+
+/// Decodes one recording once into a [`PreparedSyncTrack`].
+///
+/// Returns `Ok(None)` when a video container has no audio stream or when the
+/// decoded audio is pure silence, so silent CCTV clips never abort a batch.
+pub fn prepare_sync_track(side: &SyncSide, work_rate_hz: u32) -> Result<Option<PreparedSyncTrack>> {
+    if work_rate_hz == 0 {
+        return Err(Error::Mapping(
+            "the correlation work rate must be positive".to_owned(),
+        ));
+    }
+    if matches!(classify(&side.path), MediaClass::Video) && !probe_has_audio_stream(&side.path)? {
+        return Ok(None);
+    }
+    let opened = evidence_audio::open_media(&side.path)?;
+    let duration_ms = opened.audio.duration_ms();
+    let Some(samples) = work_signal(&opened.audio, work_rate_hz)? else {
+        return Ok(None);
+    };
+    Ok(Some(PreparedSyncTrack {
+        side: side.clone(),
+        work_rate_hz,
+        duration_ms,
+        samples,
+    }))
+}
+
+/// Correlates two already-prepared tracks, automatically decimating further if
+/// their combined length exceeds `MAX_WORK_SAMPLES`.
+pub fn correlate_prepared(
+    a: &PreparedSyncTrack,
+    b: &PreparedSyncTrack,
+    options: &SyncOptions,
+) -> Result<Option<SyncMeasurement>> {
+    if a.work_rate_hz == 0 || b.work_rate_hz == 0 || a.work_rate_hz != b.work_rate_hz {
+        return Err(Error::Mapping(
+            "prepared sync tracks must share a positive work rate".to_owned(),
+        ));
+    }
+    let combined_ms = a.duration_ms.saturating_add(b.duration_ms);
+    let target_rate = effective_work_rate(a.work_rate_hz, combined_ms)?;
+    if target_rate == a.work_rate_hz {
+        correlate_work_signals(
+            &a.samples,
+            a.duration_ms,
+            &b.samples,
+            b.duration_ms,
+            target_rate,
+            options,
+        )
+    } else {
+        let Some(sig_a) = decimate_work_signal(&a.samples, a.work_rate_hz, target_rate) else {
+            return Ok(None);
+        };
+        let Some(sig_b) = decimate_work_signal(&b.samples, b.work_rate_hz, target_rate) else {
+            return Ok(None);
+        };
+        correlate_work_signals(
+            &sig_a,
+            a.duration_ms,
+            &sig_b,
+            b.duration_ms,
+            target_rate,
+            options,
+        )
+    }
+}
+
+fn decimate_work_signal(samples: &[f64], from_rate: u32, to_rate: u32) -> Option<Vec<f64>> {
+    let mut work = samples.to_vec();
+    if to_rate < from_rate {
+        low_pass_in_place(&mut work, from_rate, 0.45 * f64::from(to_rate));
+    }
+    let mut resampled = resample_linear(&work, from_rate, to_rate);
+    if resampled.is_empty() {
+        return None;
+    }
+    let count = resampled.len() as f64;
+    let mean = resampled.iter().sum::<f64>() / count;
+    for sample in &mut resampled {
+        *sample -= mean;
+    }
+    let rms = (resampled.iter().map(|s| s * s).sum::<f64>() / count).sqrt();
+    if !rms.is_finite() || rms < SILENT_RMS {
+        return None;
+    }
+    for sample in &mut resampled {
+        *sample /= rms;
+    }
+    Some(resampled)
+}
+
+/// Summary of one multi-camera batch audio sync pass.
+#[derive(Debug, Clone)]
+pub struct SyncGroupOutcome {
+    /// Edges-only normalized batch holding every newly measured `temporally_overlaps` edge.
+    pub batch: NormalizedBatch,
+    /// Number of candidate pairs evaluated with FFT cross-correlation.
+    pub pairs_checked: usize,
+    /// Number of candidate pairs skipped because an alignment edge already existed.
+    pub pairs_skipped_existing: usize,
+    /// Number of candidate recordings skipped because they were silent or had no audio stream.
+    pub tracks_silent: usize,
+    /// Number of new `temporally_overlaps` edges emitted.
+    pub alignments_found: usize,
+}
+
+/// Decodes each recording once, correlates every unordered candidate pair not
+/// in `skip_pairs`, and emits one edges-only [`NormalizedBatch`].
+pub fn sync_group<F>(
+    case_id: &CaseId,
+    sides: &[SyncSide],
+    skip_pairs: &[(String, String)],
+    options: &SyncOptions,
+    mut on_progress: F,
+) -> Result<SyncGroupOutcome>
+where
+    F: FnMut(u64, u64, &str),
+{
+    let mut skip = HashSet::with_capacity(skip_pairs.len() * 2);
+    for (a, b) in skip_pairs {
+        skip.insert((a.as_str(), b.as_str()));
+        skip.insert((b.as_str(), a.as_str()));
+    }
+
+    let total_tracks = sides.len() as u64;
+    let mut prepared: Vec<Option<PreparedSyncTrack>> = Vec::with_capacity(sides.len());
+    let mut tracks_silent = 0_usize;
+    for (idx, side) in sides.iter().enumerate() {
+        on_progress(
+            idx as u64,
+            total_tracks,
+            &format!("Decoding audio for {}", side.logical_name),
+        );
+        let track = prepare_sync_track(side, options.work_rate_hz)?;
+        if track.is_none() {
+            tracks_silent += 1;
+        }
+        prepared.push(track);
+    }
+
+    let mut pairs = Vec::new();
+    let mut pairs_skipped_existing = 0_usize;
+    for i in 0..sides.len() {
+        for j in (i + 1)..sides.len() {
+            let a_id = sides[i].source_id.as_str();
+            let b_id = sides[j].source_id.as_str();
+            if skip.contains(&(a_id, b_id)) {
+                pairs_skipped_existing += 1;
+                continue;
+            }
+            if prepared[i].is_some() && prepared[j].is_some() {
+                pairs.push((i, j));
+            }
+        }
+    }
+
+    let total_pairs = pairs.len() as u64;
+    let mut edges = Vec::new();
+    for (idx, (i, j)) in pairs.iter().copied().enumerate() {
+        let (Some(track_a), Some(track_b)) = (&prepared[i], &prepared[j]) else {
+            continue;
+        };
+        on_progress(
+            idx as u64,
+            total_pairs,
+            &format!(
+                "Correlating {} <-> {}",
+                track_a.side.logical_name, track_b.side.logical_name
+            ),
+        );
+        if let Some(measurement) = correlate_prepared(track_a, track_b, options)? {
+            let pair = SyncPair {
+                case_id: case_id.clone(),
+                a: track_a.side.clone(),
+                b: track_b.side.clone(),
+            };
+            let single = measurement_to_batch(&pair, &measurement)?;
+            edges.extend(single.edges);
+        }
+    }
+
+    let alignments_found = edges.len();
+    Ok(SyncGroupOutcome {
+        batch: NormalizedBatch {
+            case_id: case_id.clone(),
+            sources: Vec::new(),
+            edges,
+        },
+        pairs_checked: pairs.len(),
+        pairs_skipped_existing,
+        tracks_silent,
+        alignments_found,
+    })
 }
 
 /// Turns one measurement into a batch carrying a single suggested edge.
@@ -504,15 +758,14 @@ fn normalized_lags(
     let energy_a = prefix_energy(a);
     let energy_b = prefix_energy(b);
 
-    let max_lag = i64::try_from(
-        options
-            .max_lag_ms
-            .saturating_mul(u64::from(options.work_rate_hz))
-            / 1_000,
-    )
-    .unwrap_or(i64::MAX);
-    let low = -max_lag.min(len_b as i64 - 1);
-    let high = max_lag.min(len_a as i64 - 1);
+    let max_lag = options.max_lag_ms.map_or(i64::MAX, |ms| {
+        i64::try_from(ms.saturating_mul(u64::from(options.work_rate_hz)) / 1_000)
+            .unwrap_or(i64::MAX)
+    });
+    // Negative lags shift `a` forward (`start = -lag < len_a`), while positive
+    // lags shift `b` forward (`len_b - lag > 0`).
+    let low = -max_lag.min(len_a as i64 - 1);
+    let high = max_lag.min(len_b as i64 - 1);
     if low > high {
         return Vec::new();
     }

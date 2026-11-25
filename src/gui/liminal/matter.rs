@@ -17,13 +17,14 @@
 use std::path::PathBuf;
 
 use liminalkit::prelude::*;
+use liminalkit::raster::{Bitmap, Fit, PreparedImage};
 use liminalkit::text::TextStyle;
 use office_core::{CustodyState, MatterStatus, NoteScope, OfferState};
 
 use crate::gui::{NoteDraft, Workspace};
 use crate::{
     CaseId, EnrichmentPassage, ExportAudience, NodeKind, NodeRef, PreviewDescriptor, ReviewState,
-    SearchHit,
+    SearchHit, VisualSearchHit,
 };
 
 use super::audio_player::{AudioPlayerAction, EmbeddedAudioPlayer, format_ms};
@@ -74,10 +75,14 @@ pub enum MatterAction {
     NewIssue,
     /// Enter keyboard Deep Enrichment Sweep for the active case.
     OpenSweep(Option<String>),
+    /// Open modular Deep Analysis / Overnight modal (audio sync, visual finder, diarization).
+    OpenDeepAnalysis,
     /// Save HTML export via `rfd` or open in browser.
     PrintHtml(ExportAudience),
     /// Save canonical JSON export.
     SaveJson(ExportAudience),
+    /// Wake the background intake coordinator after queueing/retrying a job.
+    WakeCoordinator,
 }
 
 /// Persistent state for the Clients & Cases / Matter Workspace screen.
@@ -98,12 +103,15 @@ pub struct MatterScreen {
 
     // Discovery & Viewer tab
     search_field: TextFieldState,
+    visual_search_mode: bool,
     search_results: Option<Vec<SearchHit>>,
+    visual_results: Option<Vec<VisualSearchHit>>,
     selected_source_id: Option<String>,
     selected_content_id: Option<String>,
     sources_scroll: ScrollState,
     passages_scroll: ScrollState,
     current_preview: Option<PreviewDescriptor>,
+    still_preview_cache: Option<(PathBuf, u32, u32, PreparedImage)>,
     pdf_viewer: EmbeddedPdfViewer,
     audio_player: EmbeddedAudioPlayer,
 
@@ -130,12 +138,15 @@ impl MatterScreen {
             file_left_scroll: ScrollState::default(),
             notes_scroll: ScrollState::default(),
             search_field: TextFieldState::new(),
+            visual_search_mode: false,
             search_results: None,
+            visual_results: None,
             selected_source_id: None,
             selected_content_id: None,
             sources_scroll: ScrollState::default(),
             passages_scroll: ScrollState::default(),
             current_preview: None,
+            still_preview_cache: None,
             pdf_viewer: EmbeddedPdfViewer::new(),
             audio_player: EmbeddedAudioPlayer::new(),
             analysis_subtab: 0,
@@ -164,9 +175,11 @@ impl MatterScreen {
         self.selected_matter_id = Some(matter_id.to_owned());
         self.standalone_case_id = None;
         self.search_results = None;
+        self.visual_results = None;
         self.selected_source_id = None;
         self.selected_content_id = None;
         self.current_preview = None;
+        self.still_preview_cache = None;
         self.pdf_viewer.clear();
         self.audio_player.stop();
         let _ = workspace.select_matter(matter_id);
@@ -181,9 +194,11 @@ impl MatterScreen {
         self.standalone_case_id = Some(case_id);
         self.active_tab = 1; // Discovery & Viewer
         self.search_results = None;
+        self.visual_results = None;
         self.selected_source_id = None;
         self.selected_content_id = None;
         self.current_preview = None;
+        self.still_preview_cache = None;
         self.pdf_viewer.clear();
         self.audio_player.stop();
     }
@@ -844,18 +859,59 @@ impl MatterScreen {
                 Length::Px(ui.px(28)),
             ],
         );
-        let srow = hstack(lstack[0], ui.px(4), &[Length::FILL, Length::Px(ui.px(54))]);
+        let srow = hstack(
+            lstack[0],
+            ui.px(4),
+            &[Length::FILL, Length::Px(ui.px(56)), Length::Px(ui.px(48))],
+        );
         let search_enter = ui.input.keys().contains(&KeyInput::Enter);
         let (_, sf) = ui.text_field_input(&mut self.search_field, srow[0], false, false);
-        ui.paint_text_field(&mut self.search_field, srow[0], "Search...", sf, false);
-        let run_search = (sf && search_enter) || ui.button(srow[1], "Find");
+        let placeholder = if self.visual_search_mode {
+            "Visual frame..."
+        } else {
+            "Search text..."
+        };
+        ui.paint_text_field(&mut self.search_field, srow[0], placeholder, sf, false);
+        let mode_label = if self.visual_search_mode {
+            "Visual"
+        } else {
+            "Text"
+        };
+        if theme::btn(
+            ui,
+            srow[1],
+            mode_label,
+            body,
+            if self.visual_search_mode {
+                primary
+            } else {
+                neutral
+            },
+        ) {
+            self.visual_search_mode = !self.visual_search_mode;
+            self.search_results = None;
+            self.visual_results = None;
+        }
+        let run_search = (sf && search_enter) || ui.button(srow[2], "Find");
         if run_search {
             let q = self.search_field.text().trim();
             if q.is_empty() {
                 self.search_results = None;
+                self.visual_results = None;
+            } else if self.visual_search_mode {
+                match workspace.search_visual(q, 24) {
+                    Ok(hits) => {
+                        self.search_results = None;
+                        self.visual_results = Some(hits);
+                    }
+                    Err(err) => action = MatterAction::Toast(err.to_string()),
+                }
             } else {
                 match workspace.search_hits(q, 100) {
-                    Ok(hits) => self.search_results = Some(hits),
+                    Ok(hits) => {
+                        self.visual_results = None;
+                        self.search_results = Some(hits);
+                    }
                     Err(err) => action = MatterAction::Toast(err.to_string()),
                 }
             }
@@ -871,7 +927,38 @@ impl MatterScreen {
 
         let sources = workspace.enrichment_sources().unwrap_or_default();
         let summaries = workspace.production_summaries().unwrap_or_default();
-        let header_line = if summaries.is_empty() {
+        let intake_jobs = workspace.intake_jobs().unwrap_or_default();
+        let active_jobs = intake_jobs
+            .iter()
+            .filter(|j| {
+                matches!(
+                    j.state,
+                    crate::IntakeJobState::Queued
+                        | crate::IntakeJobState::Running
+                        | crate::IntakeJobState::Importing
+                )
+            })
+            .count();
+        let failed_jobs = intake_jobs
+            .iter()
+            .filter(|j| {
+                matches!(
+                    j.state,
+                    crate::IntakeJobState::Failed | crate::IntakeJobState::Interrupted
+                )
+            })
+            .count();
+        let header_line = if active_jobs > 0 {
+            format!(
+                "{} sources | {active_jobs} intake job(s) running...",
+                sources.len()
+            )
+        } else if failed_jobs > 0 {
+            format!(
+                "{} sources | {failed_jobs} intake job(s) failed",
+                sources.len()
+            )
+        } else if summaries.is_empty() {
             "No sources".to_owned()
         } else {
             let total_passages: u32 = summaries.iter().map(|s| s.passages).sum();
@@ -881,7 +968,14 @@ impl MatterScreen {
                 sources.len()
             )
         };
-        ui.label_styled(lstack[2], &header_line, mono, palette::MUTED, Align::Left);
+        let header_color = if failed_jobs > 0 {
+            palette::DANGER_TEXT
+        } else if active_jobs > 0 {
+            palette::WARN_TEXT
+        } else {
+            palette::MUTED
+        };
+        ui.label_styled(lstack[2], &header_line, mono, header_color, Align::Left);
 
         if self.selected_source_id.is_none()
             && let Some(first) = sources.first()
@@ -934,19 +1028,104 @@ impl MatterScreen {
             if let Some(sid) = picked_source {
                 self.selected_source_id = Some(sid);
                 self.search_results = None;
+                self.visual_results = None;
                 self.selected_content_id = None;
+                self.current_preview = None;
             }
         }
 
-        if theme::btn(ui, lstack[4], "Enrichment Sweep", body, neutral) {
+        let bottom_row = hstack(lstack[4], ui.px(6), &[Length::Flex(1.0), Length::Flex(1.0)]);
+        if theme::btn(ui, bottom_row[0], "Enrichment Sweep", body, neutral) {
             action = MatterAction::OpenSweep(self.selected_source_id.clone());
+        }
+        if theme::btn(ui, bottom_row[1], "Deep Analysis...", body, neutral) {
+            action = MatterAction::OpenDeepAnalysis;
         }
 
         // --- Column 1: Passages or Search Hits ---
         let mut active_passage: Option<EnrichmentPassage> = None;
         let mut clicked_passage: Option<EnrichmentPassage> = None;
 
-        if let Some(hits) = self.search_results.clone() {
+        if let Some(vhits) = self.visual_results.clone() {
+            let mstack = vstack(mid_panel, ui.px(6), &[Length::Px(ui.px(24)), Length::FILL]);
+            let hbar = hstack(mstack[0], ui.px(6), &[Length::FILL, Length::Px(ui.px(68))]);
+            ui.label(
+                hbar[0],
+                &format!("Visual frames ({}, chronological)", vhits.len()),
+                palette::INK,
+                Align::Left,
+            );
+            if ui.button(hbar[1], "Clear") {
+                self.visual_results = None;
+            }
+            if vhits.is_empty() {
+                ui.label(
+                    mstack[1].inset(ui.px(10)),
+                    "No indexed keyframes matched.",
+                    palette::MUTED,
+                    Align::Left,
+                );
+            } else {
+                let pheights = vec![ui.px(56); vhits.len()];
+                let mut picked_vhit: Option<usize> = None;
+                ui.scroll_list(
+                    &mut self.passages_scroll,
+                    mstack[1],
+                    &pheights,
+                    |ui, i, r| {
+                        let item = &vhits[i];
+                        let selected = self.selected_content_id.as_deref()
+                            == Some(item.hit.source_id.as_str());
+                        if selected {
+                            ui.painter.fill_rect(r, palette::SELECTION);
+                        } else if ui.input.hovering(r) {
+                            ui.painter.fill_rect(r, palette::HOVER);
+                        }
+                        if ui.input.take_click(r) {
+                            picked_vhit = Some(i);
+                        }
+                        let card = r.inset(ui.px(4));
+                        let prows = vstack(card, ui.px(2), &[Length::Px(ui.px(18)), Length::FILL]);
+                        ui.label_styled(
+                            prows[0],
+                            &format!(
+                                "{} @ {} [{}]",
+                                item.hit.source, item.hit.locator, item.hit.review_state
+                            ),
+                            mono,
+                            palette::ACCENT,
+                            Align::Left,
+                        );
+                        let sub = item.still_path.as_ref().map_or_else(
+                            || "Derived still locator (click to open video)".to_owned(),
+                            |_| {
+                                "Click to preview retained keyframe still & open original video"
+                                    .to_owned()
+                            },
+                        );
+                        ui.label(prows[1], &sub, palette::MUTED, Align::Left);
+                    },
+                );
+                if let Some(idx) = picked_vhit {
+                    let item = &vhits[idx];
+                    self.selected_content_id = Some(item.hit.source_id.clone());
+                    if !item.video_source_id.is_empty() {
+                        self.selected_source_id = Some(item.video_source_id.clone());
+                    }
+                    let original_path = workspace
+                        .source_location(&item.video_source_id)
+                        .ok()
+                        .map(|loc| loc.path);
+                    self.current_preview = Some(PreviewDescriptor::Video {
+                        original_path,
+                        start_ms: item.start_ms.unwrap_or(0),
+                        end_ms: item.end_ms.unwrap_or(0),
+                        frames: item.still_path.iter().cloned().collect(),
+                        verified_context: true,
+                    });
+                }
+            }
+        } else if let Some(hits) = self.search_results.clone() {
             let mstack = vstack(mid_panel, ui.px(6), &[Length::Px(ui.px(24)), Length::FILL]);
             let hbar = hstack(mstack[0], ui.px(6), &[Length::FILL, Length::Px(ui.px(68))]);
             ui.label(
@@ -1024,49 +1203,283 @@ impl MatterScreen {
                 .as_deref()
                 .and_then(|cid| passages.iter().find(|p| p.content_id == cid).cloned());
 
-            let mstack = vstack(mid_panel, ui.px(6), &[Length::Px(ui.px(22)), Length::FILL]);
+            let selected_src = self
+                .selected_source_id
+                .as_deref()
+                .and_then(|sid| sources.iter().find(|s| s.source_id == sid));
+            if passages.is_empty()
+                && self.current_preview.is_none()
+                && let Some(src) = selected_src
+            {
+                self.sync_preview_for_source(workspace, &src.source_id, &src.kind);
+            }
+
+            let alignments = self
+                .selected_source_id
+                .as_deref()
+                .and_then(|sid| workspace.source_sync_alignments(sid).ok())
+                .unwrap_or_default();
+            let align_height = if alignments.is_empty() {
+                0
+            } else {
+                ui.px(24) + ui.px(24) * (alignments.len().min(3) as i32) + ui.px(8)
+            };
+            let mstack = if alignments.is_empty() {
+                vstack(mid_panel, ui.px(6), &[Length::Px(ui.px(22)), Length::FILL])
+            } else {
+                vstack(
+                    mid_panel,
+                    ui.px(6),
+                    &[
+                        Length::Px(ui.px(22)),
+                        Length::Px(align_height),
+                        Length::FILL,
+                    ],
+                )
+            };
             ui.label(
                 mstack[0],
                 &format!("Passages ({})", passages.len()),
                 palette::INK,
                 Align::Left,
             );
-            let pheights = vec![ui.px(60); passages.len()];
-            ui.scroll_list(
-                &mut self.passages_scroll,
-                mstack[1],
-                &pheights,
-                |ui, i, r| {
-                    let p = &passages[i];
-                    let selected =
-                        self.selected_content_id.as_deref() == Some(p.content_id.as_str());
-                    if selected {
-                        ui.painter.fill_rect(r, palette::SELECTION);
-                    } else if ui.input.hovering(r) {
-                        ui.painter.fill_rect(r, palette::HOVER);
+            let mut jump_to_partner: Option<String> = None;
+            let content_area = if alignments.is_empty() {
+                mstack[1]
+            } else {
+                let banner = ui.flat_panel(mstack[1], palette::BG, palette::EDGE, false);
+                let visible = alignments.len().min(3);
+                let mut row_lens = vec![Length::Px(ui.px(18))];
+                row_lens.extend(std::iter::repeat_n(Length::Px(ui.px(22)), visible));
+                let brows = vstack(banner.inset(ui.px(4)), ui.px(2), &row_lens);
+                ui.label_styled(
+                    brows[0],
+                    &format!("Synced cameras ({})", alignments.len()),
+                    mono,
+                    palette::ACCENT,
+                    Align::Left,
+                );
+                for (idx, align) in alignments.iter().take(visible).enumerate() {
+                    let row_rect = brows[idx + 1];
+                    if ui.input.hovering(row_rect) {
+                        ui.painter.fill_rect(row_rect, palette::HOVER);
                     }
-                    if ui.input.take_click(r) {
-                        clicked_passage = Some(p.clone());
+                    if ui.input.take_click(row_rect) {
+                        jump_to_partner = Some(align.partner_source_id.clone());
                     }
-                    let card = r.inset(ui.px(4));
-                    let prows = vstack(card, ui.px(2), &[Length::Px(ui.px(18)), Length::FILL]);
-                    let h = hstack(prows[0], ui.px(4), &[Length::FILL, Length::Px(ui.px(78))]);
-                    ui.label_styled(h[0], &p.locator, mono, palette::MUTED, Align::Left);
-                    let tone = match p.content_review_state.as_str() {
-                        "verified" => BadgeTone::Ok,
-                        "reviewed" => BadgeTone::Neutral,
-                        "rejected" => BadgeTone::Danger,
-                        _ => BadgeTone::Warn,
-                    };
-                    theme::status_badge(ui, h[1], &p.content_review_state, tone);
-                    ui.label(
-                        prows[1],
-                        &theme::truncate_chars(&p.text, 84),
+                    let cols = hstack(row_rect, ui.px(4), &[Length::FILL, Length::Px(ui.px(74))]);
+                    let summary = format!(
+                        "{} — {}",
+                        align.partner_name,
+                        align
+                            .rationale
+                            .strip_prefix("audio cross-correlation: ")
+                            .unwrap_or(&align.rationale)
+                    );
+                    ui.label_styled(
+                        cols[0],
+                        &theme::truncate_chars(&summary, 58),
+                        mono,
                         palette::INK,
                         Align::Left,
                     );
-                },
-            );
+                    let tone = match align.review_state.as_str() {
+                        "verified" => BadgeTone::Ok,
+                        "reviewed" => BadgeTone::Neutral,
+                        _ => BadgeTone::Warn,
+                    };
+                    theme::status_badge(ui, cols[1], &align.review_state, tone);
+                }
+                mstack[2]
+            };
+            if let Some(partner_id) = jump_to_partner {
+                self.selected_source_id = Some(partner_id);
+                self.search_results = None;
+                self.selected_content_id = None;
+                self.current_preview = None;
+            }
+            if passages.is_empty()
+                && let Some(src) = selected_src
+            {
+                let latest_job = intake_jobs
+                    .iter()
+                    .find(|job| job.source_id == src.source_id);
+                let empty_rows = vstack(
+                    content_area.inset(ui.px(10)),
+                    ui.px(8),
+                    &[
+                        Length::Px(ui.px(22)),
+                        Length::Px(ui.px(44)),
+                        Length::Px(ui.px(32)),
+                        Length::FILL,
+                    ],
+                );
+                if let Some(job) = latest_job {
+                    let (status_label, tone, detail) = match job.state {
+                        crate::IntakeJobState::Queued => (
+                            "QUEUED",
+                            BadgeTone::Warn,
+                            format!("Waiting to run {} adapter...", job.modality),
+                        ),
+                        crate::IntakeJobState::Running | crate::IntakeJobState::Importing => (
+                            "PROCESSING",
+                            BadgeTone::Warn,
+                            job.message
+                                .clone()
+                                .unwrap_or_else(|| format!("Running {} adapter...", job.modality)),
+                        ),
+                        crate::IntakeJobState::Failed | crate::IntakeJobState::Interrupted => (
+                            "FAILED",
+                            BadgeTone::Danger,
+                            job.error
+                                .clone()
+                                .or_else(|| job.message.clone())
+                                .unwrap_or_else(|| "Adapter job failed.".to_owned()),
+                        ),
+                        crate::IntakeJobState::Completed => (
+                            "COMPLETED",
+                            BadgeTone::Ok,
+                            "Adapter completed with no extracted passages.".to_owned(),
+                        ),
+                    };
+                    let badge_row = hstack(
+                        empty_rows[0],
+                        ui.px(8),
+                        &[Length::Px(ui.px(96)), Length::FILL],
+                    );
+                    theme::status_badge(ui, badge_row[0], status_label, tone);
+                    ui.label(badge_row[1], &job.modality, palette::MUTED, Align::Left);
+                    ui.label_styled(
+                        empty_rows[1],
+                        &theme::truncate_chars(&detail, 120),
+                        mono,
+                        palette::INK,
+                        Align::Left,
+                    );
+                    if matches!(
+                        job.state,
+                        crate::IntakeJobState::Failed | crate::IntakeJobState::Interrupted
+                    ) && theme::btn(
+                        ui,
+                        Rect::new(
+                            empty_rows[2].x,
+                            empty_rows[2].y,
+                            ui.px(140),
+                            empty_rows[2].h,
+                        ),
+                        "Retry Processing",
+                        body,
+                        primary,
+                    ) {
+                        match workspace.enqueue_processing_for_source(&src.source_id) {
+                            Ok(_) => action = MatterAction::WakeCoordinator,
+                            Err(err) => action = MatterAction::Toast(err.to_string()),
+                        }
+                    }
+                } else {
+                    ui.label(
+                        empty_rows[0],
+                        "No passages extracted yet.",
+                        palette::MUTED,
+                        Align::Left,
+                    );
+                    ui.label(
+                        empty_rows[1],
+                        "The original file is viewable/playable on the right. Queue background extraction when ready.",
+                        palette::MUTED,
+                        Align::Left,
+                    );
+                    if matches!(src.kind.as_str(), "document" | "audio" | "video")
+                        && theme::btn(
+                            ui,
+                            Rect::new(
+                                empty_rows[2].x,
+                                empty_rows[2].y,
+                                ui.px(156),
+                                empty_rows[2].h,
+                            ),
+                            "Run Processing Now",
+                            body,
+                            primary,
+                        )
+                    {
+                        match workspace.enqueue_processing_for_source(&src.source_id) {
+                            Ok(_) => action = MatterAction::WakeCoordinator,
+                            Err(err) => action = MatterAction::Toast(err.to_string()),
+                        }
+                    }
+                }
+            } else {
+                let speaker_candidates = self
+                    .selected_source_id
+                    .as_deref()
+                    .and_then(|sid| workspace.source_speaker_candidates(sid).ok())
+                    .unwrap_or_default();
+                let pheights = vec![ui.px(60); passages.len()];
+                ui.scroll_list(
+                    &mut self.passages_scroll,
+                    content_area,
+                    &pheights,
+                    |ui, i, r| {
+                        let p = &passages[i];
+                        let selected =
+                            self.selected_content_id.as_deref() == Some(p.content_id.as_str());
+                        if selected {
+                            ui.painter.fill_rect(r, palette::SELECTION);
+                        } else if ui.input.hovering(r) {
+                            ui.painter.fill_rect(r, palette::HOVER);
+                        }
+                        if ui.input.take_click(r) {
+                            clicked_passage = Some(p.clone());
+                        }
+                        let card = r.inset(ui.px(4));
+                        let prows = vstack(card, ui.px(2), &[Length::Px(ui.px(18)), Length::FILL]);
+                        let speaker_tag = if p.effective.speaker_entity_id.is_none() {
+                            speaker_candidates.get(&p.content_id)
+                        } else {
+                            None
+                        };
+                        if let Some(label) = speaker_tag {
+                            let h = hstack(
+                                prows[0],
+                                ui.px(4),
+                                &[Length::FILL, Length::Px(ui.px(108)), Length::Px(ui.px(78))],
+                            );
+                            ui.label_styled(h[0], &p.locator, mono, palette::MUTED, Align::Left);
+                            theme::status_badge(
+                                ui,
+                                h[1],
+                                &format!("{label} ?"),
+                                BadgeTone::Neutral,
+                            );
+                            let tone = match p.content_review_state.as_str() {
+                                "verified" => BadgeTone::Ok,
+                                "reviewed" => BadgeTone::Neutral,
+                                "rejected" => BadgeTone::Danger,
+                                _ => BadgeTone::Warn,
+                            };
+                            theme::status_badge(ui, h[2], &p.content_review_state, tone);
+                        } else {
+                            let h =
+                                hstack(prows[0], ui.px(4), &[Length::FILL, Length::Px(ui.px(78))]);
+                            ui.label_styled(h[0], &p.locator, mono, palette::MUTED, Align::Left);
+                            let tone = match p.content_review_state.as_str() {
+                                "verified" => BadgeTone::Ok,
+                                "reviewed" => BadgeTone::Neutral,
+                                "rejected" => BadgeTone::Danger,
+                                _ => BadgeTone::Warn,
+                            };
+                            theme::status_badge(ui, h[1], &p.content_review_state, tone);
+                        }
+                        ui.label(
+                            prows[1],
+                            &theme::truncate_chars(&p.text, 84),
+                            palette::INK,
+                            Align::Left,
+                        );
+                    },
+                );
+            }
         }
 
         if let Some(p) = clicked_passage {
@@ -1148,6 +1561,34 @@ impl MatterScreen {
                     )
                 {
                     let _ = theme::open_external(&path);
+                }
+                if let Some(still_path) = frames.first()
+                    && vstack_area[3].w > 24
+                    && vstack_area[3].h > 24
+                {
+                    let target_w = vstack_area[3].w as u32;
+                    let target_h = vstack_area[3].h as u32;
+                    let cache_hit =
+                        self.still_preview_cache
+                            .as_ref()
+                            .is_some_and(|(p, w, h, _)| {
+                                p == still_path && *w == target_w && *h == target_h
+                            });
+                    if !cache_hit
+                        && let Some(prepared) = load_still_preview(still_path, target_w, target_h)
+                    {
+                        self.still_preview_cache =
+                            Some((still_path.clone(), target_w, target_h, prepared));
+                    }
+                    if let Some((_, _, _, image)) = &self.still_preview_cache {
+                        let draw_x = vstack_area[3].x
+                            + ((vstack_area[3].w - image.width() as i32) / 2).max(0);
+                        let draw_y = vstack_area[3].y
+                            + ((vstack_area[3].h - image.height() as i32) / 2).max(0);
+                        ui.painter.push_clip(vstack_area[3]);
+                        ui.painter.draw_image(image, draw_x, draw_y);
+                        ui.painter.pop_clip();
+                    }
                 }
             }
             Some(PreviewDescriptor::Unavailable { locator, reason }) => {
@@ -1277,8 +1718,22 @@ impl MatterScreen {
         action
     }
 
+    fn sync_preview_for_source(
+        &mut self,
+        workspace: &Workspace,
+        source_id: &str,
+        source_kind: &str,
+    ) {
+        let preview = workspace.source_preview(source_id, source_kind).ok();
+        self.apply_preview(preview);
+    }
+
     fn sync_preview_for_passage(&mut self, workspace: &Workspace, passage: &EnrichmentPassage) {
         let preview = workspace.passage_preview(passage).ok();
+        self.apply_preview(preview);
+    }
+
+    fn apply_preview(&mut self, preview: Option<PreviewDescriptor>) {
         match &preview {
             Some(PreviewDescriptor::Document {
                 original_path: Some(path),
@@ -1622,4 +2077,36 @@ pub fn open_printable_html(
     std::fs::write(&path, html).map_err(|err| err.to_string())?;
     theme::open_external(&path).map_err(|err| err.to_string())?;
     Ok(path)
+}
+
+/// Decodes a retained keyframe JPEG/PNG into a `PreparedImage` scaled to fit
+/// within `max_w x max_h` for inline rendering inside the video preview panel.
+fn load_still_preview(path: &std::path::Path, max_w: u32, max_h: u32) -> Option<PreparedImage> {
+    let decoded = image::open(path).ok()?.to_rgb8();
+    let width = decoded.width();
+    let height = decoded.height();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let raw = decoded.as_raw();
+    let mut pixels = Vec::with_capacity((width * height) as usize);
+    for chunk in raw.as_chunks::<3>().0 {
+        let pixel = 0xff00_0000
+            | (u32::from(chunk[0]) << 16)
+            | (u32::from(chunk[1]) << 8)
+            | u32::from(chunk[2]);
+        pixels.push(pixel);
+    }
+    let bitmap = Bitmap {
+        width,
+        height,
+        pixels,
+    };
+    Some(PreparedImage::from_bitmap(
+        &bitmap,
+        max_w.max(1),
+        max_h.max(1),
+        Fit::Contain,
+        0.0,
+    ))
 }

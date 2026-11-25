@@ -4,14 +4,14 @@
 
 use std::path::{Path, PathBuf};
 
-use gideon::{
-    CaseId, ContentKind, DemoFixture, NormalizedContent, ReviewState, SourceKind, Store,
-    TemporalRelation,
-};
 use evidence_video::{
     ClockBackend, ClockReading, EXTRACTOR_CLOCK, Keyframe, OverlayBand, RawClockText, Result,
     Scene, SceneAnalysis, VideoIdentity, attach_clock_readings, parse_clock_text, read_clocks,
     scenes_to_batch,
+};
+use gideon::{
+    CaseId, ContentKind, DemoFixture, NormalizedContent, ReviewState, SourceKind, Store,
+    TemporalRelation,
 };
 
 /// A backend that answers with fixed OCR text and never opens the still.

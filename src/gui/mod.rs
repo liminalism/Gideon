@@ -4,6 +4,7 @@
 //! translates user operations into the kernel's typed API. The cross-platform
 //! `liminalkit` desktop shell is available behind `gui-liminal`.
 
+use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,19 +23,23 @@ use crate::{
     AdvocacyKind, AuthoredCharge, AuthoredElementMapping, AuthoredEntity, AuthoredLink,
     AuthoredProposition, CaseDigest, CaseId, CaseStanding, CollationEntry, CollationIndex,
     ContentForm, ContentInterpretation, CourtDocket, CrossCaseEntityMatch, DemoFixture,
-    DiscoveryDropPlan, DiscoveryItem, DocketRow, DropIntakeOutcome, EdgeKind, ElementAssessment,
-    ElementRow, EnrichmentField, EnrichmentPassage, EnrichmentSession, EnrichmentSource,
-    EnrichmentValue, EntityCandidate, EntityKind, ExportAudience, IntakeArtifact, IntakeJob,
-    InterpretationBatch, InterpretationTarget, IssueWorkspace, KeyframeHit, Materiality,
-    NewIntakeJob, NodeKind, NodeRef, NormalizedBatch, OfficeDesk, OpenedProduction, Overview,
-    PendingInput, PerceptionBasis, PreviewDescriptor, ProductionArrivalSummary,
-    ProposedAdvocacyItem, ProposedAnnotation, ProposedBrief, ProposedCase, ProposedCharge,
-    ProposedContentGroup, ProposedElementMapping, ProposedEntity, ProposedInterpretation,
-    ProposedLink, ProposedOccurrence, ProposedProduction, ProposedProposition,
-    ProposedSourceProfile, PropositionPacket, ReviewDecision, ReviewEvent, ReviewQueueItem,
-    ReviewState, ReviewTarget, SearchHit, SourceLocation, SourceProfile, Store, SuggestionKind,
-    TemporalStance, TimeEntry, TimelineEntry, WitnessStatement, WorkProductVersion,
-    ingest_drop_plan, render_disclosable_html, render_work_file_html, scan_discovery_paths,
+    DiarizationReadiness, DiarizeCandidateRow, DiscoveryDropPlan, DiscoveryItem, DocketRow,
+    DropIntakeOutcome, EdgeKind, ElementAssessment, ElementRow, EnrichmentField, EnrichmentPassage,
+    EnrichmentSession, EnrichmentSource, EnrichmentValue, EntityCandidate, EntityKind,
+    ExportAudience, IntakeArtifact, IntakeJob, InterpretationBatch, InterpretationTarget,
+    IssueWorkspace, KeyframeHit, Materiality, NewIntakeJob, NodeKind, NodeRef, NormalizedBatch,
+    OfficeDesk, OpenedProduction, Overview, PendingInput, PerceptionBasis, PreviewDescriptor,
+    ProductionArrivalSummary, ProposedAdvocacyItem, ProposedAnnotation, ProposedBrief,
+    ProposedCase, ProposedCharge, ProposedContentGroup, ProposedElementMapping, ProposedEntity,
+    ProposedInterpretation, ProposedLink, ProposedOccurrence, ProposedProduction,
+    ProposedProposition, ProposedSourceProfile, PropositionPacket, ReviewDecision, ReviewEvent,
+    ReviewQueueItem, ReviewState, ReviewTarget, SearchHit, SourceAlignmentSummary, SourceLocation,
+    SourceProfile, Store, SuggestionKind, SyncCandidateRow, TemporalStance, TimeEntry,
+    TimelineEntry, VisualIndexCandidate, VisualReadiness, VisualSearchHit, WitnessStatement,
+    WorkProductVersion, enqueue_audio_diarize_job, enqueue_source_processing,
+    enqueue_video_embed_job, enqueue_video_sync_job, ingest_drop_plan, ingest_drop_plan_with_ocr,
+    ingest_drop_plan_with_profiles, intake_artifacts_root, render_disclosable_html,
+    render_work_file_html, scan_discovery_paths,
 };
 
 #[cfg(feature = "gui-liminal")]
@@ -2366,6 +2371,18 @@ impl Workspace {
         existing_production_id: Option<&str>,
         plan: &DiscoveryDropPlan,
     ) -> GuiResult<DropIntakeOutcome> {
+        self.ingest_dropped_plan_with_ocr(production_label, existing_production_id, plan, None)
+    }
+
+    /// Hybrid drop intake that routes scanned PDFs into the brokered GPU OCR
+    /// queue when `ocr_profile` is available.
+    pub fn ingest_dropped_plan_with_ocr(
+        &mut self,
+        production_label: &str,
+        existing_production_id: Option<&str>,
+        plan: &DiscoveryDropPlan,
+        ocr_profile: Option<&crate::DocumentOcrProfile>,
+    ) -> GuiResult<DropIntakeOutcome> {
         let case_id = self.active_case_id()?.clone();
         let (production_id, label) = if let Some(id) = existing_production_id {
             (id.to_owned(), production_label.to_owned())
@@ -2387,9 +2404,336 @@ impl Workspace {
             )?;
             (opened.id, opened.label)
         };
-        let outcome = ingest_drop_plan(&mut self.store, &case_id, &production_id, &label, plan)?;
+        let outcome = if ocr_profile.is_some() {
+            ingest_drop_plan_with_ocr(
+                &mut self.store,
+                &case_id,
+                &production_id,
+                &label,
+                plan,
+                ocr_profile,
+            )?
+        } else {
+            ingest_drop_plan(&mut self.store, &case_id, &production_id, &label, plan)?
+        };
         self.refresh_court().ok();
         Ok(outcome)
+    }
+
+    /// Ingests a dropped batch using all available adapter profiles (document
+    /// GPU OCR, native CPU speech, and Tier-1 video).
+    pub fn ingest_dropped_plan_with_profiles(
+        &mut self,
+        production_label: &str,
+        existing_production_id: Option<&str>,
+        plan: &DiscoveryDropPlan,
+        profiles: &crate::IntakeProfiles,
+    ) -> GuiResult<DropIntakeOutcome> {
+        let case_id = self.active_case_id()?.clone();
+        let (production_id, label) = if let Some(id) = existing_production_id {
+            (id.to_owned(), production_label.to_owned())
+        } else {
+            let label = if production_label.trim().is_empty() {
+                plan.suggested_production_label.clone()
+            } else {
+                production_label.trim().to_owned()
+            };
+            let opened = self.store.open_production(
+                &case_id,
+                &ProposedProduction {
+                    id: None,
+                    label: label.clone(),
+                    producing_party: None,
+                    received_at: None,
+                    notes: None,
+                },
+            )?;
+            (opened.id, opened.label)
+        };
+        let outcome = ingest_drop_plan_with_profiles(
+            &mut self.store,
+            &case_id,
+            &production_id,
+            &label,
+            plan,
+            profiles,
+        )?;
+        self.refresh_court().ok();
+        Ok(outcome)
+    }
+
+    /// Queues background OCR, transcription, or video indexing for an
+    /// already-imported source in the active case.
+    pub fn enqueue_processing_for_source(&mut self, source_id: &str) -> GuiResult<IntakeJob> {
+        let case_id = self.active_case_id()?.clone();
+        let db = self
+            .database
+            .as_deref()
+            .ok_or_else(|| GuiError::new("background processing requires a persisted database"))?;
+        let profiles = self.hardware_status().intake_profiles(db);
+        Ok(enqueue_source_processing(
+            &mut self.store,
+            &case_id,
+            source_id,
+            &profiles,
+        )?)
+    }
+
+    /// Lists audio and video sources in the active case eligible for
+    /// multi-camera audio cross-correlation sync.
+    pub fn sync_candidates(&self, production_id: Option<&str>) -> GuiResult<Vec<SyncCandidateRow>> {
+        let case_id = self.active_case_id()?;
+        Ok(self.store.sync_candidates(case_id, production_id)?)
+    }
+
+    /// Queues a zero-model multi-camera audio sync job across the selected
+    /// audio/video sources in the active case.
+    pub fn enqueue_video_sync(
+        &mut self,
+        production_id: Option<&str>,
+        selected_source_ids: &[String],
+    ) -> GuiResult<IntakeJob> {
+        let case_id = self.active_case_id()?.clone();
+        let db = self
+            .database
+            .as_deref()
+            .ok_or_else(|| GuiError::new("background processing requires a persisted database"))?;
+        let artifacts_root = intake_artifacts_root(db);
+        Ok(enqueue_video_sync_job(
+            &mut self.store,
+            &case_id,
+            production_id,
+            selected_source_ids,
+            &artifacts_root,
+        )?)
+    }
+
+    /// Returns `temporally_overlaps` source alignments touching `source_id`.
+    pub fn source_sync_alignments(
+        &self,
+        source_id: &str,
+    ) -> GuiResult<Vec<SourceAlignmentSummary>> {
+        let case_id = self.active_case_id()?;
+        Ok(self.store.source_sync_alignments(case_id, source_id)?)
+    }
+
+    /// Lists video sources in the active case with their Tier 1 retained still
+    /// counts and how many stills are already indexed for visual search.
+    pub fn visual_index_candidates(
+        &self,
+        production_id: Option<&str>,
+    ) -> GuiResult<Vec<VisualIndexCandidate>> {
+        let case_id = self.active_case_id()?;
+        let model = match &self.hardware_status().visual_readiness {
+            VisualReadiness::Ready { model_id, .. }
+            | VisualReadiness::NeedsRuntime { model_id, .. } => model_id.clone(),
+            VisualReadiness::NotInstalled => crate::DEFAULT_EMBED_MODEL_ID.to_owned(),
+        };
+        Ok(self
+            .store
+            .visual_index_candidates(case_id, &model, production_id)?)
+    }
+
+    /// Queues an additive visual finder indexing pass over already-extracted
+    /// Tier 1 stills for the selected videos.
+    pub fn enqueue_visual_index(&mut self, video_source_ids: &[String]) -> GuiResult<IntakeJob> {
+        let case_id = self.active_case_id()?.clone();
+        let db = self
+            .database
+            .as_deref()
+            .ok_or_else(|| GuiError::new("background processing requires a persisted database"))?;
+        let status = self.hardware_status();
+        let profile = status.visual_intake_profile(db).ok_or_else(|| match status.visual_readiness {
+            VisualReadiness::NeedsRuntime { reason, .. } => GuiError::new(reason),
+            _ => GuiError::new(
+                "Visual finder model (siglip2-base-patch16-384) is not installed; check Tools -> Setup & Hardware.",
+            ),
+        })?;
+        Ok(enqueue_video_embed_job(
+            &mut self.store,
+            &case_id,
+            &profile,
+            video_source_ids,
+        )?)
+    }
+
+    /// Lists audio and video recordings in the active case with their timed
+    /// transcript counts and how many statements already have a diarization
+    /// candidate observation.
+    pub fn diarize_candidates(
+        &self,
+        production_id: Option<&str>,
+    ) -> GuiResult<Vec<DiarizeCandidateRow>> {
+        let case_id = self.active_case_id()?;
+        Ok(self.store.diarize_candidates(case_id, production_id)?)
+    }
+
+    /// Queues an additive anonymous speaker diarization pass (`SPEAKER_nn`)
+    /// over already-transcribed audio and video recordings.
+    pub fn enqueue_speaker_diarization(&mut self, source_ids: &[String]) -> GuiResult<IntakeJob> {
+        let case_id = self.active_case_id()?.clone();
+        let db = self
+            .database
+            .as_deref()
+            .ok_or_else(|| GuiError::new("background processing requires a persisted database"))?;
+        let status = self.hardware_status();
+        let profile = status
+            .diarization_intake_profile(db)
+            .ok_or_else(|| match status.diarization_readiness {
+                DiarizationReadiness::NeedsRuntime { reason, .. } => GuiError::new(reason),
+                _ => GuiError::new(
+                    "Speaker diarization pack (speaker-turns) is not installed; check Tools -> Setup & Hardware.",
+                ),
+            })?;
+        Ok(enqueue_audio_diarize_job(
+            &mut self.store,
+            &case_id,
+            &profile,
+            source_ids,
+        )?)
+    }
+
+    /// Returns `statement_content_id -> "SPEAKER_nn"` for unrejected anonymous
+    /// speaker candidate edges on `source_id`.
+    pub fn source_speaker_candidates(&self, source_id: &str) -> GuiResult<HashMap<String, String>> {
+        let case_id = self.active_case_id()?;
+        Ok(self.store.source_speaker_candidates(case_id, source_id)?)
+    }
+
+    /// Runs a local text-to-frame visual search across indexed video keyframes,
+    /// returning strictly unscored hits in chronological order enriched with
+    /// local still paths for inline preview.
+    pub fn search_visual(&self, query: &str, limit: u32) -> GuiResult<Vec<VisualSearchHit>> {
+        #[derive(serde::Deserialize)]
+        struct QueryVectorPayload {
+            vector: Vec<f32>,
+        }
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let case_id = self.active_case_id()?;
+        let models = self.store.keyframe_models(case_id)?;
+        if models.is_empty() {
+            return Err(GuiError::new(
+                "No video frames are indexed yet. Open Deep Analysis -> Index Frames first.",
+            ));
+        }
+        let status = self.hardware_status();
+        let VisualReadiness::Ready { model_id, revision } = status.visual_readiness else {
+            return Err(GuiError::new(
+                "Visual finder model is not ready; check Tools -> Setup & Hardware.",
+            ));
+        };
+        if !models.iter().any(|m| m == &model_id) {
+            return Err(GuiError::new(format!(
+                "No frames are indexed for `{model_id}` yet. Open Deep Analysis -> Index Frames."
+            )));
+        }
+        let video_bin = status.layout.video_adapter_bin.ok_or_else(|| {
+            GuiError::new("evidence-video executable is not installed beside the application")
+        })?;
+        let mut broker =
+            crate::BrokerSupervisor::new(self.data_dir(), crate::DEFAULT_BROKER_ENDPOINT);
+        let _ = broker.ensure_running();
+
+        let mut command = std::process::Command::new(&video_bin);
+        command
+            .arg("embed-query")
+            .arg("--trt-endpoint")
+            .arg(crate::DEFAULT_BROKER_ENDPOINT)
+            .arg("--model")
+            .arg(&model_id)
+            .arg("--revision")
+            .arg(&revision)
+            .arg(query)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        let output = command.output().map_err(|error| {
+            GuiError::new(format!(
+                "could not run {} embed-query: {error}",
+                video_bin.display()
+            ))
+        })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            return Err(GuiError::new(if stderr.is_empty() {
+                format!("visual query embedding failed ({})", output.status)
+            } else {
+                stderr
+            }));
+        }
+        let parsed: QueryVectorPayload = serde_json::from_slice(&output.stdout)
+            .map_err(|error| GuiError::new(format!("invalid visual query vector JSON: {error}")))?;
+        let hits = self
+            .store
+            .search_keyframes(case_id, &model_id, &parsed.vector, limit)?;
+        Ok(self.store.enrich_keyframe_hits(case_id, hits)?)
+    }
+
+    /// Returns a preview descriptor for a source even before any passages exist
+    /// so freshly dropped PDFs, audio, and video can be viewed/played right away.
+    pub fn source_preview(
+        &self,
+        source_id: &str,
+        source_kind: &str,
+    ) -> GuiResult<PreviewDescriptor> {
+        let location = self.store.source_location(source_id)?;
+        let path = location.path;
+        let exists = path.is_file();
+        if !exists {
+            return Ok(PreviewDescriptor::Unavailable {
+                locator: source_id.to_owned(),
+                reason: format!("original missing at {}", path.display()),
+            });
+        }
+        Ok(match source_kind {
+            "document" => PreviewDescriptor::Document {
+                original_path: Some(path),
+                page: 1,
+                bounding_box: None,
+                page_image: None,
+                verified_context: true,
+            },
+            "audio" => PreviewDescriptor::Audio {
+                original_path: Some(path),
+                start_ms: 0,
+                end_ms: 0,
+                waveform: None,
+                verified_context: true,
+            },
+            "video" => PreviewDescriptor::Video {
+                original_path: Some(path),
+                start_ms: 0,
+                end_ms: 0,
+                frames: Vec::new(),
+                verified_context: true,
+            },
+            _ => PreviewDescriptor::Unavailable {
+                locator: source_id.to_owned(),
+                reason: "no embedded preview for this source kind".to_owned(),
+            },
+        })
+    }
+
+    /// Resolves the user data directory backing this workspace.
+    pub fn data_dir(&self) -> PathBuf {
+        self.database
+            .as_deref()
+            .and_then(Path::parent)
+            .filter(|p| !p.as_os_str().is_empty())
+            .map_or_else(crate::default_data_dir, Path::to_path_buf)
+    }
+
+    /// Inspects local installation paths, NVIDIA GPU hardware, and `TensorRT` OCR readiness.
+    pub fn hardware_status(&self) -> crate::HardwareStatus {
+        crate::HardwareStatus::detect(&self.data_dir())
     }
 
     /// Renders a print-ready HTML export for the active case.

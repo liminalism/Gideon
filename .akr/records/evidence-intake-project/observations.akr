@@ -1,6 +1,53 @@
 akr 0.1
 project evidence-intake-project
 
+record evidence-intake-project.audio.lege-gpu-parakeet-fit/1 : observation {
+    title "lege-gpu can run the parakeet-tdt-0.6b-v3 encoder with five bounded extensions; the LSTM decoder and joiner belong on the CPU"
+    state verified
+    scope [ path "adapters/audio/**", path "runtime/tensorrt/**" ]
+    statement """
+        Op census of sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8 against lege-gpu at Lege 64033c39. Encoder (652 MB, 96% of compute): every float op it uses lowers in lege-gpu except LayerNormalization x120 (the fused LayerNorm kernel exists, only the direct lowering is missing); the gaps are int8 DynamicQuantizeLinear/MatMulInteger/ConvInteger (517 nodes; dequantize at load, about 2.4 GB f32, or add an int8 weight-only GEMM), the length-mask plumbing Range/Less/And/Equal/Not/ConstantOfShape (foldable at a fixed window length), a rank-3 [1,128,T] input where the input registry accepts only named rank-4 FLOAT images with one input, and 1-D convolutions (rewrite to 2-D with H=1). Decoder: com.microsoft.DynamicQuantizeLSTM x2, an onnxruntime contrib op, plus int32 token inputs; it and the joiner are a few million MACs per emitted step and dispatch-bound on a GPU, so run them in plain Rust from extracted weights. Not portable: lege-gpu's CPU path is a reference executor, far too slow for about 1 TFLOP of encoder work per minute of audio, so a lege-gpu backend needs a Vulkan GPU, which the earlier SigLIP2 finding shares. Also needed outside lege-gpu: the NeMo 128-bin log-mel frontend, TDT greedy decoding with durations, SentencePiece detokenizing and 80 ms word timing, long-audio windowing, and a wgpu worker kind in the broker.
+        """
+    observed_at git:3f84c39d3ac500ec2732d87d78ccdd295cbf692c
+    method command
+    confidence medium
+    derived_from [ @evidence-intake-project.video.lege-gpu-siglip2-fit ]
+    author "dk"
+}
+
+record evidence-intake-project.audio.phonon-2-pack-needs-python/1 : observation {
+    title "A Phonon-2 pack only works where its builder's Python environment exists, so no installer can ship it"
+    state verified
+    scope [
+        path "runtime/tensorrt/src/bin/evidence-trt-phonon-worker.rs",
+        path "scripts/package_windows_tensorrt.ps1"
+    ]
+    statement """
+        fermion-research 0.2.15, the engine the Phonon-2 pack drives, is a pure-Python wheel (py3-none-any) that requires torch, transformers, numpy, scipy, safetensors, soundfile and huggingface_hub. evidence-trt-phonon-worker pack copies only the `fermion` launcher into the pack, which on Windows is a pip console-script stub that imports the package from the Python that installed it. The pack therefore runs only on the machine that built it, contradicting the windows-package intent of 'no Python inference runtime', and no Windows package has ever carried a speech pack. Audio jobs and video jobs both require a transcribe_audio pack (the video job's soundtrack stage is unconditional), so neither modality can run from an installed Gideon until a speech engine that ships natively replaces it. The user chose a native engine (sherpa-onnx, parakeet-tdt-0.6b-v3 int8, the model Phonon-2 quantizes) on 2026-11-25, then asked whether lege-gpu could run it instead of onnxruntime.
+        """
+    observed_at git:3f84c39d3ac500ec2732d87d78ccdd295cbf692c
+    method manual
+    watches [ "runtime/tensorrt/src/bin/evidence-trt-phonon-worker.rs" ]
+    confidence high
+    contradicts [ @evidence-intake-project.decision.phonon-2-default-speech-pack ]
+    acknowledged true
+    author "dk"
+}
+
+record evidence-intake-project.inference.brokered-ocr-region-order/1 : observation {
+    title "Brokered TensorRT OCR numbers a page's regions in detector order, not reading order"
+    state verified
+    scope [ path "adapters/document/**" ]
+    statement """
+        A synthetic one-page scan of five left-aligned lines, OCR'd by the packaged NVIDIA edition (lege-ocr brokered-tensorrt, TurboOCR PP-OCRv6 tiny, TRT 11.5), came back with every line verbatim and correct bounding boxes, but region ids p0-g0..g4 ran bottom line first: y = 684, 564, 323, 447, 199. The segment ids follow the text detector's output order. Locators and boxes are exact, so collation and verification are unaffected; any view or digest that lists a page's segments by id reads them out of order. Sorting belongs where regions are numbered (lege-ocr or the document adapter), by box position, before ids are assigned.
+        """
+    observed_at git:3f84c39d3ac500ec2732d87d78ccdd295cbf692c
+    method manual
+    watches [ "adapters/document/**" ]
+    confidence high
+    author "dk"
+}
+
 record evidence-intake-project.inference.linux-tensorrt-ocr-build/1 : observation {
     title "Linux builds and runs the real TensorRT OCR path"
     state superseded

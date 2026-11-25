@@ -3,12 +3,15 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::manifest::ModelManifest;
+use crate::manifest::{ModelManifest, RuntimeKind};
 use crate::protocol::{
     Health, ModelSummary, Request, RequestEnvelope, Response, ResponseEnvelope, ResultBody,
 };
 use crate::worker::{ProcessWorker, Worker};
 use crate::{Error, Result};
+
+/// Default resident-memory budget for `NativeCpu` model packs (4 GiB).
+pub const DEFAULT_CPU_RAM_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 struct InstalledModel {
@@ -21,10 +24,11 @@ struct ResidentModel {
     last_used: u64,
 }
 
-/// Single-GPU broker with bounded model residency.
+/// Local inference broker with separate GPU VRAM and CPU RAM residency budgets.
 pub struct Broker {
     health: Health,
     vram_budget: u64,
+    cpu_ram_budget: u64,
     installed: HashMap<String, InstalledModel>,
     resident: HashMap<String, ResidentModel>,
     clock: u64,
@@ -36,6 +40,7 @@ impl std::fmt::Debug for Broker {
             .debug_struct("Broker")
             .field("health", &self.health)
             .field("vram_budget", &self.vram_budget)
+            .field("cpu_ram_budget", &self.cpu_ram_budget)
             .field("installed", &self.installed.keys())
             .field("resident", &self.resident.keys())
             .field("clock", &self.clock)
@@ -44,10 +49,31 @@ impl std::fmt::Debug for Broker {
 }
 
 impl Broker {
-    /// Build a broker from verified model-pack directories.
+    /// Build a broker from verified model-pack directories using the default
+    /// CPU RAM budget for `NativeCpu` packs.
     pub fn discover(
         model_root: &Path,
         vram_budget: u64,
+        gpu: impl Into<String>,
+        tensorrt_version: impl Into<String>,
+        tensorrt_llm_version: Option<String>,
+    ) -> Result<Self> {
+        Self::discover_with_cpu_budget(
+            model_root,
+            vram_budget,
+            DEFAULT_CPU_RAM_BUDGET,
+            gpu,
+            tensorrt_version,
+            tensorrt_llm_version,
+        )
+    }
+
+    /// Build a broker from verified model-pack directories with explicit GPU
+    /// VRAM and CPU RAM residency budgets.
+    pub fn discover_with_cpu_budget(
+        model_root: &Path,
+        vram_budget: u64,
+        cpu_ram_budget: u64,
         gpu: impl Into<String>,
         tensorrt_version: impl Into<String>,
         tensorrt_llm_version: Option<String>,
@@ -77,6 +103,7 @@ impl Broker {
                 tensorrt_llm_version,
             },
             vram_budget,
+            cpu_ram_budget,
             installed,
             resident: HashMap::new(),
             clock: 0,
@@ -169,24 +196,35 @@ impl Broker {
             .get(model)
             .cloned()
             .ok_or_else(|| Error::ModelNotFound(model.to_owned()))?;
+        let is_cpu = installed.manifest.runtime == RuntimeKind::NativeCpu;
+        let budget = if is_cpu {
+            self.cpu_ram_budget
+        } else {
+            self.vram_budget
+        };
         let required = installed.manifest.estimated_vram_bytes;
-        if required > self.vram_budget {
+        if required > budget {
             return Err(Error::VramBudget {
                 model: model.to_owned(),
                 required,
-                budget: self.vram_budget,
+                budget,
             });
         }
-        while self.resident_vram() + required > self.vram_budget {
+        while self.resident_bytes(is_cpu) + required > budget {
             let candidate = self
                 .resident
                 .iter()
+                .filter(|(id, _)| {
+                    self.installed.get(*id).is_some_and(|item| {
+                        (item.manifest.runtime == RuntimeKind::NativeCpu) == is_cpu
+                    })
+                })
                 .min_by_key(|(_, resident)| resident.last_used)
                 .map(|(id, _)| id.clone())
                 .ok_or_else(|| Error::VramBudget {
                     model: model.to_owned(),
                     required,
-                    budget: self.vram_budget,
+                    budget,
                 })?;
             self.resident.remove(&candidate);
         }
@@ -202,10 +240,11 @@ impl Broker {
         Ok(())
     }
 
-    fn resident_vram(&self) -> u64 {
+    fn resident_bytes(&self, is_cpu: bool) -> u64 {
         self.resident
             .keys()
             .filter_map(|id| self.installed.get(id))
+            .filter(|model| (model.manifest.runtime == RuntimeKind::NativeCpu) == is_cpu)
             .map(|model| model.manifest.estimated_vram_bytes)
             .sum()
     }

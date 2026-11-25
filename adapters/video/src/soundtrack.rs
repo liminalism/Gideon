@@ -14,14 +14,48 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use evidence_audio::{IntakeRequest, TranscriptBackend};
-use gideon::NormalizedBatch;
+use evidence_audio::{DecodedAudio, DiarizationBackend, IntakeRequest, TranscriptBackend};
+use gideon::{
+    ContentKind, ExtractionProvenance, NormalizedBatch, NormalizedContent, NormalizedSegment,
+    ReviewState,
+};
 
-use crate::map::VideoIdentity;
+use crate::map::{ANALYSIS_VERSION, VideoIdentity};
 use crate::{Error, Result, SceneRequest};
+
+/// Extractor name stamped on container-level soundtrack observations.
+pub const EXTRACTOR_VIDEO_SOUNDTRACK: &str = "video_soundtrack";
+/// Extractor name stamped on deterministic PCM audio silence / BWC mute spans.
+pub const EXTRACTOR_VIDEO_AUDIO_SILENCE: &str = "video_audio_silence";
 
 /// Default silence, in milliseconds, that becomes a `recording_gap`.
 pub const DEFAULT_SPEECH_GAP_MS: u64 = 2_000;
+/// Default sustained near-digital audio silence while video continues (`3.0 s`).
+pub const DEFAULT_MUTE_GAP_MS: u64 = 3_000;
+/// RMS threshold (`-60 dBFS`) below which a 100 ms audio window counts as muted/silent.
+pub const MUTE_SILENCE_RMS: f64 = 1.0e-3;
+/// Window size in milliseconds used to scan mono PCM energy for BWC mute spans.
+const SILENCE_WINDOW_MS: u64 = 100;
+
+/// One contiguous span of sustained near-digital audio silence on the original timeline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SilenceSpan {
+    /// Inclusive start on the original timeline, in milliseconds.
+    pub start_ms: u64,
+    /// Exclusive end on the original timeline, in milliseconds.
+    pub end_ms: u64,
+    /// Mean RMS level across the silent span.
+    pub rms: f64,
+}
+
+/// Deterministic summary of sustained audio silence found in a video's audio stream.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioSilenceReport {
+    /// Contiguous near-silent spans meeting `min_duration_ms`.
+    pub spans: Vec<SilenceSpan>,
+    /// True when every scanned window in the audio stream fell below the silence floor.
+    pub entirely_silent: bool,
+}
 
 /// How the audio adapter should treat the soundtrack it pulls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,8 +64,10 @@ pub struct SoundtrackOptions {
     pub phone_band: bool,
     /// Emit the opt-in near/far level observations.
     pub level_split: bool,
-    /// Minimum silence, in milliseconds, that becomes a `recording_gap`.
+    /// Minimum silence between ASR statements, in milliseconds, that becomes a `recording_gap`.
     pub gap_ms: u64,
+    /// Minimum sustained PCM audio silence while video continues (`0` disables).
+    pub mute_gap_ms: u64,
 }
 
 impl Default for SoundtrackOptions {
@@ -40,6 +76,7 @@ impl Default for SoundtrackOptions {
             phone_band: false,
             level_split: false,
             gap_ms: DEFAULT_SPEECH_GAP_MS,
+            mute_gap_ms: DEFAULT_MUTE_GAP_MS,
         }
     }
 }
@@ -58,6 +95,13 @@ pub enum SoundtrackInput<'a> {
     },
     /// Run a live transcription backend on the pulled soundtrack.
     Live(&'a dyn TranscriptBackend),
+    /// Run a live transcription backend plus an anonymous speaker diarization backend.
+    LiveDiarized {
+        /// Speech recognition backend.
+        speech: &'a dyn TranscriptBackend,
+        /// Anonymous `SPEAKER_nn` diarization backend.
+        diarize: &'a dyn DiarizationBackend,
+    },
 }
 
 /// Builds the audio adapter's request from the video job.
@@ -95,6 +139,9 @@ pub fn soundtrack_batch(
             Ok(Some(evidence_audio::map_json_file(&intake, path, version)?))
         }
         SoundtrackInput::Live(backend) => Ok(Some(evidence_audio::transcribe(&intake, backend)?)),
+        SoundtrackInput::LiveDiarized { speech, diarize } => Ok(Some(
+            evidence_audio::transcribe_with_diarization(&intake, speech, Some(diarize))?,
+        )),
     }
 }
 
@@ -189,4 +236,239 @@ pub fn merge_soundtrack(
     batch.sources.extend(others);
     batch.edges.extend(soundtrack.edges);
     Ok(())
+}
+
+/// Records an explicit observation when soundtrack transcription was requested
+/// on a silent video container (for example CCTV or muted dashcam footage).
+pub fn attach_no_audio_observation(
+    batch: &mut NormalizedBatch,
+    identity: &VideoIdentity,
+    duration_ms: u64,
+) -> Result<()> {
+    let video = batch
+        .sources
+        .iter_mut()
+        .find(|source| source.id == identity.source_id)
+        .ok_or_else(|| Error::Mapping("batch has no original video source".to_owned()))?;
+    video.segments.push(NormalizedSegment {
+        id: format!("{}-no-audio", identity.source_id),
+        locator: format!("00:00:00.000-{}", format_hms(duration_ms)),
+        page: None,
+        start_ms: Some(0),
+        end_ms: Some(duration_ms),
+        bounding_box: None,
+        content: vec![NormalizedContent {
+            id: format!("{}-no-audio-obs", identity.source_id),
+            kind: ContentKind::Observation,
+            text: "Video container has no audio stream; soundtrack transcription skipped."
+                .to_owned(),
+            speaker_entity_id: None,
+            attributed_to_entity_id: None,
+            parent_content_id: None,
+            raw_time: None,
+            content_created_at: None,
+            asserted_time: None,
+            normalized_start: None,
+            normalized_end: None,
+            time_basis: None,
+            location_text: None,
+            extraction: ExtractionProvenance {
+                extractor: EXTRACTOR_VIDEO_SOUNDTRACK.to_owned(),
+                version: ANALYSIS_VERSION.to_owned(),
+                machine_generated: true,
+                confidence: None,
+                review_state: ReviewState::Suggested,
+            },
+        }],
+    });
+    Ok(())
+}
+
+/// Scans mono PCM energy in fixed 100 ms windows and merges contiguous spans
+/// at or below `rms_threshold` lasting at least `min_duration_ms`.
+///
+/// Pure deterministic signal measurement: reports where the audio stream is
+/// effectively digital silence while the video continues (for example BWC
+/// pre-event silent buffers or mid-recording mic mutes), without asserting why.
+#[must_use]
+pub fn detect_audio_silence_spans(
+    audio: &DecodedAudio,
+    min_duration_ms: u64,
+    rms_threshold: f64,
+) -> AudioSilenceReport {
+    if audio.sample_rate == 0 || audio.samples.is_empty() {
+        return AudioSilenceReport {
+            spans: Vec::new(),
+            entirely_silent: true,
+        };
+    }
+    let channels = usize::from(audio.channels).max(1);
+    let total_frames = audio.frames();
+    if total_frames == 0 {
+        return AudioSilenceReport {
+            spans: Vec::new(),
+            entirely_silent: true,
+        };
+    }
+    let window_frames =
+        usize::try_from((u64::from(audio.sample_rate) * SILENCE_WINDOW_MS / 1_000).max(1))
+            .unwrap_or(1);
+    let mut spans = Vec::new();
+    let mut run_start_frame: Option<usize> = None;
+    let mut run_sq_sum = 0.0_f64;
+    let mut run_sample_count = 0_usize;
+    let mut any_audible = false;
+
+    let mut frame = 0_usize;
+    while frame < total_frames {
+        let end_frame = (frame + window_frames).min(total_frames);
+        let mut sq_sum = 0.0_f64;
+        let mut count = 0_usize;
+        for f in frame..end_frame {
+            let base = f * channels;
+            let mut mono = 0.0_f64;
+            for c in 0..channels {
+                mono += f64::from(audio.samples[base + c]);
+            }
+            mono /= channels as f64;
+            sq_sum += mono * mono;
+            count += 1;
+        }
+        let rms = if count == 0 {
+            0.0
+        } else {
+            (sq_sum / count as f64).sqrt()
+        };
+        if rms <= rms_threshold {
+            if run_start_frame.is_none() {
+                run_start_frame = Some(frame);
+                run_sq_sum = 0.0;
+                run_sample_count = 0;
+            }
+            run_sq_sum += sq_sum;
+            run_sample_count += count;
+        } else {
+            any_audible = true;
+            if let Some(start_frame) = run_start_frame.take() {
+                push_silence_span(
+                    &mut spans,
+                    start_frame,
+                    frame,
+                    audio.sample_rate,
+                    min_duration_ms,
+                    run_sq_sum,
+                    run_sample_count,
+                );
+            }
+        }
+        frame = end_frame;
+    }
+    if let Some(start_frame) = run_start_frame {
+        push_silence_span(
+            &mut spans,
+            start_frame,
+            total_frames,
+            audio.sample_rate,
+            min_duration_ms,
+            run_sq_sum,
+            run_sample_count,
+        );
+    }
+
+    AudioSilenceReport {
+        spans,
+        entirely_silent: !any_audible,
+    }
+}
+
+fn push_silence_span(
+    spans: &mut Vec<SilenceSpan>,
+    start_frame: usize,
+    end_frame: usize,
+    sample_rate: u32,
+    min_duration_ms: u64,
+    sq_sum: f64,
+    sample_count: usize,
+) {
+    if min_duration_ms == 0 {
+        return;
+    }
+    let start_ms = (start_frame as u64).saturating_mul(1_000) / u64::from(sample_rate);
+    let end_ms = (end_frame as u64).saturating_mul(1_000) / u64::from(sample_rate);
+    if end_ms.saturating_sub(start_ms) >= min_duration_ms {
+        let rms = if sample_count == 0 {
+            0.0
+        } else {
+            (sq_sum / sample_count as f64).sqrt()
+        };
+        spans.push(SilenceSpan {
+            start_ms,
+            end_ms,
+            rms,
+        });
+    }
+}
+
+/// Appends one suggested `RecordingGap` segment per sustained near-silent audio
+/// span onto the original video source.
+pub fn attach_audio_silence_gaps(
+    batch: &mut NormalizedBatch,
+    identity: &VideoIdentity,
+    spans: &[SilenceSpan],
+) -> Result<()> {
+    if spans.is_empty() {
+        return Ok(());
+    }
+    let video = batch
+        .sources
+        .iter_mut()
+        .find(|source| source.id == identity.source_id)
+        .ok_or_else(|| Error::Mapping("batch has no original video source".to_owned()))?;
+    for (index, span) in spans.iter().enumerate() {
+        let duration_s = (span.end_ms.saturating_sub(span.start_ms)) as f64 / 1_000.0;
+        let locator = format!("{}-{}", format_hms(span.start_ms), format_hms(span.end_ms));
+        video.segments.push(NormalizedSegment {
+            id: format!("{}-mute-{index:04}", identity.source_id),
+            locator: locator.clone(),
+            page: None,
+            start_ms: Some(span.start_ms),
+            end_ms: Some(span.end_ms),
+            bounding_box: None,
+            content: vec![NormalizedContent {
+                id: format!("{}-mute-gap-{index:04}", identity.source_id),
+                kind: ContentKind::RecordingGap,
+                text: format!(
+                    "Sustained audio silence while video continues ({locator}, {duration_s:.1} s, RMS {:.4}); verify whether audio was muted or pre-event buffered on the original.",
+                    span.rms
+                ),
+                speaker_entity_id: None,
+                attributed_to_entity_id: None,
+                parent_content_id: None,
+                raw_time: None,
+                content_created_at: None,
+                asserted_time: None,
+                normalized_start: None,
+                normalized_end: None,
+                time_basis: None,
+                location_text: None,
+                extraction: ExtractionProvenance {
+                    extractor: EXTRACTOR_VIDEO_AUDIO_SILENCE.to_owned(),
+                    version: ANALYSIS_VERSION.to_owned(),
+                    machine_generated: true,
+                    confidence: None,
+                    review_state: ReviewState::Suggested,
+                },
+            }],
+        });
+    }
+    Ok(())
+}
+
+fn format_hms(ms: u64) -> String {
+    let total_secs = ms / 1_000;
+    let millis = ms % 1_000;
+    let hours = total_secs / 3_600;
+    let minutes = (total_secs % 3_600) / 60;
+    let seconds = total_secs % 60;
+    format!("{hours:02}:{minutes:02}:{seconds:02}.{millis:03}")
 }

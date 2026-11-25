@@ -5,13 +5,11 @@
 use std::path::PathBuf;
 
 use evidence_audio::DecodedAudio;
-use gideon::{
-    CaseId, DemoFixture, EdgeKind, NodeKind, ReviewState, Store, TemporalRelation,
-};
 use evidence_video::{
     EXTRACTOR_SYNC, Scene, SceneAnalysis, SyncMeasurement, SyncOptions, SyncPair, SyncSide,
     VideoIdentity, measure_offset, measurement_to_batch, scenes_to_batch, sync_pair,
 };
+use gideon::{CaseId, DemoFixture, EdgeKind, NodeKind, ReviewState, Store, TemporalRelation};
 
 /// Source rate of every synthesized recording below.
 const SOURCE_RATE: u32 = 8_000;
@@ -296,4 +294,100 @@ fn an_offset_edge_imports_between_two_ingested_videos() {
     assert!(edge.summary.contains("temporally_overlaps"), "{edge:?}");
     assert!(edge.summary.contains(&pair.a.source_id), "{edge:?}");
     assert!(edge.summary.contains(&pair.b.source_id), "{edge:?}");
+}
+
+#[test]
+fn full_overlap_sync_recovers_offset_beyond_two_minutes() {
+    let options = SyncOptions::default();
+    assert!(
+        options.max_lag_ms.is_none(),
+        "default sync options should search full overlap"
+    );
+    // 145 seconds of lead silence on camera B followed by 25 s of shared sound
+    // (total > 2 minutes offset, which the old 120 s cap would miss).
+    let shared = samples(25 * SOURCE_RATE as usize, 0xCAFE_BABE, 0.5);
+    let offset_ms: u64 = 145_000;
+    let first = heard(&shared, 0, 0x1010_2020);
+    let second = heard(&shared, offset_ms, 0x3030_4040);
+
+    let measured = measure_offset(&first, &second, &options)
+        .expect("measure")
+        .expect("full-overlap peak beyond 120 s");
+    assert!(
+        (measured.offset_ms - offset_ms as i64).abs() <= tolerance_ms(&options),
+        "measured {} ms, expected {offset_ms} ms",
+        measured.offset_ms
+    );
+
+    // Reverse orientation (long primary recording vs short late-arriving backup).
+    let reverse = measure_offset(&second, &first, &options)
+        .expect("measure reverse")
+        .expect("reverse full-overlap peak beyond 120 s");
+    assert!(
+        (reverse.offset_ms + offset_ms as i64).abs() <= tolerance_ms(&options),
+        "measured {} ms, expected -{} ms",
+        reverse.offset_ms,
+        offset_ms
+    );
+}
+
+#[test]
+fn sync_group_correlates_matching_pair_and_skips_silent_and_existing_pairs() {
+    use evidence_audio::write_wav;
+    use evidence_video::sync_group;
+
+    let temp = tempfile::tempdir().expect("temp");
+    let scene = ambient();
+    let lead_audio = heard(&scene, 0, 0x1111_2222);
+    let lagged_audio = heard(&scene, OFFSET_MS as u64, 0x3333_4444);
+    let silent_audio = recording(vec![0.0_f32; SECONDS * SOURCE_RATE as usize]);
+
+    let lead_path = temp.path().join("cam_a.wav");
+    let lagged_path = temp.path().join("cam_b.wav");
+    let silent_path = temp.path().join("cctv_silent.wav");
+    write_wav(&lead_path, &lead_audio).expect("write lead");
+    write_wav(&lagged_path, &lagged_audio).expect("write lagged");
+    write_wav(&silent_path, &silent_audio).expect("write silent");
+
+    let sides = vec![
+        SyncSide {
+            source_id: "src-a".to_owned(),
+            logical_name: "cam_a.wav".to_owned(),
+            path: lead_path,
+        },
+        SyncSide {
+            source_id: "src-b".to_owned(),
+            logical_name: "cam_b.wav".to_owned(),
+            path: lagged_path,
+        },
+        SyncSide {
+            source_id: "src-c".to_owned(),
+            logical_name: "cctv_silent.wav".to_owned(),
+            path: silent_path,
+        },
+    ];
+    let case_id = CaseId("case-sync-group".to_owned());
+    let options = SyncOptions::default();
+
+    let first_run =
+        sync_group(&case_id, &sides, &[], &options, |_, _, _| {}).expect("sync group run 1");
+    assert_eq!(first_run.tracks_silent, 1);
+    assert_eq!(first_run.pairs_checked, 1);
+    assert_eq!(first_run.alignments_found, 1);
+    assert_eq!(first_run.batch.edges.len(), 1);
+    assert_eq!(first_run.batch.edges[0].from_id, "src-a");
+    assert_eq!(first_run.batch.edges[0].to_id, "src-b");
+
+    // Re-running with (src-b, src-a) already held (reversed orientation!) skips the pair.
+    let second_run = sync_group(
+        &case_id,
+        &sides,
+        &[("src-b".to_owned(), "src-a".to_owned())],
+        &options,
+        |_, _, _| {},
+    )
+    .expect("sync group run 2");
+    assert_eq!(second_run.pairs_skipped_existing, 1);
+    assert_eq!(second_run.pairs_checked, 0);
+    assert_eq!(second_run.alignments_found, 0);
 }

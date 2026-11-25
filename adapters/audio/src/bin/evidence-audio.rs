@@ -1,5 +1,6 @@
 //! Command-line shell for the audio intake adapter.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -7,10 +8,14 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand, ValueEnum};
 use evidence_adapter_protocol::{
     ADAPTER_PROTOCOL_VERSION, AdapterArtifact, AdapterEvent, AdapterEventKind, AdapterJobRequest,
-    AdapterProfile, AdapterResultManifest, AdapterSourceLocation, DEFAULT_SPEECH_MODEL,
-    TemporalRelationArg,
+    AdapterProfile, AdapterResultManifest, AdapterSourceLocation, DEFAULT_DIARIZATION_MODEL,
+    DEFAULT_SPEECH_MODEL, DiarizeTarget, ModelRef, TemporalRelationArg,
 };
-use evidence_audio::{IntakeRequest, TrtSpeechBackend, map_json_file, transcribe};
+use evidence_audio::{
+    DiarizationBackend, IntakeRequest, JsonFileDiarizeBackend, TrtDiarizeBackend, TrtSpeechBackend,
+    build_additive_diarization_batch, map_json_file_with_diarization, open_media,
+    prepare_working_copy, transcribe_with_diarization, write_wav,
+};
 use gideon::{CaseId, TemporalRelation};
 use sha2::{Digest, Sha256};
 
@@ -68,18 +73,30 @@ enum Command {
         /// Current-user inference broker endpoint.
         #[arg(long, default_value = "evidence-trt")]
         trt_endpoint: String,
-        /// Installed speech model pack. Phonon-2 is the default.
+        /// Installed speech model pack. `parakeet-tdt-0.6b-v3` is the default.
         #[arg(long, default_value = DEFAULT_SPEECH_MODEL)]
         trt_model: String,
         /// Immutable model/export revision stamped on statements.
         #[arg(long)]
         trt_revision: Option<String>,
-        /// Language hint passed to the speech worker. Phonon-2 is English-only.
-        #[arg(long, default_value = "en")]
+        /// Language hint passed to the speech worker (`auto` detects across 25 languages).
+        #[arg(long, default_value = "auto")]
         language: String,
         /// Minimum hole, in milliseconds, that becomes a recording_gap.
         #[arg(long, default_value_t = 2_000)]
         gap_ms: u64,
+        /// Run anonymous speaker diarization (`SPEAKER_nn`) through the local broker.
+        #[arg(long)]
+        diarize: bool,
+        /// Checksum-pinned diarization model-pack identifier.
+        #[arg(long, default_value = DEFAULT_DIARIZATION_MODEL)]
+        diarize_model: String,
+        /// Immutable diarization model/export revision.
+        #[arg(long)]
+        diarize_revision: Option<String>,
+        /// Already-produced anonymous turns JSON. Skips live diarization inference.
+        #[arg(long)]
+        turns_json: Option<PathBuf>,
     },
 }
 
@@ -128,6 +145,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             trt_revision,
             language,
             gap_ms,
+            diarize,
+            diarize_model,
+            diarize_revision,
+            turns_json,
         } => {
             let request = IntakeRequest {
                 case_id: CaseId(case),
@@ -140,13 +161,39 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 level_split,
                 gap_ms,
             };
+            let json_diarizer = turns_json.map(|path| JsonFileDiarizeBackend {
+                path,
+                version: "turns@from-json".to_owned(),
+            });
+            let trt_diarizer = (diarize && json_diarizer.is_none())
+                .then(
+                    || -> Result<TrtDiarizeBackend, Box<dyn std::error::Error>> {
+                        let revision = diarize_revision.ok_or(
+                        "--diarize-revision is required when live broker diarization is enabled",
+                    )?;
+                        Ok(TrtDiarizeBackend {
+                            endpoint: trt_endpoint.clone(),
+                            model: diarize_model,
+                            revision,
+                        })
+                    },
+                )
+                .transpose()?;
+            let diarize_ref: Option<&dyn DiarizationBackend> =
+                if let Some(backend) = json_diarizer.as_ref() {
+                    Some(backend)
+                } else {
+                    trt_diarizer
+                        .as_ref()
+                        .map(|backend| backend as &dyn DiarizationBackend)
+                };
             let batch = if let Some(json) = from_json {
-                map_json_file(&request, &json, "reference@from-json")?
+                map_json_file_with_diarization(&request, &json, "reference@from-json", diarize_ref)?
             } else {
                 let trt_revision = trt_revision.ok_or(
                     "--trt-revision is required when live broker transcription is enabled",
                 )?;
-                transcribe(
+                transcribe_with_diarization(
                     &request,
                     &TrtSpeechBackend {
                         endpoint: trt_endpoint,
@@ -154,6 +201,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         revision: trt_revision,
                         language: Some(language),
                     },
+                    diarize_ref,
                 )?
             };
             let json = serde_json::to_string_pretty(&batch)?;
@@ -173,26 +221,59 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 fn run_job(path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let request: AdapterJobRequest = serde_json::from_slice(&fs::read(path)?)?;
     request.validate()?;
-    let AdapterProfile::Audio {
-        broker_endpoint,
-        speech,
-        language,
-        phone_band,
-        level_split,
-        gap_ms,
-    } = &request.profile
-    else {
-        return Err("audio adapter received a non-audio profile".into());
-    };
-    verify_original(&request)?;
+    match &request.profile {
+        AdapterProfile::Audio {
+            broker_endpoint,
+            speech,
+            diarization,
+            language,
+            phone_band,
+            level_split,
+            gap_ms,
+        } => run_audio_transcribe_job(
+            &request,
+            broker_endpoint,
+            speech,
+            diarization.as_ref(),
+            language,
+            *phone_band,
+            *level_split,
+            *gap_ms,
+        ),
+        AdapterProfile::AudioDiarize {
+            broker_endpoint,
+            diarization,
+            targets,
+        } => run_audio_diarize_job(&request, broker_endpoint, diarization, targets),
+        _ => Err("audio adapter received a non-audio profile".into()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_audio_transcribe_job(
+    request: &AdapterJobRequest,
+    broker_endpoint: &str,
+    speech: &ModelRef,
+    diarization: Option<&ModelRef>,
+    language: &str,
+    phone_band: bool,
+    level_split: bool,
+    gap_ms: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    verify_original(request)?;
     fs::create_dir_all(&request.artifacts_dir)?;
+    let start_msg = if diarization.is_some() {
+        "Transcribing and diarizing referenced audio"
+    } else {
+        "Transcribing referenced audio (no diarization pack requested)"
+    };
     emit(
-        &request,
+        request,
         "transcription",
         AdapterEventKind::Started,
         None,
         None,
-        "Transcribing referenced audio",
+        start_msg,
     )?;
     let intake = IntakeRequest {
         case_id: CaseId(request.case_id.clone()),
@@ -201,18 +282,26 @@ fn run_job(path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         path: request.original_path.clone(),
         logical_name: Some(request.logical_name.clone()),
         temporal_relation: temporal(request.temporal_relation),
-        phone_band: *phone_band,
-        level_split: *level_split,
-        gap_ms: *gap_ms,
+        phone_band,
+        level_split,
+        gap_ms,
     };
-    let batch = transcribe(
+    let diarize_backend = diarization.map(|model| TrtDiarizeBackend {
+        endpoint: broker_endpoint.to_owned(),
+        model: model.id.clone(),
+        revision: model.revision.clone(),
+    });
+    let batch = transcribe_with_diarization(
         &intake,
         &TrtSpeechBackend {
-            endpoint: broker_endpoint.clone(),
+            endpoint: broker_endpoint.to_owned(),
             model: speech.id.clone(),
             revision: speech.revision.clone(),
-            language: Some(language.clone()),
+            language: Some(language.to_owned()),
         },
+        diarize_backend
+            .as_ref()
+            .map(|backend| backend as &dyn DiarizationBackend),
     )?;
     let batch_path = request.artifacts_dir.join("normalized-batch.json");
     fs::write(&batch_path, serde_json::to_vec_pretty(&batch)?)?;
@@ -236,12 +325,104 @@ fn run_job(path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     };
     manifest.write_atomic(&request.artifacts_dir.join("result.json"))?;
     emit(
-        &request,
+        request,
         "completed",
         AdapterEventKind::Completed,
         Some(1),
         Some(1),
         "Audio result is ready to import",
+    )?;
+    Ok(())
+}
+
+fn run_audio_diarize_job(
+    request: &AdapterJobRequest,
+    broker_endpoint: &str,
+    diarization: &ModelRef,
+    targets: &[DiarizeTarget],
+) -> Result<(), Box<dyn std::error::Error>> {
+    fs::create_dir_all(&request.artifacts_dir)?;
+    let total = targets.len() as u64;
+    emit(
+        request,
+        "diarize",
+        AdapterEventKind::Started,
+        Some(0),
+        Some(total),
+        &format!(
+            "Diarizing {total} recording(s) with {} (anonymous SPEAKER_nn turns)",
+            diarization.id
+        ),
+    )?;
+
+    let backend = TrtDiarizeBackend {
+        endpoint: broker_endpoint.to_owned(),
+        model: diarization.id.clone(),
+        revision: diarization.revision.clone(),
+    };
+    let mut turns_by_source = HashMap::with_capacity(targets.len());
+    for (idx, target) in targets.iter().enumerate() {
+        let (actual_hash, actual_len) = file_identity(&target.path)?;
+        if !actual_hash.eq_ignore_ascii_case(&target.sha256) || actual_len != target.byte_length {
+            return Err(format!(
+                "recording `{}` changed on disk before diarization",
+                target.logical_name
+            )
+            .into());
+        }
+        let opened = open_media(&target.path)?;
+        let working = prepare_working_copy(&opened.audio, false)?;
+        let working_file = tempfile::Builder::new()
+            .prefix("evidence-diarize-")
+            .suffix(".wav")
+            .tempfile()?;
+        write_wav(working_file.path(), &working)?;
+        let turns = backend.turns(working_file.path())?;
+        turns_by_source.insert(target.source_id.clone(), turns);
+
+        let completed = (idx + 1) as u64;
+        emit(
+            request,
+            "diarize",
+            AdapterEventKind::Progress,
+            Some(completed),
+            Some(total),
+            &format!("Diarized {completed}/{total}: {}", target.logical_name),
+        )?;
+    }
+
+    let batch = build_additive_diarization_batch(
+        &CaseId(request.case_id.clone()),
+        targets,
+        &turns_by_source,
+        &backend.version(),
+    )?;
+    let batch_path = request.artifacts_dir.join("normalized-batch.json");
+    fs::write(&batch_path, serde_json::to_vec_pretty(&batch)?)?;
+    let (batch_hash, _) = file_identity(&batch_path)?;
+    let manifest = AdapterResultManifest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: request.job_id.clone(),
+        batch_path: batch_path.clone(),
+        keyframe_index_path: None,
+        source_locations: Vec::new(),
+        artifacts: vec![AdapterArtifact {
+            kind: "normalized_batch".to_owned(),
+            path: batch_path,
+            sha256: Some(batch_hash),
+        }],
+    };
+    manifest.write_atomic(&request.artifacts_dir.join("result.json"))?;
+    emit(
+        request,
+        "completed",
+        AdapterEventKind::Completed,
+        Some(total),
+        Some(total),
+        &format!(
+            "Aligned {} speaker candidate(s) across {total} recording(s)",
+            batch.edges.len()
+        ),
     )?;
     Ok(())
 }

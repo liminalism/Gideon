@@ -55,7 +55,7 @@ The standing view reports **structure**, not a verdict—for example, that a sol
 ## Parts of the workspace
 
 - `gideon` — the CLI for the evidence store (`evidence.sqlite`) and office store (`office.sqlite`)
-- `gideon-desktop` — the cross-platform `liminalkit` daily-driver desktop workspace (`--features gui-liminal`, with embedded `exprim` PDF viewer and `rodio` audio player)
+- `gideon-desktop` — the cross-platform `liminalkit` daily-driver desktop workspace (default `gui-liminal` feature, with embedded `exprim` PDF viewer and `rodio` audio player)
 - `office-core` — the isolated office library (clients, matters, calendar, immutable-authorship notes)
 - `evidence-document`, `evidence-audio`, `evidence-video` — optional local intake adapters
 - `evidence-trt-broker`, `evidence-trt-phonon-worker` — optional local inference broker and CPU speech worker.
@@ -73,10 +73,38 @@ A GPU and TensorRT runtime are only needed if you run the optional OCR or video 
 
 ## Building & running
 
+### Building everything
+
+One command builds every program Gideon runs:
+
+```sh
+cargo build --release
+```
+
+That puts these in `target/release/`:
+
+| Binary | What it is |
+| --- | --- |
+| `gideon-desktop` | the desktop workspace (carries the program icon on Windows) |
+| `gideon` | the command-line interface |
+| `evidence-document`, `evidence-audio`, `evidence-video` | the intake adapters |
+| `evidence-trt-broker` | the local inference broker (the "TRT" process) |
+| `evidence-trt-ocr-worker`, `evidence-trt-lege-ocr-bridge`, `evidence-trt-phonon-worker` | the broker's OCR and speech workers |
+
+`gui-liminal` is a default feature; for a headless CLI-only build use `cargo build --release --no-default-features --bin gideon`.
+
+The Windows installer is **not** a cargo target you build directly: it embeds a compressed payload of the binaries above, so it is built after them by a script (see [Windows installer & GPU OCR onboarding](#windows-installer--gpu-ocr-onboarding)). The script runs the cargo builds itself, so you don't need to run `cargo build --release` first:
+
+```powershell
+.\scripts\build_windows_installer.ps1 -Flavor nvidia
+```
+
+Everything builds from GitHub; nothing needs to be checked out beside this repository. `exprim`, `liminalkit` and Lege's `rfd` are git dependencies pinned by full `rev` in `Cargo.toml` (to work against a local checkout, add a `[patch]` in your own `.cargo/config.toml`). The Lege `rev` is also what the NVIDIA installer's OCR is built from: Lege at that commit, with its TurboOCR submodule ([`liminalism/TurboOCR`](https://github.com/liminalism/TurboOCR), a fork of `aiptimizer/TurboOCR` carrying the Windows TensorRT worker). To move to a newer Lege, change that one `rev`.
+
 ### Desktop workspace (`gideon-desktop`)
 
 ```sh
-cargo build --profile debug-release --features gui-liminal --bin gideon-desktop
+cargo build --profile debug-release --bin gideon-desktop
 ```
 
 Run it against the default database (`evidence.sqlite`, with `office.sqlite` beside it) or pass a custom path:
@@ -231,7 +259,75 @@ pip install fermion-research
   --weights Phonon-2 --engine "$(command -v fermion)" --out models/phonon-2
 ```
 
-For OCR and video TensorRT packs on Windows, see [`runtime/tensorrt/README.md`](runtime/tensorrt/README.md) and [`scripts/package_windows_tensorrt.ps1`](scripts/package_windows_tensorrt.ps1).
+For OCR and video TensorRT packs on Windows, see [`runtime/tensorrt/README.md`](runtime/tensorrt/README.md), [`scripts/package_windows_tensorrt.ps1`](scripts/package_windows_tensorrt.ps1), and [`scripts/build_windows_installer.ps1`](scripts/build_windows_installer.ps1).
+
+### Windows installer & GPU OCR onboarding
+
+Gideon ships a per-user Windows installer (`installer/`, built with `liminalkit`) in two flavors:
+
+- **CPU Edition (`Gideon-Setup-x64.exe`)** — lean ~20–50 MB installer with `gideon`, `gideon-desktop`, and all adapter binaries. Native-text PDFs work immediately on CPU via `exprim`.
+- **NVIDIA GPU OCR Edition (`Gideon-NVIDIA-Setup-x64.exe`)** — adds the TensorRT OCR broker, `lege-ocr`, and the `models/turbo-ocr` pack. When it finds an NVIDIA GPU it offers to download NVIDIA's TensorRT runtime for that GPU (about 370 MB for an RTX 40) from NVIDIA's public package index, checks every file against hashes pinned when the installer was built, and compiles the OCR engines. The PC needs **only an NVIDIA display driver** (R580 or newer) and internet access once: no CUDA toolkit, TensorRT, OpenCV or Visual C++ Redistributable.
+- **NVIDIA Offline Edition (`Gideon-NVIDIA-Offline-Setup-x64.exe`)** — the same, with TensorRT inside the installer instead of downloaded, for PCs that cannot reach the internet; it is about 750 MB.
+
+Both editions carry the Visual C++ runtime beside their programs, so they start on a PC that never installed the VC++ Redistributable.
+
+#### Who needs what
+
+| | Uses the NVIDIA edition | Builds the NVIDIA edition |
+| --- | --- | --- |
+| NVIDIA GPU, Turing (GTX 16 / RTX 20) or newer, and its display driver | yes | to run the packaging doctor (else `-SkipDoctor`) |
+| Visual Studio 2022 with C++ (already needed for Rust) | — | yes |
+| CUDA toolkit (`nvcc`, for TurboOCR's own `.cu` kernels) | — | yes, same major version as TensorRT |
+| TensorRT SDK zip (free NVIDIA developer login) | — | yes |
+| OpenCV `core`/`imgproc`/`imgcodecs` | — | built for you, statically |
+| Ninja | — | fetched for you if Visual Studio has none |
+
+Only TensorRT cannot be scripted from scratch, because NVIDIA puts the SDK zip behind a (free) developer login: log in at <https://developer.nvidia.com/tensorrt>, choose **Download**, and take the **Windows ZIP** whose name matches your CUDA major version (`...-cuda-13.x...` for CUDA 13). Save it to your Downloads folder or the repository root.
+
+#### Building and testing it locally
+
+```powershell
+# 1. Once: check the machine, extract the TensorRT zip, build OpenCV, record the paths.
+#    It finds the zip in Downloads or the repo root, and says what is missing and where to get it.
+.\scripts\setup_windows_nvidia_sdk.ps1 -CheckOnly   # report only
+.\scripts\setup_windows_nvidia_sdk.ps1
+
+# 2. Build and stage a runnable NVIDIA package into one fixed folder, then run the GPU OCR doctor on it.
+.\scripts\package_windows_tensorrt.ps1 -Flavor nvidia -OutputDirectory target\gideon-nvidia -ReplaceOutput
+
+# 3. Run it. The staged folder is a working install: the desktop finds the broker and models beside it.
+target\gideon-nvidia\bin\gideon-desktop.exe
+```
+
+Step 1 keeps everything in `.sdk\` (gitignored; `$env:GIDEON_SDK_DIR` moves it) and writes `.sdk\windows-nvidia.json`, which steps 2 and the installer script read, so no SDK paths need passing. Re-running it is cheap; `-TensorRTZip`, `-TensorRTUrl` (a download link you copied while logged in), `-TensorRTDir`, `-CudaDir` and `-OpenCVDir` override what it finds.
+
+Step 2 fetches Lege at the `rev` `Cargo.toml` pins, with its TurboOCR submodule, into `target\lege-src\<rev>`, and builds:
+
+- **`turboocr-text.exe`**, TurboOCR's native C++ worker, with CMake and Ninja against the recorded SDKs, whatever the TensorRT major version. Its PP-OCRv6 tiny models are downloaded from the TurboOCR release and SHA-256 checked. Every DLL it imports is found by walking its import table and copied beside it, along with TensorRT's engine builder for the GPU architectures chosen by `-TensorRTBuilderArchitectures` (`host` by default here). The result is cached in `target\turboocr\` and reused.
+- **`lege-ocr`**, the Rust CLI, with `cargo install --git` at the same `rev`. It needs no GPU SDK: it reaches TensorRT only through the broker.
+
+The doctor then compiles the TensorRT engines and runs real OCR through the broker **with the CUDA toolkit, TensorRT and OpenCV removed from `PATH`**, so a DLL the package lacks fails on your machine instead of a user's. Pass `-TurboOcrPayload` with a prebuilt TurboOCR bundle (or payload root) to skip building TurboOCR.
+
+#### Building the installers
+
+```powershell
+# The lean CPU installer (runs a quiet smoke install and a safe-uninstall check):
+.\scripts\build_windows_installer.ps1 -Flavor cpu
+
+# The NVIDIA installer, after step 1 above (TensorRT downloaded at install time):
+.\scripts\build_windows_installer.ps1 -Flavor nvidia
+
+# The NVIDIA offline installer (TensorRT inside):
+.\scripts\build_windows_installer.ps1 -Flavor nvidia -TensorRTRuntime bundle
+```
+
+**How the download works.** NVIDIA publishes the TensorRT runtime as a Python wheel on `pypi.nvidia.com` (no login): `tensorrt_cu13_libs-<version>-py3-none-win_amd64.whl`, about 2 GB because it holds an engine builder for every GPU generation. When the installer is built, the script downloads that wheel once (cached in `.sdk\downloads`, checked against the SHA-256 on NVIDIA's index page), runs the packaging doctor on the wheel's own DLLs (they are a different signed build from the SDK zip's), then leaves them out of the payload and writes `tensorrt-runtime-lock.json`: the wheel's URL and size, and the size and SHA-256 of `nvinfer`, `nvonnxparser` and every engine builder. At install time the installer reads the wheel's zip directory with HTTP range requests and streams only the members the user's GPU needs (`nvidia-smi` gives its compute capability; a GPU TensorRT has no builder for gets the PTX builder), using Windows' own TLS and proxy settings. Each file must match the lock before it is moved into place and added to the OCR pack's checksummed `manifest.json`, which the broker verifies again before every load. If the download fails or is declined, Gideon installs without GPU OCR, and **Tools → Setup & Hardware...** says to run Setup again. A quiet install takes `--skip-trt-download` and `--skip-trt-compile`.
+
+For the offline installer: TensorRT 11 splits its engine builder into one 120–460 MB DLL per GPU generation, and a GPU without its builder cannot compile its first engine, so it ships the builders for Turing, Ampere, Ada and Blackwell (`-TensorRTBuilderArchitectures 75,86,89,120`) by default; `host` makes a much smaller installer for your own GPU only. NVIDIA's TensorRT license allows redistributing its runtime `.dll` files inside an application; the package records the notice in `lege-ocr\licenses\`.
+
+Both NVIDIA installers compile TurboOCR's CUDA kernels for each of those generations (`-CudaArchitectures`), so no driver has to compile PTX, which would need a driver as new as the CUDA toolkit used here.
+
+The installer places program files in `%LOCALAPPDATA%\Programs\Gideon` (no UAC prompt) and initializes `evidence.sqlite` + `office.sqlite` in `%LOCALAPPDATA%\Gideon` (preserved untouched on upgrade and uninstall). When an NVIDIA GPU is detected via `nvidia-smi`, the installer writes a machine-specific `runtime-config.json` and runs `evidence-trt-broker doctor` to compile and cache the TensorRT engines once per GPU/driver. Inside `gideon-desktop`, **Tools → Setup & Hardware...** shows GPU/OCR readiness and lets you compile or re-verify engines after a driver or GPU change; scanned PDFs dropped into Gideon automatically start the local broker on demand and queue for GPU OCR when ready.
 
 ## Tests & checks
 

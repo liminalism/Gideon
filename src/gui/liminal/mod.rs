@@ -39,7 +39,7 @@ use liminalkit::windowing::{Waker, WindowConfig, WindowIcon};
 use office_core::NoteScope;
 
 use crate::gui::Workspace;
-use crate::{DemoFixture, ExportAudience, IntakeCoordinator};
+use crate::{DemoFixture, ExportAudience, HardwareStatus, IntakeCoordinator};
 
 use court::{CourtAction, CourtScreen};
 use dialogs::{ModalAction, ModalHost, QuickCommand};
@@ -66,9 +66,18 @@ enum PickerResult {
     SaveJsonPath(ExportAudience, PathBuf),
 }
 
+enum OcrCompileEvent {
+    Log(String),
+    Finished(std::result::Result<String, String>),
+}
+
 struct GideonDesktop {
     workspace: Workspace,
-    _coordinator: Option<IntakeCoordinator>,
+    coordinator: Option<IntakeCoordinator>,
+    hardware: HardwareStatus,
+    ocr_compile_running: bool,
+    ocr_compile_logs: Vec<String>,
+    ocr_rx: Option<Receiver<OcrCompileEvent>>,
     active_screen: TopScreen,
     court: CourtScreen,
     matter: MatterScreen,
@@ -85,6 +94,14 @@ struct GideonDesktop {
     last_title: String,
 }
 
+impl Drop for GideonDesktop {
+    fn drop(&mut self) {
+        if let Some(coordinator) = &self.coordinator {
+            coordinator.shutdown();
+        }
+    }
+}
+
 impl GideonDesktop {
     fn new(database: &Path) -> Self {
         let mut workspace = Workspace::open(database)
@@ -95,6 +112,7 @@ impl GideonDesktop {
         let coordinator = workspace
             .database()
             .and_then(|path| IntakeCoordinator::start(path).ok());
+        let hardware = workspace.hardware_status();
 
         let (picker_tx, worker_rx) = mpsc::channel::<PickerRequest>();
         let (worker_tx, picker_rx) = mpsc::channel::<PickerResult>();
@@ -106,15 +124,25 @@ impl GideonDesktop {
             .spawn(move || file_dialog_worker(&worker_rx, &worker_tx, &worker_waker));
 
         let court = CourtScreen::new(&workspace);
+        let mut modals = ModalHost::new();
+        if workspace.acting_user().is_none()
+            && workspace.office_users().unwrap_or_default().is_empty()
+        {
+            modals.open_first_run_welcome(&workspace);
+        }
 
         Self {
             workspace,
-            _coordinator: coordinator,
+            coordinator,
+            hardware,
+            ocr_compile_running: false,
+            ocr_compile_logs: Vec::new(),
+            ocr_rx: None,
             active_screen: TopScreen::Today,
             court,
             matter: MatterScreen::new(),
             sweep: SweepView::new(),
-            modals: ModalHost::new(),
+            modals,
             tools_menu: Menu::new(),
             deadlines_scroll: ScrollState::default(),
             dropped: Vec::new(),
@@ -124,6 +152,78 @@ impl GideonDesktop {
             toast: String::new(),
             last_title: String::new(),
         }
+    }
+
+    fn poll_ocr_compile(&mut self) {
+        let mut finished = None;
+        if let Some(rx) = &self.ocr_rx {
+            while let Ok(event) = rx.try_recv() {
+                match event {
+                    OcrCompileEvent::Log(line) => {
+                        self.ocr_compile_logs.push(line);
+                        if self.ocr_compile_logs.len() > 250 {
+                            let overflow = self.ocr_compile_logs.len() - 250;
+                            self.ocr_compile_logs.drain(0..overflow);
+                        }
+                    }
+                    OcrCompileEvent::Finished(result) => {
+                        finished = Some(result);
+                    }
+                }
+            }
+        }
+        if let Some(result) = finished {
+            self.ocr_compile_running = false;
+            self.ocr_rx = None;
+            self.hardware = self.workspace.hardware_status();
+            match result {
+                Ok(msg) => self.toast = msg,
+                Err(err) => self.toast = format!("GPU OCR setup failed: {err}"),
+            }
+        }
+        self.modals.sync_hardware_setup(
+            &self.hardware,
+            self.ocr_compile_running,
+            &self.ocr_compile_logs,
+        );
+    }
+
+    fn start_ocr_compile(&mut self) {
+        if self.ocr_compile_running {
+            return;
+        }
+        self.ocr_compile_running = true;
+        self.ocr_compile_logs.clear();
+        self.ocr_compile_logs
+            .push("Starting TensorRT OCR engine compilation...".to_owned());
+        let install_root = self.hardware.install_root.clone();
+        let data_dir = self.workspace.data_dir();
+        let (tx, rx) = mpsc::channel::<OcrCompileEvent>();
+        self.ocr_rx = Some(rx);
+        let waker_slot = Arc::clone(&self.waker_slot);
+        let wake = move || {
+            if let Ok(slot) = waker_slot.lock()
+                && let Some(waker) = slot.as_ref()
+            {
+                waker.wake();
+            }
+        };
+        let _ = std::thread::Builder::new()
+            .name("gideon-ocr-doctor".to_owned())
+            .spawn(move || {
+                let outcome = crate::run_ocr_doctor(&install_root, &data_dir, |line| {
+                    let _ = tx.send(OcrCompileEvent::Log(line.to_owned()));
+                    wake();
+                });
+                let message = outcome.map(|record| {
+                    format!(
+                        "GPU OCR ready on {} (driver {}).",
+                        record.gpu_name, record.driver_version
+                    )
+                });
+                let _ = tx.send(OcrCompileEvent::Finished(message));
+                wake();
+            });
     }
 
     /// Processes a multi-file/folder drop as one batch (`lege-process` pattern).
@@ -217,6 +317,23 @@ impl GideonDesktop {
                 Ok(_) => "Tensions & gaps updated.".clone_into(&mut self.toast),
                 Err(err) => self.toast = err.to_string(),
             },
+            QuickCommand::DeepAnalysis => {
+                if self.workspace.active_case().is_some() {
+                    self.modals.open_deep_analysis(&self.workspace);
+                } else {
+                    "Open a matter with a linked discovery case first.".clone_into(&mut self.toast);
+                }
+            }
+            QuickCommand::HardwareSetup => {
+                if !self.ocr_compile_running {
+                    self.hardware = self.workspace.hardware_status();
+                }
+                self.modals.open_hardware_setup(
+                    self.hardware.clone(),
+                    self.ocr_compile_running,
+                    self.ocr_compile_logs.clone(),
+                );
+            }
             QuickCommand::SeedDemo => {
                 let _ = self.workspace.seed_office();
                 let _ = self.workspace.seed(DemoFixture::HitAndRun);
@@ -315,9 +432,10 @@ impl GideonDesktop {
     }
 }
 
-const TOOLS_ITEMS: [&str; 7] = [
+const TOOLS_ITEMS: [&str; 8] = [
     "Import Media Files...",
     "Import Media Folder...",
+    "Setup & Hardware...",
     "Load Demo Caseload",
     "New Client",
     "New Matter",
@@ -345,6 +463,8 @@ impl Screen for GideonDesktop {
     fn animation_interval(&self) -> Option<Duration> {
         if self.matter.is_audio_playing() {
             Some(Duration::from_millis(120))
+        } else if self.ocr_compile_running || self.workspace.has_active_intake().unwrap_or(false) {
+            Some(Duration::from_millis(400))
         } else {
             None
         }
@@ -375,6 +495,7 @@ impl Screen for GideonDesktop {
         ui.set_smooth_edges(true);
         self.check_dropped();
         self.poll_file_dialogs();
+        self.poll_ocr_compile();
 
         let title = match self.workspace.active_case() {
             Some((_, name)) => format!("Gideon - {name}"),
@@ -588,6 +709,14 @@ impl Screen for GideonDesktop {
                             }
                         }
                     }
+                    MatterAction::OpenDeepAnalysis => {
+                        if self.workspace.active_case().is_some() {
+                            self.modals.open_deep_analysis(&self.workspace);
+                        } else {
+                            "Link a discovery case before running deep analysis."
+                                .clone_into(&mut self.toast);
+                        }
+                    }
                     MatterAction::PrintHtml(audience) => {
                         match matter::open_printable_html(&self.workspace, audience) {
                             Ok(path) => {
@@ -601,6 +730,11 @@ impl Screen for GideonDesktop {
                     }
                     MatterAction::SaveJson(audience) => {
                         let _ = self.picker_tx.send(PickerRequest::SaveJson(audience));
+                    }
+                    MatterAction::WakeCoordinator => {
+                        if let Some(coordinator) = &self.coordinator {
+                            coordinator.wake();
+                        }
                     }
                 },
                 TopScreen::Deadlines => self.draw_deadlines_screen(ui, main_rect),
@@ -623,10 +757,11 @@ impl Screen for GideonDesktop {
             match picked {
                 0 => self.run_quick_command(QuickCommand::AddDiscoveryFiles),
                 1 => self.run_quick_command(QuickCommand::AddDiscoveryFolder),
-                2 => self.run_quick_command(QuickCommand::SeedDemo),
-                3 => self.run_quick_command(QuickCommand::NewClient),
-                4 => self.run_quick_command(QuickCommand::NewMatter),
-                5 => self.run_quick_command(QuickCommand::NewSetting),
+                2 => self.run_quick_command(QuickCommand::HardwareSetup),
+                3 => self.run_quick_command(QuickCommand::SeedDemo),
+                4 => self.run_quick_command(QuickCommand::NewClient),
+                5 => self.run_quick_command(QuickCommand::NewMatter),
+                6 => self.run_quick_command(QuickCommand::NewSetting),
                 _ => self.run_quick_command(QuickCommand::SwitchUser),
             }
         }
@@ -658,7 +793,16 @@ impl Screen for GideonDesktop {
             ModalAction::PickDiscoveryFolder => {
                 let _ = self.picker_tx.send(PickerRequest::DiscoveryFolder);
             }
-            ModalAction::DiscoveryIngested { case_id, message } => {
+            ModalAction::DiscoveryIngested {
+                case_id,
+                message,
+                queued_jobs,
+            } => {
+                if queued_jobs > 0
+                    && let Some(coordinator) = &self.coordinator
+                {
+                    coordinator.wake();
+                }
                 if self.workspace.active_case().map(|(id, _)| id) != Some(&case_id)
                     || self.matter.is_caseload_view()
                 {
@@ -667,6 +811,22 @@ impl Screen for GideonDesktop {
                 self.matter.after_discovery_ingested();
                 self.active_screen = TopScreen::Cases;
                 self.toast = message;
+            }
+            ModalAction::StartOcrCompile => self.start_ocr_compile(),
+            ModalAction::RefreshHardware => {
+                self.hardware = self.workspace.hardware_status();
+                self.modals.sync_hardware_setup(
+                    &self.hardware,
+                    self.ocr_compile_running,
+                    &self.ocr_compile_logs,
+                );
+                "Hardware status refreshed.".clone_into(&mut self.toast);
+            }
+            ModalAction::WakeWithToast(msg) => {
+                if let Some(coordinator) = &self.coordinator {
+                    coordinator.wake();
+                }
+                self.toast = msg;
             }
         }
         if was_modal_open && !self.modals.is_open() {

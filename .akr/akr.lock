@@ -5,7 +5,7 @@ build {
     tool "akr 0.8.0"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:0548ca09c3b271ee7d927a42499216cc0bcb9e90bf38b5a70b1647e3c232e094"
+    source_graph "sha256:9cd68cfaeeb13bc3d8ba3f8db8131dc17ff434722c66fb286276932e1474eadf"
 }
 
 source ".akr/project.akr" {
@@ -24,13 +24,13 @@ source ".akr/records/evidence-intake-project/constraints.akr" {
 }
 
 source ".akr/records/evidence-intake-project/decisions.akr" {
-    hash "sha256:e20eaa95eed63a367ff1a4c81c06f717643801b898e7c6af8b22c0e70462018f"
-    records 15
+    hash "sha256:b0c9bfabd0c3d389a1fa10998fc83c6c357870bfae521f4910e4c30d516672ca"
+    records 19
 }
 
 source ".akr/records/evidence-intake-project/evidence.akr" {
-    hash "sha256:b103254513632a25ead06d13ff4a15487adb5054a27d29637ac88ca462921db0"
-    records 120
+    hash "sha256:e526b256f9ea6ba17dbd78db26a03bc3baf3d4627cabfdf1551b222d6e336376"
+    records 121
 }
 
 source ".akr/records/evidence-intake-project/milestones.akr" {
@@ -39,13 +39,13 @@ source ".akr/records/evidence-intake-project/milestones.akr" {
 }
 
 source ".akr/records/evidence-intake-project/observations.akr" {
-    hash "sha256:f1d4ddb6f30fc2cb31a272565a8305dfde71b57e11013a20a573c704cc151f95"
-    records 25
+    hash "sha256:3ef665ec3b939da4b4ccde9f98fad2e3a3b35f12d89be10dcf618f7b3de6dded"
+    records 28
 }
 
 source ".akr/records/evidence-intake-project/papercuts.akr" {
-    hash "sha256:2ffd986b1b3c1c848f0d694f6dad747931d6a78633529463220f2380b1db84f9"
-    records 51
+    hash "sha256:c4b9a2cde8fa181783543bc2d2b7154618009cb78b06455df9db02025a792c0f"
+    records 52
 }
 
 source ".akr/records/evidence-intake-project/questions.akr" {
@@ -54,8 +54,8 @@ source ".akr/records/evidence-intake-project/questions.akr" {
 }
 
 source ".akr/records/evidence-intake-project/work.akr" {
-    hash "sha256:0304face5eb147fbc255cd0d51f8496b40a5f5530e63e6795c0fde9aa2186db2"
-    records 55
+    hash "sha256:c3a015d642133ef04842e84f2f8ab0e90cb473464a3d8e628fa5a9c9a8d61238"
+    records 56
 }
 
 resolution @evidence-intake-project.assembly.candidate-rules/1 {
@@ -250,10 +250,22 @@ resolution @evidence-intake-project.audio.intake-adapter/1 {
     hash "sha256:d820d07821a3d36c71b07d05e1c17037947fc23ed60b15b102cd0b1710db9875"
 }
 
+resolution @evidence-intake-project.audio.lege-gpu-parakeet-fit/1 {
+    slot derived_from
+    to @evidence-intake-project.video.lege-gpu-siglip2-fit/3
+    hash "sha256:992b55a1298cca761f5b7eb5727daa528f98d6c42017ca65b3561adf82c5f95e"
+}
+
+resolution @evidence-intake-project.audio.phonon-2-pack-needs-python/1 {
+    slot contradicts
+    to @evidence-intake-project.decision.phonon-2-default-speech-pack/1
+    hash "sha256:f543b32511d6015059489a6bf146bbe2836a93dbe897f5a9e1bb2dc79b2a62d8"
+}
+
 resolution @evidence-intake-project.audio.speaker-diarization-pack/1 {
     slot depends_on
-    to @evidence-intake-project.decision.phonon-2-default-speech-pack/1
-    hash "sha256:dfbb0c4849544c499d919e25fa4cf42a69f05fbe0aa52134e03d83aa4b876e09"
+    to @evidence-intake-project.decision.sherpa-parakeet-default-speech-pack/1
+    hash "sha256:859687b7d06c4e435d4f30e5c9acb2edaabc07a1ddd23a3c7c77226bd711efe9"
 }
 
 resolution @evidence-intake-project.audio.speaker-diarization-pack/1 {
@@ -286,6 +298,12 @@ resolution @evidence-intake-project.decision.analyzer-classes-are-disjoint/1 {
     hash "sha256:88217f064fc96fe9b6bbf31a1c9ac60eeae174a35fb1a756e726af0a015f0919"
 }
 
+resolution @evidence-intake-project.decision.gideon-builds-turboocr-against-recorded-sdks/1 {
+    slot derived_from
+    to @evidence-intake-project.inference.windows-package/1
+    hash "sha256:1de1d1c543c09cee53e46915687e12c9b10f907ef08d65865a59ac75266dbf66"
+}
+
 resolution @evidence-intake-project.inference.document-adapter/1 {
     slot part_of
     to @evidence-intake-project.inference.universal-tensorrt-integration/1
@@ -305,6 +323,18 @@ resolution @evidence-intake-project.inference.gui-intake-orchestration/2 {
 }
 
 resolution @evidence-intake-project.inference.gui-intake-orchestration/3 {
+    slot part_of
+    to @evidence-intake-project.inference.universal-tensorrt-integration/1
+    hash "sha256:eb413d9a200f242c30ddc3727d71ffc5eba961975b6875585f314bb53cdd4569"
+}
+
+resolution @evidence-intake-project.inference.installer-fetches-tensorrt-runtime/1 {
+    slot after
+    to @evidence-intake-project.inference.windows-package/1
+    hash "sha256:1de1d1c543c09cee53e46915687e12c9b10f907ef08d65865a59ac75266dbf66"
+}
+
+resolution @evidence-intake-project.inference.installer-fetches-tensorrt-runtime/1 {
     slot part_of
     to @evidence-intake-project.inference.universal-tensorrt-integration/1
     hash "sha256:eb413d9a200f242c30ddc3727d71ffc5eba961975b6875585f314bb53cdd4569"
@@ -687,6 +717,16 @@ seal @evidence-intake-project.audio.intake-adapter/1 {
     hash "sha256:f11798438f9f16d96165717fb1db0b5614a092920f617622fa8346da28f740fc"
 }
 
+seal @evidence-intake-project.audio.lege-gpu-parakeet-fit/1 {
+    state verified
+    hash "sha256:67e8786ca017f5d834b8e199ba27b63934b182b295e7f63a25a591301aba2540"
+}
+
+seal @evidence-intake-project.audio.phonon-2-pack-needs-python/1 {
+    state verified
+    hash "sha256:4558f9e7713cd22d559103980ab9493ced6efde6de0f18e00fa3e50b596dcf7e"
+}
+
 seal @evidence-intake-project.case.isolation-and-lifecycle/1 {
     state completed
     hash "sha256:b8e1e89fd9441869c0583b9fc27c54470b88d6a8cd5e5c298021c07d8ef4aef5"
@@ -755,6 +795,11 @@ seal @evidence-intake-project.decision.audio-adapter-native-whisper-engine/1 {
 seal @evidence-intake-project.decision.not-a-case-management-system/1 {
     state superseded
     hash "sha256:8785a3ef1ad7c01042860a67138d2f5cfc2e3362a308b7eabb7f010000590c50"
+}
+
+seal @evidence-intake-project.decision.phonon-2-default-speech-pack/1 {
+    state superseded
+    hash "sha256:f543b32511d6015059489a6bf146bbe2836a93dbe897f5a9e1bb2dc79b2a62d8"
 }
 
 seal @evidence-intake-project.decision.three-intake-modalities-locked/1 {
@@ -885,6 +930,11 @@ seal @evidence-intake-project.evidence.document-collation-workspace-tests/1 {
 seal @evidence-intake-project.evidence.document-collation-workspace-tests-20261022/1 {
     state verified
     hash "sha256:adf5c3af14b60102e065bb846d7b0bced1ad878a06bb345aaf608f55a771492d"
+}
+
+seal @evidence-intake-project.evidence.download-edition-install-20261124/1 {
+    state verified
+    hash "sha256:fb7c09f74228a0d12ba3c1befddf282a22832ab976480fd5374f448d181ff0d3"
 }
 
 seal @evidence-intake-project.evidence.edges-alone-and-stills/1 {
@@ -1242,6 +1292,11 @@ seal @evidence-intake-project.gui.winsafe-shell/1 {
     hash "sha256:7d0d02a983af1311b37b7ed24cbf03cd17aaf72a6e59a39f157d51db2d2de8bb"
 }
 
+seal @evidence-intake-project.inference.brokered-ocr-region-order/1 {
+    state verified
+    hash "sha256:c18e1ed7f079f0eded2f4260b257f469131f38e932ca2a0e7351eabf148820aa"
+}
+
 seal @evidence-intake-project.inference.document-adapter/1 {
     state completed
     hash "sha256:3c88fc885b62430992f2c565922fc61c2fd754826847bec409ead0f999a3ab50"
@@ -1290,6 +1345,11 @@ seal @evidence-intake-project.inference.gui-intake-orchestration/2 {
 seal @evidence-intake-project.inference.gui-intake-orchestration/3 {
     state active
     hash "sha256:b52c00ac7b3c3eb469b8dd37733a8013252f6af8667030f809becc9fd67edac1"
+}
+
+seal @evidence-intake-project.inference.installer-fetches-tensorrt-runtime/1 {
+    state completed
+    hash "sha256:63db8a2fd20ef55821c98db6c99add09e5765537b3e33b9ae6a67c711a1f4642"
 }
 
 seal @evidence-intake-project.inference.linux-tensorrt-ocr-build/1 {
@@ -1645,6 +1705,11 @@ seal @evidence-intake-project.papercut.while-running-the-three-new-scene-accepta
 seal @evidence-intake-project.papercut.while-starting-architecture-planning-knowledge/1 {
     state verified
     hash "sha256:e60d1531f38598cf4e731b31f7c78aaf3f0da2406d8c259f20cca88840e99884"
+}
+
+seal @evidence-intake-project.papercut.windows-11-ships-an-old-c-windows-system32/1 {
+    state verified
+    hash "sha256:359cea7bd8d5d9c1b863c9e510729fe94b721b73c6ddf573e025cf7929511a6c"
 }
 
 seal @evidence-intake-project.papercut.workspace-strict-clippy-surfaced-the-new/1 {

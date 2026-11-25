@@ -386,6 +386,18 @@ record evidence-intake-project.evidence.document-collation-workspace-tests-20261
     author "Claude"
 }
 
+record evidence-intake-project.evidence.download-edition-install-20261124/1 : evidence {
+    title "The download-edition NVIDIA installer fetches TensorRT from NVIDIA, verifies it, and the install OCRs a scan"
+    state verified
+    result pass
+    method manual
+    observed_at git:3f84c39d3ac500ec2732d87d78ccdd295cbf692c
+    summary """
+        On an RTX 4060 Laptop (sm_89, driver 621.24), build_windows_installer.ps1 -Flavor nvidia produced a 43 MB Gideon-NVIDIA-Setup-x64.exe (the bundled build was 752 MB) that passed its smoke install and safe uninstall. A quiet install into a fresh folder downloaded nvinfer_11, nvonnxparser_11 and the sm89 builder (354 MB) from tensorrt_cu13_libs-11.5.0.63 on pypi.nvidia.com by HTTP range, verified each against the lock, added them to the turbo-ocr manifest, passed the broker's checksum gate, compiled both engines and ended 'GPU OCR ready' in 150 s. The installed copy, run with CUDA, TensorRT and OpenCV removed from PATH, OCR'd a synthetic five-line image-only PDF verbatim. The first attempt had failed the broker's checksum because the rewritten pack manifest listed itself; fixed and re-run. The uninstaller removed the downloaded DLLs and kept case data. The GUI window itself was not clicked through; it shares install_impl with the quiet path.
+        """
+    author "dk"
+}
+
 record evidence-intake-project.evidence.edges-alone-and-stills/1 : evidence {
     title "2 passed: a sourceless batch relates two earlier-imported sources (queue shows edge/suggested/machine, extractor suggest:...); a batch relates the stills it brings."
     state verified

@@ -1,6 +1,11 @@
 [workspace]
-members = [".", "adapters/audio", "adapters/document", "adapters/protocol", "adapters/video", "office-core", "runtime/tensorrt"]
+members = [".", "adapters/audio", "adapters/document", "adapters/protocol", "adapters/video", "installer", "office-core", "runtime/tensorrt"]
 resolver = "2"
+# What a bare `cargo build --release` at the root builds: every program Gideon
+# runs, the CLI, the desktop shell, the intake adapters and the inference broker
+# with its workers. The installer is left out because it embeds a staged payload
+# of those binaries; `scripts/build_windows_installer.ps1` builds it after them.
+default-members = [".", "adapters/audio", "adapters/document", "adapters/protocol", "adapters/video", "office-core", "runtime/tensorrt"]
 
 [package]
 name = "gideon"
@@ -13,10 +18,12 @@ publish = false
 default-run = "gideon"
 
 [features]
-default = []
+# On by default so `cargo build --release` also builds `gideon-desktop`; a
+# headless CLI-only build is `--no-default-features`.
+default = ["gui-liminal"]
 # Cross-platform software-rendered desktop shell (liminalkit + exprim PDF viewer
 # + rodio audio player + vendored rfd file dialogs).
-gui-liminal = ["dep:exprim", "dep:liminalkit", "dep:rfd", "dep:rodio"]
+gui-liminal = ["dep:exprim", "dep:image", "dep:liminalkit", "dep:rfd", "dep:rodio"]
 
 [lib]
 name = "gideon"
@@ -34,10 +41,17 @@ required-features = ["gui-liminal"]
 [dependencies]
 clap = { version = "4.6.2", features = ["derive"] }
 evidence-adapter-protocol = { path = "adapters/protocol" }
-exprim = { path = "../exprim", optional = true }
-liminalkit = { path = "../liminalkit/crates/liminalkit", optional = true }
+# Sibling projects come from GitHub, each pinned by a full rev, so a fresh clone
+# of Gideon builds with nothing checked out beside it. To work against a local
+# checkout instead, add a `[patch]` section in a local .cargo/config.toml.
+exprim = { git = "https://github.com/liminalism/exprim", rev = "9cb999b02eeb7c82194757c2e5fdcdef46a32b50", optional = true }
+image = { version = "0.25.8", default-features = false, features = ["jpeg", "png"], optional = true }
+liminalkit = { git = "https://github.com/liminalism/liminalkit", rev = "13f83489096373ff26f3acd9f710c6d1f7a99a76", optional = true }
 office-core = { path = "office-core" }
-rfd = { path = "../Lege-ecosystem/lege-process/GUI/rfd", optional = true }
+# Lege's vendored file-dialog crate. This rev is also the one Lege commit the
+# NVIDIA packaging builds from (`lege-ocr`, and the TurboOCR worker through
+# Lege's submodule), so the desktop and the packaged OCR always match.
+rfd = { git = "https://github.com/liminalism/Lege", rev = "64033c39d0d5c21345fe5a49c43a1807a4fc8892", optional = true }
 rodio = { version = "0.21", optional = true, features = ["symphonia-all"] }
 rusqlite = { version = "0.40.1", features = ["bundled", "uuid"] }
 serde = { version = "1.0.228", features = ["derive"] }

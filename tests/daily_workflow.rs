@@ -364,8 +364,172 @@ fn drop_folder_intake_extracts_native_pdf_text_and_registers_audio_without_gpu()
 fn exprim_pdf_viewer_renders_page_to_prepared_image() {
     let pdf_bytes = make_minimal_text_pdf("Exhibit A: bodycam sync check 21:07");
     let session = exprim::RenderSession::open(pdf_bytes.into(), None).expect("open synthetic pdf");
-    let image = gideon::gui::liminal::pdf_viewer::render_pdf_page(&session, 0, 480)
-        .expect("render page");
+    let image =
+        gideon::gui::liminal::pdf_viewer::render_pdf_page(&session, 0, 480).expect("render page");
     assert_eq!(image.width(), 480);
     assert!(image.height() > 500);
+}
+
+#[cfg(feature = "gui-liminal")]
+#[test]
+fn hybrid_drop_routes_scanned_pdfs_to_ocr_queue_without_placeholder_collision() {
+    let dir = tempdir().expect("tempdir");
+    let drop_dir = dir.path().join("Mixed_Discovery");
+    fs::create_dir_all(&drop_dir).expect("create drop dir");
+
+    // 1. Pure native-text PDF -> extracted immediately on CPU.
+    let digital_pdf = drop_dir.join("digital_report.pdf");
+    fs::write(
+        &digital_pdf,
+        make_minimal_text_pdf("Officer Ruiz noted the vehicle arrived at 21:07."),
+    )
+    .expect("write digital pdf");
+
+    // 2. Scanned/blank PDF (no text layer) -> routed straight to GPU OCR queue when ready.
+    let scanned_pdf = drop_dir.join("scanned_booking.pdf");
+    fs::write(&scanned_pdf, make_minimal_text_pdf("")).expect("write blank pdf");
+
+    let ocr_profile = gideon::DocumentOcrProfile {
+        lege_ocr: dir.path().join("lege-ocr.exe"),
+        broker_bridge: dir.path().join("evidence-trt-lege-ocr-bridge.exe"),
+        broker_endpoint: gideon::DEFAULT_BROKER_ENDPOINT.to_owned(),
+        model_id: gideon::DEFAULT_OCR_MODEL_ID.to_owned(),
+        model_revision: "rev-test-1".to_owned(),
+        artifacts_root: dir.path().join("intake-artifacts"),
+    };
+
+    let mut ws = workspace_with_user();
+    ws.open_case_json(r#"{"name":"State v. Hybrid"}"#)
+        .expect("open case");
+    let plan = ws
+        .plan_discovery_drop(std::slice::from_ref(&drop_dir))
+        .expect("plan drop");
+    assert_eq!(plan.counts(), (2, 0, 0));
+
+    let outcome = ws
+        .ingest_dropped_plan_with_ocr("Discovery 1", None, &plan, Some(&ocr_profile))
+        .expect("hybrid ingest");
+    assert_eq!(outcome.native_text_pdfs, 1);
+    assert_eq!(outcome.queued_ocr_jobs, 1);
+    assert!(outcome.extracted_passages >= 1);
+
+    let jobs = ws.intake_jobs().expect("intake jobs");
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].modality, "document");
+    assert_eq!(jobs[0].state, gideon::IntakeJobState::Queued);
+    assert_eq!(jobs[0].logical_name, "scanned_booking.pdf");
+
+    // Scanned PDF was registered immediately with zero placeholder passages so it is viewable while OCR runs.
+    let sources = ws.enrichment_sources().expect("sources");
+    assert_eq!(sources.len(), 2);
+    let scanned = sources
+        .iter()
+        .find(|s| s.name == "scanned_booking.pdf")
+        .expect("scanned source visible immediately");
+    assert_eq!(scanned.passages, 0);
+}
+
+#[cfg(feature = "gui-liminal")]
+#[test]
+fn multi_modality_drop_registers_immediately_and_queues_document_audio_and_video_jobs() {
+    let dir = tempdir().expect("tempdir");
+    let drop_dir = dir.path().join("Mixed_All_Three");
+    fs::create_dir_all(&drop_dir).expect("create drop dir");
+
+    fs::write(drop_dir.join("scan.pdf"), make_minimal_text_pdf("")).expect("write scan pdf");
+    fs::write(drop_dir.join("call.wav"), b"RIFF0000WAVEfmt ").expect("write wav");
+    fs::write(drop_dir.join("bodycam.mp4"), b"synthetic-mp4-bytes").expect("write mp4");
+
+    let profiles = gideon::IntakeProfiles {
+        document_ocr: Some(gideon::DocumentOcrProfile {
+            lege_ocr: dir.path().join("lege-ocr.exe"),
+            broker_bridge: dir.path().join("evidence-trt-lege-ocr-bridge.exe"),
+            broker_endpoint: gideon::DEFAULT_BROKER_ENDPOINT.to_owned(),
+            model_id: gideon::DEFAULT_OCR_MODEL_ID.to_owned(),
+            model_revision: "ocr-rev".to_owned(),
+            artifacts_root: dir.path().join("artifacts"),
+        }),
+        audio: Some(gideon::AudioIntakeProfile {
+            broker_endpoint: gideon::DEFAULT_BROKER_ENDPOINT.to_owned(),
+            model_id: gideon::DEFAULT_SPEECH_MODEL_ID.to_owned(),
+            model_revision: "speech-rev".to_owned(),
+            artifacts_root: dir.path().join("artifacts"),
+            ffmpeg_available: true,
+        }),
+        video: Some(gideon::VideoIntakeProfile {
+            broker_endpoint: gideon::DEFAULT_BROKER_ENDPOINT.to_owned(),
+            ocr: None, // CPU-edition video: scenes + transcript, no clock OCR
+            speech: Some((
+                gideon::DEFAULT_SPEECH_MODEL_ID.to_owned(),
+                "speech-rev".to_owned(),
+            )),
+            artifacts_root: dir.path().join("artifacts"),
+        }),
+    };
+
+    let mut ws = workspace_with_user();
+    ws.open_case_json(r#"{"name":"State v. AllThree"}"#)
+        .expect("open case");
+    let plan = ws
+        .plan_discovery_drop(std::slice::from_ref(&drop_dir))
+        .expect("plan drop");
+    assert_eq!(plan.counts(), (1, 1, 1));
+
+    let outcome = ws
+        .ingest_dropped_plan_with_profiles("Discovery 1", None, &plan, &profiles)
+        .expect("multi-modality ingest");
+    assert_eq!(outcome.queued_ocr_jobs, 1);
+    assert_eq!(outcome.queued_audio_jobs, 1);
+    assert_eq!(outcome.queued_video_jobs, 1);
+    assert_eq!(outcome.total_queued_jobs(), 3);
+
+    let sources = ws.enrichment_sources().expect("sources");
+    assert_eq!(sources.len(), 3);
+    assert!(sources.iter().all(|s| s.passages == 0));
+
+    let jobs = ws.intake_jobs().expect("jobs");
+    assert_eq!(jobs.len(), 3);
+    let mut modalities: Vec<&str> = jobs.iter().map(|j| j.modality.as_str()).collect();
+    modalities.sort_unstable();
+    assert_eq!(modalities, vec!["audio", "document", "video"]);
+}
+
+#[cfg(feature = "gui-liminal")]
+#[test]
+fn workspace_enqueues_zero_broker_video_sync_across_dropped_recordings() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("sync-case.sqlite");
+    let drop_dir = dir.path().join("BWC_Drop");
+    fs::create_dir_all(&drop_dir).expect("create drop dir");
+
+    fs::write(drop_dir.join("officer_a.wav"), b"RIFF0000WAVEfmt AAAA").expect("write a");
+    fs::write(drop_dir.join("officer_b.wav"), b"RIFF0000WAVEfmt BBBB").expect("write b");
+
+    let mut ws = Workspace::open(&db_path).expect("open persisted workspace");
+    ws.set_acting_user("Ada Defense", "attorney")
+        .expect("set acting user");
+    ws.open_case_json(r#"{"name":"State v. MultiCam"}"#)
+        .expect("open case");
+
+    let plan = ws
+        .plan_discovery_drop(std::slice::from_ref(&drop_dir))
+        .expect("plan drop");
+    ws.ingest_dropped_plan("BWC Production 1", None, &plan)
+        .expect("ingest");
+
+    let candidates = ws.sync_candidates(None).expect("sync candidates");
+    assert_eq!(candidates.len(), 2);
+    let ids: Vec<String> = candidates.iter().map(|c| c.source_id.clone()).collect();
+
+    let job = ws
+        .enqueue_video_sync(None, &ids)
+        .expect("enqueue multi-camera audio sync");
+    assert_eq!(job.modality, "video");
+    assert_eq!(job.profile, "audio_sync");
+    assert_eq!(job.state, gideon::IntakeJobState::Queued);
+
+    let parsed: evidence_adapter_protocol::AdapterJobRequest =
+        serde_json::from_str(&job.request_json).expect("parse sync request");
+    assert!(!parsed.profile.requires_broker());
+    assert!(parsed.profile.is_edges_only());
 }

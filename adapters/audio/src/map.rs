@@ -17,7 +17,7 @@ pub const EXTRACTOR_CHANNEL: &str = "audio_channel_split";
 /// Adapter name written on an opt-in level observation.
 pub const EXTRACTOR_LEVEL: &str = "audio_level_split";
 /// Adapter name written on a diarization-label observation.
-pub const EXTRACTOR_DIARIZE: &str = "whisperx_diarize";
+pub const EXTRACTOR_DIARIZE: &str = "broker_diarize";
 /// Adapter name written on an interval where ASR aligned no speech.
 pub const EXTRACTOR_NO_SPEECH: &str = "asr-no-speech";
 
@@ -60,6 +60,8 @@ pub struct MappingOptions {
     pub channel_splits: Vec<ChannelSplit>,
     /// Opt-in near/far level hypotheses on those same spans.
     pub level_splits: Vec<LevelSplit>,
+    /// Optional diarization version stamped on `broker_diarize` observations.
+    pub diarize_version: Option<String>,
 }
 
 impl MappingOptions {
@@ -71,6 +73,7 @@ impl MappingOptions {
             gap_ms: 2_000,
             channel_splits: Vec::new(),
             level_splits: Vec::new(),
+            diarize_version: None,
         }
     }
 }
@@ -160,7 +163,16 @@ pub fn transcript_to_batch(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            content.push(diarize_observation(&identity.source_id, index, label));
+            let d_version = options
+                .diarize_version
+                .as_deref()
+                .unwrap_or(ANALYSIS_VERSION);
+            content.push(diarize_observation(
+                &identity.source_id,
+                index,
+                label,
+                d_version,
+            ));
             edges.push(NormalizedEdge {
                 id: format!("{}-speaker-candidate-{index:04}", identity.source_id),
                 from_kind: NodeKind::Content,
@@ -169,9 +181,9 @@ pub fn transcript_to_batch(
                 to_kind: NodeKind::Content,
                 to_id: format!("{}-spk-{index:04}", identity.source_id),
                 rationale: format!(
-                    "WhisperX aligned diarization label `{label}` to this exact transcript segment. The label is a speaker candidate, not a person identification."
+                    "The diarization adapter aligned `{label}` to this exact transcript segment. The label is a speaker candidate, not a person identification."
                 ),
-                extraction: machine(EXTRACTOR_DIARIZE, ANALYSIS_VERSION, None),
+                extraction: machine(EXTRACTOR_DIARIZE, d_version, None),
             });
         }
 
@@ -313,7 +325,12 @@ fn level_observation(source_id: &str, index: usize, split: &LevelSplit) -> Norma
     }
 }
 
-fn diarize_observation(source_id: &str, index: usize, label: &str) -> NormalizedContent {
+fn diarize_observation(
+    source_id: &str,
+    index: usize,
+    label: &str,
+    version: &str,
+) -> NormalizedContent {
     NormalizedContent {
         id: format!("{source_id}-spk-{index:04}"),
         kind: ContentKind::Observation,
@@ -328,7 +345,7 @@ fn diarize_observation(source_id: &str, index: usize, label: &str) -> Normalized
         normalized_end: None,
         time_basis: None,
         location_text: None,
-        extraction: machine(EXTRACTOR_DIARIZE, ANALYSIS_VERSION, None),
+        extraction: machine(EXTRACTOR_DIARIZE, version, None),
     }
 }
 

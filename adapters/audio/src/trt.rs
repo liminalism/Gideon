@@ -1,11 +1,11 @@
 //! Speech recognition through the shared Evidence inference broker.
 //!
 //! The broker serves whichever `transcribe_audio` pack the caller names. The
-//! default is Phonon-2 (`FermionResearch/Phonon-2`), a 164 MB English-only
-//! CPU model served by `evidence-trt-phonon-worker`; a Whisper pack with the
-//! same typed contract still works when installed. The adapter sends 16 kHz
-//! mono `f32` PCM and receives timed segments, so nothing here depends on
-//! which engine answered beyond the pack id and revision stamped on each
+//! default is `parakeet-tdt-0.6b-v3` (25-language int8 ONNX served by
+//! `evidence-trt-speech-worker` over native `sherpa-onnx`); any other pack
+//! implementing the same typed contract works when installed. The adapter sends
+//! 16 kHz mono `f32` PCM and receives timed segments, so nothing here depends
+//! on which engine answered beyond the pack id and revision stamped on each
 //! statement.
 
 use std::path::Path;
@@ -28,11 +28,11 @@ pub const ASR_RATE: u32 = 16_000;
 pub struct TrtSpeechBackend {
     /// Local broker endpoint.
     pub endpoint: String,
-    /// Checksum-pinned model-pack identifier, normally `phonon-2`.
+    /// Checksum-pinned model-pack identifier, normally `parakeet-tdt-0.6b-v3`.
     pub model: String,
     /// Immutable model/export revision.
     pub revision: String,
-    /// Optional language hint. Phonon-2 refuses anything but English.
+    /// Optional language hint (`None` or `"auto"` auto-detects across supported languages).
     pub language: Option<String>,
 }
 

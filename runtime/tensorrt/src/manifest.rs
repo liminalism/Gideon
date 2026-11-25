@@ -20,9 +20,9 @@ pub enum RuntimeKind {
     TensorRt,
     /// Autoregressive `TensorRT-LLM` worker.
     TensorRtLlm,
-    /// Native CPU worker with no TensorRT engine, such as the Phonon-2 speech
-    /// pack. It is still checksummed, revision-pinned, supervised and admitted
-    /// against the resident-memory budget like every other pack.
+    /// Native CPU worker with no TensorRT engine, such as the `sherpa-onnx`
+    /// `parakeet-tdt-0.6b-v3` speech pack. It is still checksummed,
+    /// revision-pinned, supervised and admitted against the CPU RAM budget.
     NativeCpu,
 }
 

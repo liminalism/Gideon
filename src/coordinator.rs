@@ -7,12 +7,17 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
 
-use evidence_adapter_protocol::{AdapterArtifact, AdapterEvent, AdapterResultManifest};
+use evidence_adapter_protocol::{
+    AdapterArtifact, AdapterEvent, AdapterJobRequest, AdapterResultManifest,
+};
 
-use crate::{Error, IntakeJob, Result, Store};
+use crate::{
+    BrokerSupervisor, DEFAULT_BROKER_ENDPOINT, Error, IntakeJob, Result, Store, default_data_dir,
+};
 
 enum CoordinatorCommand {
     Wake,
+    Shutdown,
 }
 
 /// Cloneable signal handle for one database's local queue worker.
@@ -31,6 +36,10 @@ impl IntakeCoordinator {
     /// Recover stale states and start the one-job-at-a-time coordinator.
     pub fn start(database: impl AsRef<Path>) -> Result<Self> {
         let database = database.as_ref().to_path_buf();
+        let data_dir = database
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map_or_else(default_data_dir, Path::to_path_buf);
         let mut store = Store::open(&database)?;
         store.recover_interrupted_intake_jobs()?;
         drop(store);
@@ -42,14 +51,18 @@ impl IntakeCoordinator {
                 let Ok(mut store) = Store::open(&database) else {
                     return;
                 };
+                let mut broker = BrokerSupervisor::new(data_dir, DEFAULT_BROKER_ENDPOINT);
                 loop {
-                    match drain_queue(&mut store) {
+                    match drain_queue(&mut store, &mut broker) {
                         Ok(()) => {}
                         Err(error) => eprintln!("intake coordinator: {error}"),
                     }
                     match receiver.recv_timeout(Duration::from_secs(2)) {
                         Ok(CoordinatorCommand::Wake) | Err(RecvTimeoutError::Timeout) => {}
-                        Err(RecvTimeoutError::Disconnected) => return,
+                        Ok(CoordinatorCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
+                            broker.stop();
+                            return;
+                        }
                     }
                 }
             })
@@ -61,11 +74,16 @@ impl IntakeCoordinator {
     pub fn wake(&self) {
         let _ = self.sender.send(CoordinatorCommand::Wake);
     }
+
+    /// Ask the coordinator thread and any supervised broker to shut down cleanly.
+    pub fn shutdown(&self) {
+        let _ = self.sender.send(CoordinatorCommand::Shutdown);
+    }
 }
 
-fn drain_queue(store: &mut Store) -> Result<()> {
+fn drain_queue(store: &mut Store, broker: &mut BrokerSupervisor) -> Result<()> {
     while let Some(job) = store.claim_next_intake_job()? {
-        if let Err(error) = execute_job(store, &job) {
+        if let Err(error) = execute_job(store, broker, &job) {
             let log = job.artifact_dir.join("adapter.log");
             if log.is_file() {
                 let _ = store.register_intake_artifact(&job.id, "log", &log, None);
@@ -76,7 +94,19 @@ fn drain_queue(store: &mut Store) -> Result<()> {
     Ok(())
 }
 
-fn execute_job(store: &mut Store, job: &IntakeJob) -> Result<()> {
+fn execute_job(store: &mut Store, broker: &mut BrokerSupervisor, job: &IntakeJob) -> Result<()> {
+    let parsed_request: AdapterJobRequest = serde_json::from_str(&job.request_json)?;
+    // Start the packaged local inference broker on demand only when the job
+    // profile actually invokes a broker-backed model. Zero-model passes such
+    // as multi-camera audio FFT sync run with no broker process.
+    if parsed_request.profile.requires_broker()
+        && let Err(error) = broker.ensure_running()
+    {
+        return Err(Error::InvalidIntake(format!(
+            "could not start local inference broker for job `{}`: {error}",
+            job.id
+        )));
+    }
     std::fs::create_dir_all(&job.artifact_dir)?;
     let request_path = job.artifact_dir.join("request.json");
     write_atomic(&request_path, job.request_json.as_bytes())?;

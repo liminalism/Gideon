@@ -131,3 +131,96 @@ pub struct SourceLocation {
     /// Last successful hash/length verification timestamp.
     pub last_verified_at: String,
 }
+
+/// One existing audio or video source eligible for multi-camera audio sync.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SyncCandidateRow {
+    /// Source identifier.
+    pub source_id: String,
+    /// Owning production identifier.
+    pub production_id: String,
+    /// Owning production display label.
+    pub production_label: String,
+    /// Source filename / logical display name.
+    pub logical_name: String,
+    /// `audio` or `video`.
+    pub source_kind: String,
+    /// Hash-verified local path from `source_locations`.
+    pub path: PathBuf,
+    /// Lowercase SHA-256 of the untouched original.
+    pub sha256: String,
+    /// Byte length of the untouched original.
+    pub byte_length: u64,
+}
+
+/// One `temporally_overlaps` alignment edge touching a selected source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SourceAlignmentSummary {
+    /// Edge identifier.
+    pub edge_id: String,
+    /// Partner recording's source identifier.
+    pub partner_source_id: String,
+    /// Partner recording's logical display name.
+    pub partner_name: String,
+    /// Extractor name (`audio_cross_correlation`, etc.).
+    pub extractor: String,
+    /// Human-readable measurement rationale (includes measured offset in ms).
+    pub rationale: String,
+    /// Review state (`suggested`, `reviewed`, `verified`, `rejected`).
+    pub review_state: String,
+}
+
+/// Summary of one video's Tier 1 retained stills and visual-finder indexing status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VisualIndexCandidate {
+    /// Original video source identifier.
+    pub video_source_id: String,
+    /// Owning production identifier.
+    pub production_id: String,
+    /// Owning production display label.
+    pub production_label: String,
+    /// Video filename / logical display name.
+    pub logical_name: String,
+    /// Total derived stills retained on disk for this video.
+    pub total_stills: u32,
+    /// Stills already indexed in `keyframe_embeddings` for the active model.
+    pub indexed_stills: u32,
+    /// Stills still waiting to be embedded.
+    pub unindexed_stills: u32,
+}
+
+/// One chronological, unscored visual search hit enriched with local still
+/// preview metadata for the desktop viewer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VisualSearchHit {
+    /// Core kernel hit (original hash, locator, still hash, review state; never a score).
+    pub hit: crate::KeyframeHit,
+    /// Owning original video source identifier.
+    pub video_source_id: String,
+    /// Retained still JPEG path on disk, when available.
+    pub still_path: Option<PathBuf>,
+    /// Start timestamp on the original video timeline, in milliseconds.
+    pub start_ms: Option<u64>,
+    /// End timestamp on the original video timeline, in milliseconds.
+    pub end_ms: Option<u64>,
+}
+
+/// Summary of one audio or video recording's transcript and anonymous speaker
+/// diarization status inside a case.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DiarizeCandidateRow {
+    /// Existing audio or video source identifier.
+    pub source_id: String,
+    /// Owning production identifier.
+    pub production_id: String,
+    /// Owning production display label.
+    pub production_label: String,
+    /// Display filename / logical name.
+    pub logical_name: String,
+    /// Broad modality (`"audio"` or `"video"`).
+    pub source_kind: String,
+    /// Number of timed transcript statement segments on this recording.
+    pub statement_count: u32,
+    /// Number of transcript segments that already carry a diarization observation.
+    pub diarized_count: u32,
+}
