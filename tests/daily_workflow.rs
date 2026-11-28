@@ -4,14 +4,16 @@ use std::fs;
 use std::path::Path;
 
 use gideon::gui::{
-    ClientDraft, CourtOutcomeDraft, EvidenceLink, MatterDraft, NoteDraft, SettingDraft, Workspace,
+    ClientDraft, CourtOutcomeDraft, EvidenceLink, LogDraft, MatterDraft, NoteDraft, SettingDraft,
+    Workspace, parse_log_line,
 };
 use gideon::{
-    AdvocacyKind, DemoFixture, DropModality, EdgeKind, ElementAssessment, ExportAudience, NodeKind,
-    NodeRef, ReviewState,
+    AdvocacyKind, CaseId, DemoFixture, DropModality, EdgeKind, ElementAssessment, ExportAudience,
+    NodeKind, NodeRef, ReviewState, SheetCitationState, SheetEvidence,
 };
 use office_core::{
-    AppearanceType, CustodyState, DeadlineOrigin, MatterStatus, NoteScope, OfferState,
+    AppearanceType, ClientField, CustodyState, DeadlineOrigin, MatterField, MatterStatus, NoteKind,
+    NoteScope, OfferState,
 };
 use tempfile::tempdir;
 
@@ -532,4 +534,329 @@ fn workspace_enqueues_zero_broker_video_sync_across_dropped_recordings() {
         serde_json::from_str(&job.request_json).expect("parse sync request");
     assert!(!parsed.profile.requires_broker());
     assert!(parsed.profile.is_edges_only());
+}
+
+// ----- the client sheet ------------------------------------------------------
+
+#[test]
+fn a_typed_log_line_gives_up_its_date_and_code_and_nothing_else() {
+    const TODAY: &str = "2026-11-28";
+    let cases: [(&str, Option<&str>, Option<NoteKind>, &str); 10] = [
+        (
+            "9/3 APT: Met with client at jail.",
+            Some("2026-09-03"),
+            Some(NoteKind::Client),
+            "APT: Met with client at jail.",
+        ),
+        (
+            "2026-09-21 COURT: Appeared with client.",
+            Some("2026-09-21"),
+            Some(NoteKind::Court),
+            "Appeared with client.",
+        ),
+        (
+            "8/18/26 IH: Video from jail.",
+            Some("2026-08-18"),
+            Some(NoteKind::Court),
+            "IH: Video from jail.",
+        ),
+        (
+            "10/5/2026 Court: Appeared with client. Pled.",
+            Some("2026-10-05"),
+            Some(NoteKind::Court),
+            "Appeared with client. Pled.",
+        ),
+        // A day that has not come yet this year was last year's.
+        (
+            "12/30 call: left voicemail",
+            Some("2025-12-30"),
+            Some(NoteKind::Client),
+            "call: left voicemail",
+        ),
+        (
+            "dpa: counter sent",
+            None,
+            Some(NoteKind::Prosecutor),
+            "dpa: counter sent",
+        ),
+        // No colon, no code: prose is never read as an instruction.
+        (
+            "Client called the office.",
+            None,
+            None,
+            "Client called the office.",
+        ),
+        ("Emailed DPA Robbins.", None, None, "Emailed DPA Robbins."),
+        // Not a day, so not a date.
+        (
+            "13/45 was the page count",
+            None,
+            None,
+            "13/45 was the page count",
+        ),
+        ("   ", None, None, ""),
+    ];
+    for (line, date, kind, body) in cases {
+        let parsed = parse_log_line(line, TODAY);
+        assert_eq!(parsed.occurred_on.as_deref(), date, "{line:?}");
+        assert_eq!(parsed.kind, kind, "{line:?}");
+        assert_eq!(parsed.body, body, "{line:?}");
+    }
+}
+
+/// The page this feature is modelled on, entered the way its author keeps it:
+/// a client, two cause numbers, the flags, and eight log lines typed as
+/// `date CODE: what happened`.
+#[test]
+fn the_pd_example_is_entered_line_by_line_and_prints_as_one_sheet() {
+    let mut ws = workspace_with_user();
+    ws.create_client(&ClientDraft {
+        display_name: "Pooh, Winnie".to_owned(),
+        phone: Some("867-5309".to_owned()),
+        ..ClientDraft::default()
+    })
+    .expect("create client");
+    let client_id = ws.office_clients().expect("clients")[0].0.clone();
+    for (number, charges) in [
+        ("30C01-2608-F5-653", "Burglary-F5"),
+        ("30C01-2607-CM-345", "DWS-A"),
+    ] {
+        ws.open_matter(&MatterDraft {
+            client_id: client_id.clone(),
+            caption: format!("State v. Pooh ({charges})"),
+            court_number: Some(number.to_owned()),
+            court_id: None,
+            status: MatterStatus::Open,
+            custody_state: CustodyState::InCustody,
+            offer_state: OfferState::None,
+            charge_summary: Some(charges.to_owned()),
+            evidence: EvidenceLink::None,
+        })
+        .expect("open matter");
+    }
+    let matters = ws.office_matters_of_client(&client_id).expect("matters");
+    let matter = |number: &str| {
+        matters
+            .iter()
+            .find(|(_, label)| label.contains(number))
+            .unwrap_or_else(|| panic!("matter {number}"))
+            .0
+            .clone()
+    };
+    let (felony, misdemeanor) = (matter("F5-653"), matter("CM-345"));
+
+    // The red band.
+    ws.edit_client_field(&client_id, ClientField::Uncharged, "Trespassing")
+        .expect("uncharged");
+    ws.edit_client_field(
+        &client_id,
+        ClientField::History,
+        "Prior Burglary cases 2021 through 2024.",
+    )
+    .expect("history");
+    ws.add_alert(&client_id, "Habitual eligible")
+        .expect("alert");
+    ws.add_alert(&client_id, "Immigration").expect("alert");
+
+    // One block per cause.
+    ws.edit_matter_field(&felony, MatterField::Bond, "$10k")
+        .expect("bond");
+    ws.open_custody_period(&felony, "2026-08-18", Some("2026-10-05"))
+        .expect("credit");
+    ws.edit_matter_field(
+        &felony,
+        MatterField::FactsSummary,
+        "August 5, 2026. PC is report of burglary by Rabbit. Officers respond and find Deft in \
+         home. Deft claims his name is Piglet and he owned home. Officers find broken window.",
+    )
+    .expect("facts");
+    ws.edit_matter_field(&misdemeanor, MatterField::Bond, "NA")
+        .expect("bond");
+    ws.edit_matter_field(
+        &misdemeanor,
+        MatterField::FactsSummary,
+        "July 08, 2026. FLOCK alert. License comes back as suspended. Car towed (inventory \
+         search). Summons.",
+    )
+    .expect("facts");
+
+    // The log, typed out of order the way a week of notes gets caught up.
+    let today = "2026-11-28";
+    for line in [
+        "9/3/2026 APT: Met with client at jail. Reviewed discovery and discussed the offer.",
+        "8/18/2026 IH: Client appeared by video from jail. Bond continued.",
+        "8/25/2026 COURT: Appeared with client. Court continued matter.",
+        "9/10/2026 PTC: Appeared with client. Defense requested continuance. Matter continued.",
+        "9/17/2026 Emailed DPA Robbins. Asked that plea be reduced to Probation only. Agreed.",
+        "9/17/2026 APT: Advised client that subpoena would not require production of vegetables.",
+        "9/21/2026 COURT: Client entered plea of guilty. Sentencing set for 10/5/2026.",
+        "10/5/2026 Court: Appeared with client. Pled.",
+    ] {
+        let parsed = parse_log_line(line, today);
+        ws.log_entry(&LogDraft {
+            client_id: client_id.clone(),
+            matter_id: None,
+            // The one line with no code is the one a person picks a kind for.
+            kind: parsed.kind.unwrap_or(NoteKind::Prosecutor),
+            occurred_on: parsed.occurred_on,
+            body: parsed.body,
+        })
+        .expect("log line");
+    }
+    ws.set_coverage_note(
+        &client_id,
+        "Plea entered 9/21; sentencing 10/5. Probation only.",
+    )
+    .expect("coverage note");
+
+    let sheet = ws.client_sheet(&client_id).expect("client sheet");
+    assert_eq!(sheet.matters.len(), 2);
+    let block = |id: &str| {
+        sheet
+            .matters
+            .iter()
+            .find(|block| block.matter.id == id)
+            .expect("matter block")
+    };
+    assert_eq!(
+        block(&felony).credit.as_deref(),
+        Some("2026-08-18 to 2026-10-05 [49 actual]")
+    );
+    assert_eq!(block(&misdemeanor).credit, None);
+    assert_eq!(block(&felony).evidence, SheetEvidence::NotLinked);
+    for id in [&felony, &misdemeanor] {
+        assert_eq!(
+            block(id).matter.last_contact_on.as_deref(),
+            Some("2026-09-17"),
+            "the two jail visits are the contact; nothing else was clicked"
+        );
+    }
+
+    let dates: Vec<&str> = sheet.log.iter().map(|entry| entry.date.as_str()).collect();
+    assert_eq!(
+        dates,
+        [
+            "2026-10-05",
+            "2026-09-21",
+            "2026-09-17",
+            "2026-09-17",
+            "2026-09-10",
+            "2026-09-03",
+            "2026-08-25",
+            "2026-08-18"
+        ],
+        "newest first, by the day it happened"
+    );
+    let labels: Vec<&str> = sheet.log.iter().map(|entry| entry.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "COURT", "COURT", "STATE", "CLIENT", "COURT", "CLIENT", "COURT", "COURT"
+        ]
+    );
+
+    let html = ws.client_sheet_html(&client_id).expect("printable sheet");
+    for expected in [
+        "Attorney Work Product",
+        "30C01-2608-F5-653",
+        "30C01-2607-CM-345",
+        "Uncharged: Trespassing",
+        "Alerts: Habitual eligible; Immigration",
+        "Contact: 867-5309",
+        "Plea entered 9/21; sentencing 10/5. Probation only.",
+        "(Burglary-F5)",
+        "$10k",
+        "[49 actual]",
+        "inventory search",
+        "no discovery case linked",
+        "production of vegetables",
+    ] {
+        assert!(html.contains(expected), "the sheet is missing {expected:?}");
+    }
+    let first = html.find("2026-08-18</td>").expect("the first hearing");
+    let last = html.find("2026-10-05</td>").expect("the last hearing");
+    assert!(first < last, "the printed log reads forward, oldest first");
+}
+
+#[test]
+fn citing_a_passage_checks_the_linked_case_and_is_not_review() {
+    let mut ws = workspace_with_user();
+    ws.seed(DemoFixture::HitAndRun)
+        .expect("seed the kernel case");
+    ws.create_client(&ClientDraft {
+        display_name: "Dana Rivera".to_owned(),
+        ..ClientDraft::default()
+    })
+    .expect("create client");
+    let client_id = ws.office_clients().expect("clients")[0].0.clone();
+    ws.open_matter(&MatterDraft {
+        client_id: client_id.clone(),
+        caption: "State v. Rivera".to_owned(),
+        court_number: Some("26-CR-0001".to_owned()),
+        court_id: None,
+        status: MatterStatus::Open,
+        custody_state: CustodyState::Out,
+        offer_state: OfferState::None,
+        charge_summary: None,
+        evidence: EvidenceLink::Existing(CaseId("case-hit-run-001".to_owned())),
+    })
+    .expect("open matter");
+    let matter_id = ws.office_matters().expect("matters")[0].0.clone();
+
+    let passage = NodeRef::new(NodeKind::Content, "hr-content-video-plate");
+    let review_queue = |ws: &Workspace| ws.search_hits("plate", 20).expect("search the case");
+    let before = review_queue(&ws);
+    assert!(
+        before.iter().any(|hit| hit.id == passage.id),
+        "the passage is in the case: {before:#?}"
+    );
+    ws.cite_passage(&matter_id, &passage).expect("cite");
+    assert_eq!(
+        review_queue(&ws),
+        before,
+        "citing a passage decides nothing about it"
+    );
+    assert!(
+        ws.cite_passage(
+            &matter_id,
+            &NodeRef::new(NodeKind::Content, "content-from-somewhere-else")
+        )
+        .is_err(),
+        "a passage the linked case does not hold is refused at the door"
+    );
+    assert!(
+        ws.cite_passage(
+            &matter_id,
+            &NodeRef::new(NodeKind::Proposition, "hr-prop-1")
+        )
+        .is_err(),
+        "only a passage or an original has one place to point at"
+    );
+
+    let sheet = ws.client_sheet(&client_id).expect("client sheet");
+    let block = &sheet.matters[0];
+    assert_eq!(block.citations.len(), 1);
+    assert!(
+        matches!(
+            block.citations[0].state,
+            SheetCitationState::Resolved { .. }
+        ),
+        "the citation resolves: {:#?}",
+        block.citations[0]
+    );
+    let html = ws.client_sheet_html(&client_id).expect("printable sheet");
+    assert!(
+        html.contains(&gideon_escape(&block.citations[0].line())),
+        "{html}"
+    );
+}
+
+/// The escaping the printable sheet applies, for comparing against its output.
+fn gideon_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }

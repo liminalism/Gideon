@@ -237,6 +237,75 @@ impl ClockBackend for TrtClockBackend {
     }
 }
 
+/// Full-frame scene-text OCR served by the shared `turbo-ocr` broker pack.
+#[derive(Debug, Clone)]
+pub struct TrtSceneOcrBackend {
+    /// Local broker endpoint.
+    pub endpoint: String,
+    /// Checksum-pinned OCR model-pack identifier (`turbo-ocr`).
+    pub model: String,
+    /// Immutable model/export revision.
+    pub revision: String,
+    /// OCR language hint.
+    pub language: String,
+}
+
+impl TrtSceneOcrBackend {
+    /// Runs `Operation::PageOcr` on the full keyframe JPEG and returns
+    /// filtered, non-trivial text lines suitable for FTS indexing.
+    pub fn read_scene_text(&self, still: &Path) -> Result<Option<String>> {
+        let mut client = connect(&self.endpoint)?;
+        let bytes = std::fs::read(still)?;
+        let result = client
+            .request(
+                Request::Infer {
+                    model: self.model.clone(),
+                    revision: self.revision.clone(),
+                    operation: Operation::PageOcr,
+                    input: InputMetadata {
+                        language: Some(self.language.clone()),
+                        ..image_metadata(still)
+                    },
+                },
+                &bytes,
+            )
+            .map_err(|error| trt_error(&error))?;
+        let ResultBody::PageOcr { lines } = result else {
+            return Err(unexpected("page OCR"));
+        };
+        let mut kept: Vec<String> = Vec::new();
+        for line in lines {
+            if let Some(conf) = line.confidence
+                && conf < 0.55
+            {
+                continue;
+            }
+            let text = line.text.trim();
+            let alnum_count = text.chars().filter(char::is_ascii_alphanumeric).count();
+            if alnum_count < 3 {
+                continue;
+            }
+            if !kept
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(text))
+            {
+                kept.push(text.to_owned());
+            }
+        }
+        if kept.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(kept.join(" | ")))
+        }
+    }
+
+    /// Version string stamped on emitted `scene_ocr` observations.
+    #[must_use]
+    pub fn version(&self) -> String {
+        format!("{}@{}", self.model, self.revision)
+    }
+}
+
 fn connect(endpoint: &str) -> Result<Client> {
     Client::connect(endpoint).map_err(|error| trt_error(&error))
 }

@@ -218,11 +218,20 @@ impl CourtScreen {
                 } else {
                     Cell::coloured(row.posture.clone(), palette::MUTED)
                 };
+                // An alert rides on the name, so it is read before the row is.
+                let client_cell = if row.alerts.is_empty() {
+                    Cell::new(row.client.clone())
+                } else {
+                    Cell::coloured(
+                        format!("{}  [{}]", row.client, row.alerts),
+                        palette::DANGER_TEXT,
+                    )
+                };
                 Row {
                     cells: vec![
                         Cell::new(row.time.clone()),
                         Cell::new(row.what_for.clone()),
-                        Cell::new(row.client.clone()),
+                        client_cell,
                         Cell::new(matters_charges),
                         custody_cell,
                         posture_cell,
@@ -416,6 +425,13 @@ impl CourtScreen {
                 .map_or(String::new(), |j| format!(" | {j}")),
         );
         lines.push(DetailCardItem::Meta(court_line));
+        // What has to be seen before anything is said on the record.
+        for alert in &detail.client.alerts {
+            lines.push(DetailCardItem::WarnLine(format!("Alert: {}", alert.text)));
+        }
+        if let Some(uncharged) = &detail.client.uncharged {
+            lines.push(DetailCardItem::Meta(format!("Uncharged: {uncharged}")));
+        }
         if let Some(outcome) = &detail.outcome {
             lines.push(DetailCardItem::OkLine(format!("Outcome: {outcome}")));
         }
@@ -438,6 +454,14 @@ impl CourtScreen {
             });
             if let Some(charges) = &m.matter.charge_summary {
                 lines.push(DetailCardItem::Meta(format!("Charges: {charges}")));
+            }
+            let credit = m.matter.credit_line();
+            if m.matter.bond.is_some() || credit.is_some() {
+                lines.push(DetailCardItem::Meta(format!(
+                    "Bond: {}  /  Credit: {}",
+                    m.matter.bond.as_deref().unwrap_or("not recorded"),
+                    credit.as_deref().unwrap_or("not recorded")
+                )));
             }
             lines.push(DetailCardItem::InlinePosture {
                 matter_id: m.matter.id.clone(),

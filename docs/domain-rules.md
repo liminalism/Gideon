@@ -161,3 +161,34 @@ These rules are invariants for the kernel and future UI.
     kernel event is a competing account of what happened, and rule 6 governs
     it. Audit timestamps on both sides are UTC, so an append-only trail stays
     comparable. The two clocks never meet.
+45. A log entry has two dates and neither replaces the other. `occurred_on`
+    is the day the thing happened, as the person entering it says;
+    `created_at` is when it was written down, and is immutable. A defender
+    catches a week's log up on Friday, so the log is ordered by the first and
+    the trail is kept by the second. An entry with no day of its own is dated
+    the setting it is filed under, and otherwise the local day it was written.
+    What happened in court is read off the setting's own outcome and is never
+    copied into a note.
+46. An alert is a person's words. It is free text raised by a named person,
+    never derived from a charge, a record or a case, and never drawn from a
+    closed vocabulary — the suggestions fill in a line, they do not limit
+    one. It is cleared with a name and a date rather than deleted, because a
+    flag that once governed advice is part of the file.
+47. Credit counts days actually held, both ends included, and nothing else.
+    It is the sum of the custody periods a person recorded; overlapping
+    periods are refused so that no day counts twice. Earned or good-time
+    credit differs by jurisdiction and offense and is never computed. No
+    period recorded is reported as none recorded, not as zero days.
+48. A citation is a pointer the office stores and the desk resolves. The
+    office holds a kernel case and node identifier as bare text and never
+    reads what they name; only a passage or an original can be cited; and
+    only the code holding both databases open resolves one. A citation the
+    kernel does not hold is shown as broken — never dropped, and never
+    collapsed into "no citation" — and citing a passage is not review: it
+    changes nothing about the passage.
+49. The client sheet is work product. It is the one office surface that shows
+    the titles of privileged issues, and it shows titles only: the analysis
+    under an issue, annotations and briefs stay in the kernel. Nothing the
+    sheet reads from the kernel is written into the office database, and
+    none of it reaches a docket row or a matter view. There is no disclosable
+    form of the sheet.

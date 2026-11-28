@@ -10,6 +10,66 @@ use crate::{Error, Result};
 /// Extractor name written on a scene-description observation.
 pub const EXTRACTOR_CAPTION: &str = "vlm_scene";
 
+/// Extractor name written on a full-frame scene-text OCR observation.
+pub const EXTRACTOR_SCENE_OCR: &str = "scene_ocr";
+
+/// Bounded visible-feature sanitizer for VLM skim output (`point-never-assert`).
+///
+/// Drops explicit `ABSTAIN` responses, empty text, and outputs that assert
+/// prohibited legal conclusions or role verdicts, and clamps the result to one
+/// concise plain-text navigation sentence.
+#[must_use]
+pub fn sanitize_bounded_caption(raw: &str) -> Option<String> {
+    const PROHIBITED: &[&str] = &[
+        "suspect",
+        "perpetrator",
+        "guilty",
+        "innocent",
+        "criminal",
+        "offender",
+        "victim",
+        "assault",
+        "robbery",
+        "homicide",
+        "murder",
+    ];
+    let cleaned = raw
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if cleaned.is_empty() {
+        return None;
+    }
+    let upper = cleaned.to_ascii_uppercase();
+    if upper == "ABSTAIN" || upper.starts_with("ABSTAIN.") || upper.starts_with("ABSTAIN ") {
+        return None;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    for word in lower.split(|ch: char| !ch.is_ascii_alphanumeric()) {
+        if PROHIBITED.contains(&word) {
+            return None;
+        }
+    }
+    // Keep at most one sentence and <= 240 chars.
+    let single_sentence = cleaned
+        .split_once(". ")
+        .map_or(cleaned.as_str(), |(first, _)| first);
+    let mut out = single_sentence.trim().to_owned();
+    if out.len() > 240 {
+        let boundary = out
+            .char_indices()
+            .take_while(|(idx, _)| *idx <= 237)
+            .last()
+            .map_or(237, |(idx, _)| idx);
+        out.truncate(boundary);
+        out.push_str("...");
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
 /// Prompt used when the operator does not supply one.
 pub const DEFAULT_PROMPT: &str = "Write exactly one short plain-text sentence describing this single video frame as a navigation hint for a lawyer. \
 State only coarse features directly visible in the frame: clothing, objects, setting, and spatial relationships. \

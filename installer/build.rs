@@ -25,6 +25,8 @@ fn main() {
     println!("cargo:rerun-if-env-changed=GIDEON_SPEECH_LOCK");
     println!("cargo:rerun-if-env-changed=GIDEON_VISUAL_LOCK");
     println!("cargo:rerun-if-env-changed=GIDEON_DIARIZATION_LOCK");
+    println!("cargo:rerun-if-env-changed=GIDEON_ACOUSTIC_LOCK");
+    println!("cargo:rerun-if-env-changed=GIDEON_CAPTION_LOCK");
 
     let payload_path = embedded_input(
         "GIDEON_INSTALLER_PAYLOAD",
@@ -59,6 +61,16 @@ fn main() {
         "GIDEON_DIARIZATION_LOCK",
         &manifest_dir.join("diarization-runtime-lock.json"),
         &out_dir.join("empty-diarization-runtime-lock.json"),
+    );
+    let acoustic_lock_path = embedded_input(
+        "GIDEON_ACOUSTIC_LOCK",
+        &manifest_dir.join("acoustic-runtime-lock.json"),
+        &out_dir.join("empty-acoustic-runtime-lock.json"),
+    );
+    let caption_lock_path = embedded_input(
+        "GIDEON_CAPTION_LOCK",
+        &manifest_dir.join("caption-runtime-lock.json"),
+        &out_dir.join("empty-caption-runtime-lock.json"),
     );
 
     let official_build = env::var_os("GIDEON_BUILD_INSTALLER").is_some();
@@ -96,6 +108,14 @@ fn main() {
     println!(
         "cargo:rustc-env=GIDEON_DIARIZATION_LOCK_PATH={}",
         diarization_lock_path.display()
+    );
+    println!(
+        "cargo:rustc-env=GIDEON_ACOUSTIC_LOCK_PATH={}",
+        acoustic_lock_path.display()
+    );
+    println!(
+        "cargo:rustc-env=GIDEON_CAPTION_LOCK_PATH={}",
+        caption_lock_path.display()
     );
     println!("cargo:rerun-if-changed={}", trt_lock_path.display());
     println!("cargo:rerun-if-changed={}", speech_lock_path.display());

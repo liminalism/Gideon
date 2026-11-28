@@ -1255,6 +1255,18 @@ record evidence-intake-project.evidence.windows-broker-ocr-real-cuda-20260822/1 
     author "GitHub Uploader"
 }
 
+record evidence-intake-project.evidence.windows-installer-live-model-downloads-20261126/1 : evidence {
+    title "Rebuilt CPU Setup downloaded and loaded all three pinned model modules"
+    state verified
+    result pass
+    method manual
+    observed_at git:78ecf8dca03f57d84a8011fddffe1424f1c0ca59
+    summary """
+        Fresh quiet install downloaded 670482845 bytes of speech weights, 413522007 bytes of visual weights, and 32523463 bytes of diarization weights. Setup reported all three packs ready. Independent checks matched each installed file to the pinned length, SHA-256, and package-manifest path. The live NVIDIA wheel test also fetched and verified its pinned member over HTTP Range.
+        """
+    author "dk"
+}
+
 record evidence-intake-project.evidence.work-product-suite/1 : evidence {
     title "58 tests pass, clippy clean under -D warnings, formatting clean. tests/work_product.rs adds 9 covering privileged v1 entry, supersede-not-overwrite with full history from any version identifier, refusal to revise a superseded version, a rewritten issue appearing once in the workspace, current-only annotations, cross-case refusal, per-posture brief numbering continuing the fixture's chain, and work product staying out of the discovery ledger. A schema test proves the author trigger fires on all three tables, and a collation test proves the two hit-and-run issues no longer carry identical task lists. Verified by hand that migration 0005 re-runs against a pre-0005 database."
     state verified

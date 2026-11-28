@@ -672,6 +672,35 @@ impl Screen for GideonDesktop {
                             self.modals.open_revise_note(note_id, body);
                         }
                     }
+                    MatterAction::EditField { target, current } => {
+                        if self.require_user_or_prompt() {
+                            self.modals.open_edit_field(target, current);
+                        }
+                    }
+                    MatterAction::AddAlert(client_id) => {
+                        if self.require_user_or_prompt() {
+                            self.modals.open_add_alert(client_id);
+                        }
+                    }
+                    MatterAction::CustodyPeriod {
+                        matter_id,
+                        open_period,
+                    } => {
+                        if self.require_user_or_prompt() {
+                            self.modals.open_custody_period(matter_id, open_period);
+                        }
+                    }
+                    MatterAction::PrintSheet(client_id) => {
+                        match matter::open_printable_sheet(&self.workspace, &client_id) {
+                            Ok(path) => {
+                                self.toast = format!(
+                                    "Opened the client sheet ({}) - press Ctrl+P to print or save PDF.",
+                                    path.display()
+                                );
+                            }
+                            Err(err) => self.toast = err,
+                        }
+                    }
                     MatterAction::LinkPassage {
                         content_id,
                         preview,

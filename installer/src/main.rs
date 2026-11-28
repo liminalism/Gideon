@@ -27,8 +27,9 @@ use std::time::Duration;
 
 use gideon::gui::liminal::theme::{self, BadgeTone, MONO_FONT, UI_FONT, palette};
 use gideon::{
-    DiarizationRuntimeLock, NvidiaGpuInfo, RuntimeLayout, SpeechRuntimeLock, TensorRtRuntimeLock,
-    VisualRuntimeLock, ensure_databases_initialized, probe_nvidia_gpu, run_diarization_doctor,
+    AcousticRuntimeLock, CaptionRuntimeLock, DiarizationRuntimeLock, NvidiaGpuInfo, RuntimeLayout,
+    SpeechRuntimeLock, TensorRtRuntimeLock, VisualRuntimeLock, ensure_databases_initialized,
+    probe_nvidia_gpu, run_acoustic_doctor, run_caption_doctor, run_diarization_doctor,
     run_ocr_doctor, run_speech_doctor, run_visual_doctor,
 };
 use gideon_installer::speech_fetch;
@@ -47,6 +48,8 @@ const TRT_LOCK_JSON: &str = include_str!(env!("GIDEON_TRT_LOCK_PATH"));
 const SPEECH_LOCK_JSON: &str = include_str!(env!("GIDEON_SPEECH_LOCK_PATH"));
 const VISUAL_LOCK_JSON: &str = include_str!(env!("GIDEON_VISUAL_LOCK_PATH"));
 const DIARIZATION_LOCK_JSON: &str = include_str!(env!("GIDEON_DIARIZATION_LOCK_PATH"));
+const ACOUSTIC_LOCK_JSON: &str = include_str!(env!("GIDEON_ACOUSTIC_LOCK_PATH"));
+const CAPTION_LOCK_JSON: &str = include_str!(env!("GIDEON_CAPTION_LOCK_PATH"));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -72,6 +75,10 @@ struct InstallRequest {
     download_visual: bool,
     /// Fetch the pinned speaker diarization weights when the payload carries `diarization-runtime-lock.json`.
     download_diarization: bool,
+    /// Fetch the pinned acoustic event weights when the payload carries `acoustic-runtime-lock.json`.
+    download_acoustic: bool,
+    /// Fetch the pinned VLM scene caption weights when the payload carries `caption-runtime-lock.json`.
+    download_caption: bool,
     register_uninstaller: bool,
 }
 
@@ -117,6 +124,26 @@ fn embedded_diarization_lock() -> Option<DiarizationRuntimeLock> {
         .filter(|lock| lock.validate().is_ok())
 }
 
+fn embedded_acoustic_lock() -> Option<AcousticRuntimeLock> {
+    let json = ACOUSTIC_LOCK_JSON.trim_start_matches('\u{feff}').trim();
+    if json.is_empty() {
+        return None;
+    }
+    serde_json::from_str::<AcousticRuntimeLock>(json)
+        .ok()
+        .filter(|lock| lock.validate().is_ok())
+}
+
+fn embedded_caption_lock() -> Option<CaptionRuntimeLock> {
+    let json = CAPTION_LOCK_JSON.trim_start_matches('\u{feff}').trim();
+    if json.is_empty() {
+        return None;
+    }
+    serde_json::from_str::<CaptionRuntimeLock>(json)
+        .ok()
+        .filter(|lock| lock.validate().is_ok())
+}
+
 fn plan_model_download(lock: Option<&SpeechRuntimeLock>) -> ModelDownloadPlan {
     match lock {
         Some(lock) => ModelDownloadPlan::Download {
@@ -132,13 +159,13 @@ fn download_speech_weights(
     install_path: &Path,
     lock: &SpeechRuntimeLock,
     send_step: &dyn Fn(&str, f32),
-    send_progress: &dyn Fn(&str, f32),
+    send_progress: &dyn Fn(&str, f32, f32),
     send_log: &dyn Fn(String),
 ) -> Result<(), String> {
     let megabytes = (lock.total_bytes() / (1024 * 1024)).max(1);
     send_step(
         &format!(
-            "Downloading speech model `{}` (~{megabytes} MB)...",
+            "Preparing speech model `{}` (~{megabytes} MB)...",
             lock.model_id
         ),
         0.63,
@@ -150,21 +177,7 @@ fn download_speech_weights(
     #[cfg(windows)]
     {
         let source = speech_fetch::HttpFileSource::new();
-        let mut last_mb = u64::MAX;
-        let mut on_progress = |progress: &FetchProgress| {
-            let done = progress.done_bytes / (1024 * 1024);
-            if done != last_mb {
-                last_mb = done;
-                let fraction = progress.done_bytes as f32 / progress.total_bytes.max(1) as f32;
-                send_progress(
-                    &format!(
-                        "Downloading speech model: {done} of {} MB",
-                        (progress.total_bytes / (1024 * 1024)).max(1)
-                    ),
-                    0.63 + 0.05 * fraction,
-                );
-            }
-        };
+        let mut on_progress = report_download("Speech transcription", 0.63, 0.68, send_progress);
         let mut on_log = |line: String| send_log(line);
         speech_fetch::fetch_speech_weights(
             &source,
@@ -194,13 +207,13 @@ fn download_visual_weights(
     install_path: &Path,
     lock: &VisualRuntimeLock,
     send_step: &dyn Fn(&str, f32),
-    send_progress: &dyn Fn(&str, f32),
+    send_progress: &dyn Fn(&str, f32, f32),
     send_log: &dyn Fn(String),
 ) -> Result<(), String> {
     let megabytes = (lock.total_bytes() / (1024 * 1024)).max(1);
     send_step(
         &format!(
-            "Downloading visual search model `{}` (~{megabytes} MB)...",
+            "Preparing visual search model `{}` (~{megabytes} MB)...",
             lock.model_id
         ),
         0.69,
@@ -212,21 +225,7 @@ fn download_visual_weights(
     #[cfg(windows)]
     {
         let source = speech_fetch::HttpFileSource::new();
-        let mut last_mb = u64::MAX;
-        let mut on_progress = |progress: &FetchProgress| {
-            let done = progress.done_bytes / (1024 * 1024);
-            if done != last_mb {
-                last_mb = done;
-                let fraction = progress.done_bytes as f32 / progress.total_bytes.max(1) as f32;
-                send_progress(
-                    &format!(
-                        "Downloading visual search model: {done} of {} MB",
-                        (progress.total_bytes / (1024 * 1024)).max(1)
-                    ),
-                    0.69 + 0.04 * fraction,
-                );
-            }
-        };
+        let mut on_progress = report_download("Visual search", 0.69, 0.73, send_progress);
         let mut on_log = |line: String| send_log(line);
         speech_fetch::fetch_speech_weights(
             &source,
@@ -256,13 +255,13 @@ fn download_diarization_weights(
     install_path: &Path,
     lock: &DiarizationRuntimeLock,
     send_step: &dyn Fn(&str, f32),
-    send_progress: &dyn Fn(&str, f32),
+    send_progress: &dyn Fn(&str, f32, f32),
     send_log: &dyn Fn(String),
 ) -> Result<(), String> {
     let megabytes = (lock.total_bytes() / (1024 * 1024)).max(1);
     send_step(
         &format!(
-            "Downloading speaker diarization model `{}` (~{megabytes} MB)...",
+            "Preparing speaker diarization model `{}` (~{megabytes} MB)...",
             lock.model_id
         ),
         0.75,
@@ -274,21 +273,7 @@ fn download_diarization_weights(
     #[cfg(windows)]
     {
         let source = speech_fetch::HttpFileSource::new();
-        let mut last_mb = u64::MAX;
-        let mut on_progress = |progress: &FetchProgress| {
-            let done = progress.done_bytes / (1024 * 1024);
-            if done != last_mb {
-                last_mb = done;
-                let fraction = progress.done_bytes as f32 / progress.total_bytes.max(1) as f32;
-                send_progress(
-                    &format!(
-                        "Downloading speaker diarization model: {done} of {} MB",
-                        (progress.total_bytes / (1024 * 1024)).max(1)
-                    ),
-                    0.75 + 0.03 * fraction,
-                );
-            }
-        };
+        let mut on_progress = report_download("Speaker diarization", 0.75, 0.78, send_progress);
         let mut on_log = |line: String| send_log(line);
         speech_fetch::fetch_speech_weights(
             &source,
@@ -311,6 +296,102 @@ fn download_diarization_weights(
             speech_fetch::fetch_speech_weights,
         );
         Err("downloading speaker diarization weights is supported on Windows only".to_owned())
+    }
+}
+
+/// Fetches the pinned `acoustic-events` ONNX weights, verifies every SHA-256,
+/// and adds them to the acoustic pack's checksummed manifest.
+fn download_acoustic_weights(
+    install_path: &Path,
+    lock: &AcousticRuntimeLock,
+    send_step: &dyn Fn(&str, f32),
+    send_progress: &dyn Fn(&str, f32, f32),
+    send_log: &dyn Fn(String),
+) -> Result<(), String> {
+    let megabytes = (lock.total_bytes() / (1024 * 1024)).max(1);
+    send_step(
+        &format!(
+            "Preparing acoustic event model `{}` (~{megabytes} MB)...",
+            lock.model_id
+        ),
+        0.79,
+    );
+    send_log(format!(
+        "Fetching native CPU acoustic event model `{}` ({}, {}); verified by SHA-256.",
+        lock.model_id, lock.license, lock.license_url
+    ));
+    #[cfg(windows)]
+    {
+        let source = speech_fetch::HttpFileSource::new();
+        let mut on_progress = report_download("Acoustic events", 0.79, 0.81, send_progress);
+        let mut on_log = |line: String| send_log(line);
+        speech_fetch::fetch_speech_weights(
+            &source,
+            lock,
+            install_path,
+            &mut on_progress,
+            &mut on_log,
+        )?;
+        speech_fetch::record_fetched_speech_files(install_path, lock)?;
+        send_log("Acoustic event model downloaded, verified, and added to the pack.".to_owned());
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (
+            install_path,
+            send_progress,
+            speech_fetch::fetch_speech_weights,
+        );
+        Err("downloading acoustic event weights is supported on Windows only".to_owned())
+    }
+}
+
+/// Fetches the pinned `vlm-scene` GGUF + mmproj weights, verifies every
+/// SHA-256, and adds them to the VLM scene caption pack's checksummed manifest.
+fn download_caption_weights(
+    install_path: &Path,
+    lock: &CaptionRuntimeLock,
+    send_step: &dyn Fn(&str, f32),
+    send_progress: &dyn Fn(&str, f32, f32),
+    send_log: &dyn Fn(String),
+) -> Result<(), String> {
+    let megabytes = (lock.total_bytes() / (1024 * 1024)).max(1);
+    send_step(
+        &format!(
+            "Preparing VLM scene skim model `{}` (~{megabytes} MB)...",
+            lock.model_id
+        ),
+        0.82,
+    );
+    send_log(format!(
+        "Fetching bounded VLM scene caption model `{}` ({}, {}); verified by SHA-256.",
+        lock.model_id, lock.license, lock.license_url
+    ));
+    #[cfg(windows)]
+    {
+        let source = speech_fetch::HttpFileSource::new();
+        let mut on_progress = report_download("VLM scene skim", 0.82, 0.86, send_progress);
+        let mut on_log = |line: String| send_log(line);
+        speech_fetch::fetch_speech_weights(
+            &source,
+            lock,
+            install_path,
+            &mut on_progress,
+            &mut on_log,
+        )?;
+        speech_fetch::record_fetched_speech_files(install_path, lock)?;
+        send_log("VLM scene skim model downloaded, verified, and added to the pack.".to_owned());
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (
+            install_path,
+            send_progress,
+            speech_fetch::fetch_speech_weights,
+        );
+        Err("downloading VLM scene caption weights is supported on Windows only".to_owned())
     }
 }
 
@@ -377,7 +458,7 @@ fn download_tensorrt_runtime(
     lock: &TensorRtRuntimeLock,
     gpu: &NvidiaGpuInfo,
     send_step: &dyn Fn(&str, f32),
-    send_progress: &dyn Fn(&str, f32),
+    send_progress: &dyn Fn(&str, f32, f32),
     send_log: &dyn Fn(String),
 ) -> Result<(), String> {
     if !lock.driver_supported(&gpu.driver_version) {
@@ -394,7 +475,7 @@ fn download_tensorrt_runtime(
             "Downloading NVIDIA TensorRT {} (~{megabytes} MB)...",
             lock.tensorrt_version
         ),
-        0.64,
+        0.79,
     );
     send_log(format!(
         "Fetching the TensorRT runtime for compute capability {} from NVIDIA's package index ({}); NVIDIA's licence: {}",
@@ -405,21 +486,7 @@ fn download_tensorrt_runtime(
     #[cfg(windows)]
     {
         let source = tensorrt_fetch::HttpRangeSource::new(&lock.source.url);
-        let mut last_megabyte = u64::MAX;
-        let mut on_progress = |progress: &FetchProgress| {
-            let done = progress.done_bytes / (1024 * 1024);
-            if done != last_megabyte {
-                last_megabyte = done;
-                let fraction = progress.done_bytes as f32 / progress.total_bytes.max(1) as f32;
-                send_progress(
-                    &format!(
-                        "Downloading NVIDIA TensorRT: {done} of {} MB",
-                        progress.total_bytes / (1024 * 1024)
-                    ),
-                    0.64 + 0.06 * fraction,
-                );
-            }
-        };
+        let mut on_progress = report_download("NVIDIA TensorRT", 0.79, 0.85, send_progress);
         let mut on_log = |line: String| send_log(line);
         tensorrt_fetch::fetch_runtime(
             &source,
@@ -440,12 +507,52 @@ fn download_tensorrt_runtime(
     }
 }
 
+#[cfg(windows)]
+fn report_download<'a>(
+    module: &'a str,
+    start: f32,
+    end: f32,
+    send_progress: &'a dyn Fn(&str, f32, f32),
+) -> impl FnMut(&FetchProgress) + 'a {
+    let mut last_update = None;
+    move |progress| {
+        let now = std::time::Instant::now();
+        let state = if !progress.receiving {
+            "connecting"
+        } else if progress.done_bytes >= progress.total_bytes {
+            "checking download"
+        } else {
+            "receiving"
+        };
+        if progress.receiving
+            && last_update.is_some_and(|(previous_state, time)| {
+                previous_state == state && now.duration_since(time) < Duration::from_millis(200)
+            })
+        {
+            return;
+        }
+        last_update = Some((state, now));
+        let fraction =
+            (progress.done_bytes as f32 / progress.total_bytes.max(1) as f32).clamp(0.0, 1.0);
+        let filename = progress.file.rsplit('/').next().unwrap_or(&progress.file);
+        let mib = 1_048_576.0;
+        send_progress(
+            &format!(
+                "{module} ({state}, attempt {})  {:.1} / {:.1} MiB  {filename}",
+                progress.attempt,
+                progress.done_bytes as f64 / mib,
+                progress.total_bytes as f64 / mib,
+            ),
+            fraction,
+            start + (end - start) * fraction,
+        );
+    }
+}
+
 #[derive(Debug)]
 enum InstallEvent {
     Step(String, f32),
-    /// A frequent progress update (download progress): the window shows it
-    /// like a step; a quiet install does not print it.
-    Progress(String, f32),
+    Download(String, f32, f32),
     Log(String),
     Done(Result<InstallSummary, String>),
 }
@@ -532,6 +639,8 @@ fn run_quiet(args: &[String]) -> i32 {
         download_speech: !args.iter().any(|arg| arg == "--skip-speech-download"),
         download_visual: !args.iter().any(|arg| arg == "--skip-visual-download"),
         download_diarization: !args.iter().any(|arg| arg == "--skip-diarization-download"),
+        download_acoustic: !args.iter().any(|arg| arg == "--skip-acoustic-download"),
+        download_caption: !args.iter().any(|arg| arg == "--skip-caption-download"),
         register_uninstaller: !args.iter().any(|arg| arg == "--no-register"),
     };
     let (tx, rx) = mpsc::channel();
@@ -539,7 +648,7 @@ fn run_quiet(args: &[String]) -> i32 {
     for event in rx.try_iter() {
         match event {
             InstallEvent::Step(label, _) | InstallEvent::Log(label) => println!("{label}"),
-            InstallEvent::Progress(..) | InstallEvent::Done(_) => {}
+            InstallEvent::Download(..) | InstallEvent::Done(_) => {}
         }
     }
     match result {
@@ -576,14 +685,19 @@ struct InstallerScreen {
     speech_plan: ModelDownloadPlan,
     visual_plan: ModelDownloadPlan,
     diarization_plan: ModelDownloadPlan,
+    acoustic_plan: ModelDownloadPlan,
+    caption_plan: ModelDownloadPlan,
     desktop_shortcut: bool,
     start_menu_shortcut: bool,
     download_speech: bool,
     download_visual: bool,
     download_diarization: bool,
+    download_acoustic: bool,
+    download_caption: bool,
     compile_trt: bool,
     step_text: String,
     progress: f32,
+    module_progress: Option<(String, f32)>,
     logs: Vec<String>,
     log_scroll: ScrollState,
     summary: Option<InstallSummary>,
@@ -600,9 +714,13 @@ impl InstallerScreen {
         let speech_plan = plan_model_download(embedded_speech_lock().as_ref());
         let visual_plan = plan_model_download(embedded_visual_lock().as_ref());
         let diarization_plan = plan_model_download(embedded_diarization_lock().as_ref());
+        let acoustic_plan = plan_model_download(embedded_acoustic_lock().as_ref());
+        let caption_plan = plan_model_download(embedded_caption_lock().as_ref());
         let download_speech = matches!(speech_plan, ModelDownloadPlan::Download { .. });
         let download_visual = matches!(visual_plan, ModelDownloadPlan::Download { .. });
         let download_diarization = matches!(diarization_plan, ModelDownloadPlan::Download { .. });
+        let download_acoustic = matches!(acoustic_plan, ModelDownloadPlan::Download { .. });
+        let download_caption = matches!(caption_plan, ModelDownloadPlan::Download { .. });
         let compile_trt = matches!(
             gpu_plan,
             GpuOcrPlan::Compile | GpuOcrPlan::DownloadAndCompile { .. }
@@ -641,14 +759,19 @@ impl InstallerScreen {
             speech_plan,
             visual_plan,
             diarization_plan,
+            acoustic_plan,
+            caption_plan,
             desktop_shortcut: true,
             start_menu_shortcut: true,
             download_speech,
             download_visual,
             download_diarization,
+            download_acoustic,
+            download_caption,
             compile_trt,
             step_text: "Ready to install Gideon.".to_owned(),
             progress: 0.0,
+            module_progress: None,
             logs: Vec::new(),
             log_scroll: ScrollState::default(),
             summary: None,
@@ -667,27 +790,41 @@ impl InstallerScreen {
         }
         let mut finished = None;
         if let Some(rx) = &self.event_rx {
-            while let Ok(event) = rx.try_recv() {
-                match event {
-                    InstallEvent::Step(text, pct) | InstallEvent::Progress(text, pct) => {
+            loop {
+                match rx.try_recv() {
+                    Ok(InstallEvent::Step(text, pct)) => {
                         self.step_text = text;
-                        self.progress = pct.clamp(0.0, 1.0);
+                        self.progress = self.progress.max(pct);
+                        self.module_progress = None;
                     }
-                    InstallEvent::Log(line) => {
+                    Ok(InstallEvent::Download(label, fraction, pct)) => {
+                        self.module_progress = Some((label, fraction));
+                        self.progress = self.progress.max(pct);
+                    }
+                    Ok(InstallEvent::Log(line)) => {
                         self.logs.push(line);
                         if self.logs.len() > 300 {
                             let overflow = self.logs.len() - 300;
                             self.logs.drain(0..overflow);
                         }
                     }
-                    InstallEvent::Done(result) => {
+                    Ok(InstallEvent::Done(result)) => {
                         finished = Some(result);
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        finished = Some(Err(
+                            "The installation worker stopped unexpectedly.".to_owned()
+                        ));
+                        break;
                     }
                 }
             }
         }
         if let Some(result) = finished {
             self.event_rx = None;
+            self.module_progress = None;
             match result {
                 Ok(summary) => {
                     self.phase = Phase::Complete;
@@ -721,10 +858,13 @@ impl InstallerScreen {
             download_speech: self.download_speech,
             download_visual: self.download_visual,
             download_diarization: self.download_diarization,
+            download_acoustic: self.download_acoustic,
+            download_caption: self.download_caption,
             register_uninstaller: true,
         };
         self.phase = Phase::Installing;
         self.progress = 0.02;
+        self.module_progress = None;
         "Starting installation...".clone_into(&mut self.step_text);
         self.logs.clear();
         self.summary = None;
@@ -804,9 +944,13 @@ impl Screen for InstallerScreen {
                 Length::Px(ui.px(24)),
                 Length::Px(ui.px(24)),
                 Length::Px(ui.px(24)),
+                Length::Px(ui.px(24)),
+                Length::Px(ui.px(24)),
                 Length::Px(ui.px(20)),
                 Length::Px(ui.px(20)),
                 Length::Px(ui.px(14)),
+                Length::Px(ui.px(20)),
+                Length::Px(ui.px(10)),
                 Length::FILL,
                 Length::Px(ui.px(34)),
             ],
@@ -928,7 +1072,7 @@ impl Screen for InstallerScreen {
                 };
                 // TensorRT comes from NVIDIA under NVIDIA's licence, not from us.
                 ui.label_styled(
-                    rows[10],
+                    rows[12],
                     &format!("Downloads NVIDIA TensorRT (~{megabytes} MB){speech_suffix}."),
                     mono,
                     palette::MUTED,
@@ -960,7 +1104,7 @@ impl Screen for InstallerScreen {
                         body,
                     );
                     ui.label_styled(
-                        rows[10],
+                        rows[12],
                         "Includes typed PDF extraction, audio transcription, and video scenes on CPU.",
                         mono,
                         palette::MUTED,
@@ -1011,6 +1155,42 @@ impl Screen for InstallerScreen {
                 Align::Left,
             ),
         }
+        match &self.acoustic_plan {
+            ModelDownloadPlan::Download { megabytes } => draw_toggle(
+                ui,
+                rows[10],
+                &mut self.download_acoustic,
+                &format!(
+                    "Download acoustic event tagger (~{megabytes} MB, sirens/gunshots/shouting, CPU)"
+                ),
+                editable,
+                body,
+            ),
+            ModelDownloadPlan::Bundled => ui.label(
+                rows[10],
+                "Offline acoustic event tagger (CPU) is bundled.",
+                palette::MUTED,
+                Align::Left,
+            ),
+        }
+        match &self.caption_plan {
+            ModelDownloadPlan::Download { megabytes } => draw_toggle(
+                ui,
+                rows[11],
+                &mut self.download_caption,
+                &format!(
+                    "Download bounded VLM scene skim model (~{megabytes} MB, Qwen2.5-VL-3B, GPU/CPU)"
+                ),
+                editable,
+                body,
+            ),
+            ModelDownloadPlan::Bundled => ui.label(
+                rows[11],
+                "Offline bounded VLM scene skim model (Qwen2.5-VL-3B) is bundled.",
+                palette::MUTED,
+                Align::Left,
+            ),
+        }
 
         // Step label + progress bar
         let step_color = if self.phase == Phase::Failed {
@@ -1020,9 +1200,9 @@ impl Screen for InstallerScreen {
         } else {
             palette::INK
         };
-        ui.label(rows[11], &self.step_text, step_color, Align::Left);
+        ui.label(rows[13], &self.step_text, step_color, Align::Left);
 
-        let bar = ui.flat_panel(rows[12], palette::PANEL, palette::EDGE, false);
+        let bar = ui.flat_panel(rows[14], palette::PANEL, palette::EDGE, false);
         let fill_w = ((bar.w as f32) * self.progress.clamp(0.0, 1.0)).round() as i32;
         if fill_w > 0 {
             let fill_color = if self.phase == Phase::Failed {
@@ -1038,8 +1218,20 @@ impl Screen for InstallerScreen {
             );
         }
 
+        if let Some((label, fraction)) = &self.module_progress {
+            ui.label(rows[15], label, palette::INK, Align::Left);
+            let module_bar = ui.flat_panel(rows[16], palette::PANEL, palette::EDGE, false);
+            let width = (module_bar.w as f32 * fraction).round() as i32;
+            if width > 0 {
+                ui.painter.fill_rect(
+                    Rect::new(module_bar.x, module_bar.y, width, module_bar.h),
+                    palette::ACCENT,
+                );
+            }
+        }
+
         // Scrollable log output
-        let log_panel = ui.flat_panel(rows[13], palette::PANEL, palette::EDGE, false);
+        let log_panel = ui.flat_panel(rows[17], palette::PANEL, palette::EDGE, false);
         if self.logs.is_empty() {
             ui.label(
                 log_panel.inset(ui.px(10)),
@@ -1067,7 +1259,7 @@ impl Screen for InstallerScreen {
 
         // Action bar
         let btns = hstack(
-            rows[14],
+            rows[18],
             gap,
             &[Length::FILL, Length::Px(ui.px(110)), Length::Px(ui.px(150))],
         );
@@ -1144,8 +1336,8 @@ fn install_impl(
         let _ = tx.send(InstallEvent::Log(label));
         wake();
     };
-    let send_progress = |label: &str, progress: f32| {
-        let _ = tx.send(InstallEvent::Progress(label.to_owned(), progress));
+    let send_progress = |label: &str, fraction: f32, progress: f32| {
+        let _ = tx.send(InstallEvent::Download(label.to_owned(), fraction, progress));
         wake();
     };
 
@@ -1362,6 +1554,96 @@ fn install_impl(
         }
     }
 
+    // Download & probe the native CPU acoustic event pack (both CPU and NVIDIA editions).
+    let mut acoustic_note = String::new();
+    if layout.has_acoustic_payload() {
+        let mut acoustic_ready = true;
+        if let Some(lock) = &layout.acoustic_runtime_lock {
+            if request.download_acoustic {
+                if let Err(error) = download_acoustic_weights(
+                    &request.install_path,
+                    lock,
+                    &send_step,
+                    &send_progress,
+                    &send_log,
+                ) {
+                    send_log(format!(
+                        "WARNING: Acoustic event model not downloaded: {error}"
+                    ));
+                    acoustic_note =
+                        format!("Acoustic events deferred ({error}; re-run Setup to download). ");
+                    acoustic_ready = false;
+                }
+            } else {
+                send_log("Skipped downloading acoustic event model as requested.".to_owned());
+                "Acoustic events download skipped (re-run Setup to enable audio event tagging). "
+                    .clone_into(&mut acoustic_note);
+                acoustic_ready = false;
+            }
+        }
+        if acoustic_ready {
+            send_step("Verifying native CPU acoustic event engine...", 0.81);
+            match run_acoustic_doctor(&request.install_path, &request.data_path, |line| {
+                send_log(line.to_owned());
+            }) {
+                Ok((model_id, _)) => {
+                    acoustic_note = format!("Acoustic events ready ({model_id}, CPU). ");
+                }
+                Err(error) => {
+                    send_log(format!(
+                        "WARNING: Acoustic event verification failed: {error}"
+                    ));
+                    acoustic_note = format!("Acoustic events probe failed ({error}). ");
+                }
+            }
+        }
+    }
+
+    // Download & probe the bounded VLM scene skim pack (both CPU and NVIDIA editions).
+    let mut caption_note = String::new();
+    if layout.has_caption_payload() {
+        let mut caption_ready = true;
+        if let Some(lock) = &layout.caption_runtime_lock {
+            if request.download_caption {
+                if let Err(error) = download_caption_weights(
+                    &request.install_path,
+                    lock,
+                    &send_step,
+                    &send_progress,
+                    &send_log,
+                ) {
+                    send_log(format!(
+                        "WARNING: VLM scene skim model not downloaded: {error}"
+                    ));
+                    caption_note =
+                        format!("VLM scene skim deferred ({error}; re-run Setup to download). ");
+                    caption_ready = false;
+                }
+            } else {
+                send_log("Skipped downloading VLM scene skim model as requested.".to_owned());
+                "VLM scene skim download skipped (re-run Setup to enable scene captions). "
+                    .clone_into(&mut caption_note);
+                caption_ready = false;
+            }
+        }
+        if caption_ready {
+            send_step("Verifying bounded VLM scene skim engine...", 0.87);
+            match run_caption_doctor(&request.install_path, &request.data_path, |line| {
+                send_log(line.to_owned());
+            }) {
+                Ok((model_id, _)) => {
+                    caption_note = format!("VLM scene skim ready ({model_id}). ");
+                }
+                Err(error) => {
+                    send_log(format!(
+                        "WARNING: VLM scene skim verification failed: {error}"
+                    ));
+                    caption_note = format!("VLM scene skim probe failed ({error}). ");
+                }
+            }
+        }
+    }
+
     // A download-edition payload pins its TensorRT runtime instead of carrying
     // it: fetch it for this GPU before anything is compiled. Without it, GPU
     // OCR waits, and the program says so under Tools -> Setup & Hardware.
@@ -1398,7 +1680,7 @@ fn install_impl(
             Some(gpu) if request.compile_trt => {
                 send_step(
                     "Compiling TensorRT OCR engines (5-10 min first time)...",
-                    0.70,
+                    0.85,
                 );
                 send_log(format!(
                     "Detected {} ({} MiB VRAM, driver {}).",
@@ -1488,7 +1770,9 @@ fn install_impl(
     Ok(InstallSummary {
         install_path: request.install_path.clone(),
         data_path: request.data_path.clone(),
-        ocr_note: format!("{speech_note}{visual_note}{diarize_note}{ocr_note}"),
+        ocr_note: format!(
+            "{speech_note}{visual_note}{diarize_note}{acoustic_note}{caption_note}{ocr_note}"
+        ),
     })
 }
 

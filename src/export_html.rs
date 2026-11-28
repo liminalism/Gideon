@@ -8,7 +8,7 @@
 
 use std::fmt::Write as _;
 
-use crate::{CaseDigest, CaseExport, Error, Result};
+use crate::{CaseDigest, CaseExport, ClientSheet, Error, Result, SheetEvidence, SheetMatter};
 
 /// Renders a print-ready HTML document for a **disclosable** export.
 ///
@@ -272,4 +272,225 @@ th { background: #f4f6f8; font-family: 'Segoe UI', sans-serif; font-size: 12px; 
 .privileged-heading { color: #7f1d1d; }
 code { font-family: Consolas, monospace; font-size: 12px; background: #f2f4f7; padding: 1px 4px; border-radius: 2px; }
 @media print { body { margin: 0; max-width: none; } }
+";
+
+/// Renders one client's sheet as a single printable page.
+///
+/// Laid out the way a defender keeps the page by hand: the flags, the note for
+/// whoever covers, a block per cause number, then the log oldest first so a
+/// reader follows the case forward. It is stamped as work product because it
+/// is: it carries the defender's account of the facts and the titles of the
+/// issues they have flagged. There is no disclosable form of this page.
+pub fn render_client_sheet_html(sheet: &ClientSheet, printed_on: &str) -> String {
+    let client = &sheet.client;
+    let numbers: Vec<&str> = sheet
+        .matters
+        .iter()
+        .filter(|block| block.matter.status != "closed")
+        .map(|block| {
+            block
+                .matter
+                .court_number
+                .as_deref()
+                .unwrap_or(&block.matter.caption)
+        })
+        .collect();
+    let title = if numbers.is_empty() {
+        client.display_name.clone()
+    } else {
+        format!("{}: {}", client.display_name, numbers.join(", "))
+    };
+
+    let mut out = String::with_capacity(8192);
+    let _ = writeln!(out, "<!DOCTYPE html>");
+    let _ = writeln!(out, "<html lang=\"en\">");
+    let _ = writeln!(out, "<head>");
+    let _ = writeln!(out, "<meta charset=\"utf-8\">");
+    let _ = writeln!(out, "<title>{}</title>", escape_html(&title));
+    let _ = writeln!(out, "<style>{PRINT_STYLES}{SHEET_STYLES}</style>");
+    let _ = writeln!(out, "</head>");
+    let _ = writeln!(out, "<body class=\"sheet\">");
+    let _ = writeln!(out, "<h1>{}</h1>", escape_html(&title));
+    let _ = writeln!(
+        out,
+        "<p class=\"meta\">Printed {}</p>",
+        escape_html(printed_on)
+    );
+
+    // ----- flags -----
+    let alerts: Vec<&str> = client
+        .alerts
+        .iter()
+        .map(|alert| alert.text.as_str())
+        .collect();
+    let contacts: Vec<String> = client
+        .contacts
+        .iter()
+        .map(|contact| contact.value.clone())
+        .collect();
+    let _ = writeln!(out, "<table class=\"flags\">");
+    let _ = writeln!(
+        out,
+        "<tr><th>Attorney Work Product</th><th>Location: {}</th></tr>",
+        escape_html(client.location.as_deref().unwrap_or(""))
+    );
+    let _ = writeln!(
+        out,
+        "<tr><td>Uncharged: {}</td><td>Alerts: {}</td></tr>",
+        escape_html(client.uncharged.as_deref().unwrap_or("")),
+        escape_html(&alerts.join("; "))
+    );
+    let _ = writeln!(
+        out,
+        "<tr><td>Contact: {}</td><td>History: {}</td></tr>",
+        escape_html(&contacts.join("; ")),
+        escape_html(client.history.as_deref().unwrap_or(""))
+    );
+    let _ = writeln!(out, "</table>");
+
+    // ----- coverage -----
+    let _ = writeln!(out, "<table class=\"coverage\">");
+    let _ = writeln!(out, "<tr><th>Disposition / Coverage Notes</th></tr>");
+    let _ = writeln!(
+        out,
+        "<tr><td>{}</td></tr>",
+        sheet
+            .coverage
+            .as_ref()
+            .map_or_else(|| "&nbsp;".to_owned(), |note| escape_html(&note.body))
+    );
+    let _ = writeln!(out, "</table>");
+
+    // ----- one block per cause -----
+    for block in &sheet.matters {
+        render_sheet_matter(&mut out, block);
+    }
+
+    // ----- the log, oldest first -----
+    let _ = writeln!(out, "<table class=\"log\">");
+    let _ = writeln!(
+        out,
+        "<tr><th class=\"date\">Date</th><th>Case Log</th></tr>"
+    );
+    for entry in sheet.log.iter().rev() {
+        let about = if entry.matters.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " <span class=\"muted\">[{}]</span>",
+                escape_html(&entry.matters.join(", "))
+            )
+        };
+        let _ = writeln!(
+            out,
+            "<tr><td class=\"date\">{}</td><td><strong>{}:</strong> {}{about}</td></tr>",
+            escape_html(&entry.date),
+            escape_html(&entry.label),
+            escape_html(&entry.body)
+        );
+    }
+    if sheet.log.is_empty() {
+        let _ = writeln!(
+            out,
+            "<tr><td class=\"date\">&nbsp;</td><td>&nbsp;</td></tr>"
+        );
+    }
+    let _ = writeln!(out, "</table>");
+    let _ = writeln!(out, "</body>");
+    let _ = writeln!(out, "</html>");
+    out
+}
+
+fn render_sheet_matter(out: &mut String, block: &SheetMatter) {
+    let matter = &block.matter;
+    let number = matter.court_number.as_deref().unwrap_or(&matter.caption);
+    let charges = matter
+        .charge_summary
+        .as_deref()
+        .map(|charges| format!(" ({charges})"))
+        .unwrap_or_default();
+    let closed = if matter.status == "open" {
+        String::new()
+    } else {
+        format!(" — {}", matter.status.replace('_', " "))
+    };
+    let _ = writeln!(out, "<table class=\"case\">");
+    let _ = writeln!(
+        out,
+        "<tr><th>Case: {}{}{}</th></tr>",
+        escape_html(number),
+        escape_html(&charges),
+        escape_html(&closed)
+    );
+    let _ = writeln!(
+        out,
+        "<tr><td><strong>Bond:</strong> {} &nbsp;/&nbsp; <strong>Credit:</strong> {}</td></tr>",
+        escape_html(matter.bond.as_deref().unwrap_or("")),
+        escape_html(block.credit.as_deref().unwrap_or(""))
+    );
+    let _ = writeln!(
+        out,
+        "<tr><td>Notes: {}</td></tr>",
+        escape_html(matter.facts_summary.as_deref().unwrap_or(""))
+    );
+    for citation in &block.citations {
+        let _ = writeln!(
+            out,
+            "<tr><td class=\"citation\">Cited: {}</td></tr>",
+            escape_html(&citation.line())
+        );
+    }
+    let discovery = match &block.evidence {
+        SheetEvidence::NotLinked => "no discovery case linked".to_owned(),
+        SheetEvidence::CaseNotFound { evidence_case_id } => {
+            format!("case {evidence_case_id} is linked but not found")
+        }
+        SheetEvidence::Linked { discovery, .. } => discovery.line(),
+    };
+    let _ = writeln!(
+        out,
+        "<tr><td>Discovery: {}</td></tr>",
+        escape_html(&discovery)
+    );
+    if let SheetEvidence::Linked { issues, .. } = &block.evidence
+        && !issues.is_empty()
+    {
+        let titles: Vec<&str> = issues.iter().map(|issue| issue.title.as_str()).collect();
+        let _ = writeln!(
+            out,
+            "<tr><td>Issues: {}</td></tr>",
+            escape_html(&titles.join("; "))
+        );
+    }
+    if let Some(offer) = matter.offer_summary.as_deref() {
+        let _ = writeln!(
+            out,
+            "<tr><td>Offer ({}): {}</td></tr>",
+            escape_html(&matter.offer_state.replace('_', " ")),
+            escape_html(offer)
+        );
+    }
+    if matter.disposition.is_some() || matter.disposed_on.is_some() {
+        let _ = writeln!(
+            out,
+            "<tr><td>Disposition: {} {}</td></tr>",
+            escape_html(matter.disposition.as_deref().unwrap_or("")),
+            escape_html(matter.disposed_on.as_deref().unwrap_or(""))
+        );
+    }
+    let _ = writeln!(out, "</table>");
+}
+
+const SHEET_STYLES: &str = r"
+body.sheet { max-width: 780px; font-size: 13px; }
+body.sheet table { margin: 0 0 8px; }
+body.sheet th { font-variant: small-caps; letter-spacing: 0.04em; font-size: 13px; }
+.flags th { background: #f8dcd4; color: #7f1d1d; width: 50%; }
+.flags td { color: #7f1d1d; }
+.coverage th { background: #dbe8f4; color: #143d59; }
+.case th { background: #e6e0ee; color: #2b2540; }
+.log th { background: #d9d9d9; }
+.log .date { width: 92px; white-space: nowrap; vertical-align: top; }
+.log td { vertical-align: top; }
+@media print { body.sheet { font-size: 11px; } }
 ";

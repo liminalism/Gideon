@@ -44,10 +44,19 @@ param(
     #   bundle    embeds them in the installer for air-gapped offices.
     [ValidateSet('download', 'bundle')]
     [string]$DiarizationRuntime = 'download',
+    # Both editions: how users get the ~50 MB acoustic-events ONNX weights.
+    [ValidateSet('download', 'bundle')]
+    [string]$AcousticRuntime = 'download',
+    # Both editions: how users get the ~2.8 GB vlm-scene GGUF + mmproj weights.
+    [ValidateSet('download', 'bundle')]
+    [string]$CaptionRuntime = 'download',
     [string]$SherpaOnnxDir,
     [string]$SpeechModelDir,
     [string]$VisualModelDir,
     [string]$DiarizationModelDir,
+    [string]$AcousticModelDir,
+    [string]$CaptionModelDir,
+    [string]$LlamaServerDir,
     [string]$FfmpegDir,
 
     # bundle only: TensorRT's engine builders to ship, one per GPU generation.
@@ -98,7 +107,7 @@ if (-not $PayloadDirectory) {
     }
     foreach ($name in 'TurboOcrPayload', 'SdkRoot', 'TensorRTDir', 'CudaDir', 'OpenCVDir', 'OpenCVBin',
         'VCRuntimeDir', 'CudaArchitectures', 'SherpaOnnxDir', 'SpeechModelDir', 'VisualModelDir',
-        'DiarizationModelDir', 'FfmpegDir') {
+        'DiarizationModelDir', 'AcousticModelDir', 'CaptionModelDir', 'LlamaServerDir', 'FfmpegDir') {
         $value = Get-Variable -Name $name -ValueOnly
         if ($value) { $stageArgs[$name] = $value }
     }
@@ -106,6 +115,8 @@ if (-not $PayloadDirectory) {
     $stageArgs.SpeechRuntime = $SpeechRuntime
     $stageArgs.VisualRuntime = $VisualRuntime
     $stageArgs.DiarizationRuntime = $DiarizationRuntime
+    $stageArgs.AcousticRuntime = $AcousticRuntime
+    $stageArgs.CaptionRuntime = $CaptionRuntime
     # In download mode the staged builder only feeds the doctor; the lock pins
     # them all for the installer.
     $stageArgs.TensorRTBuilderArchitectures = if ($TensorRTRuntime -eq 'download') { @('host') } else { $TensorRTBuilderArchitectures }
@@ -199,16 +210,22 @@ try {
     $prevSpeechLock = $env:GIDEON_SPEECH_LOCK
     $prevVisualLock = $env:GIDEON_VISUAL_LOCK
     $prevDiarizeLock = $env:GIDEON_DIARIZATION_LOCK
+    $prevAcousticLock = $env:GIDEON_ACOUSTIC_LOCK
+    $prevCaptionLock = $env:GIDEON_CAPTION_LOCK
     try {
         # Embedded so the installer can show downloads before extracting.
         $lockPath = Join-Path $PayloadDirectory 'tensorrt-runtime-lock.json'
         $speechLockPath = Join-Path $PayloadDirectory 'speech-runtime-lock.json'
         $visualLockPath = Join-Path $PayloadDirectory 'visual-runtime-lock.json'
         $diarizeLockPath = Join-Path $PayloadDirectory 'diarization-runtime-lock.json'
+        $acousticLockPath = Join-Path $PayloadDirectory 'acoustic-runtime-lock.json'
+        $captionLockPath = Join-Path $PayloadDirectory 'caption-runtime-lock.json'
         $env:GIDEON_TRT_LOCK = if (Test-Path -LiteralPath $lockPath -PathType Leaf) { $lockPath } else { $null }
         $env:GIDEON_SPEECH_LOCK = if (Test-Path -LiteralPath $speechLockPath -PathType Leaf) { $speechLockPath } else { $null }
         $env:GIDEON_VISUAL_LOCK = if (Test-Path -LiteralPath $visualLockPath -PathType Leaf) { $visualLockPath } else { $null }
         $env:GIDEON_DIARIZATION_LOCK = if (Test-Path -LiteralPath $diarizeLockPath -PathType Leaf) { $diarizeLockPath } else { $null }
+        $env:GIDEON_ACOUSTIC_LOCK = if (Test-Path -LiteralPath $acousticLockPath -PathType Leaf) { $acousticLockPath } else { $null }
+        $env:GIDEON_CAPTION_LOCK = if (Test-Path -LiteralPath $captionLockPath -PathType Leaf) { $captionLockPath } else { $null }
         $env:GIDEON_INSTALLER_PAYLOAD = $ArchivePath
         $env:GIDEON_UNINSTALLER_PATH = $uninstallerPath
         $env:GIDEON_INSTALLER_FLAVOR = $Flavor
@@ -224,6 +241,8 @@ try {
         $env:GIDEON_SPEECH_LOCK = $prevSpeechLock
         $env:GIDEON_VISUAL_LOCK = $prevVisualLock
         $env:GIDEON_DIARIZATION_LOCK = $prevDiarizeLock
+        $env:GIDEON_ACOUSTIC_LOCK = $prevAcousticLock
+        $env:GIDEON_CAPTION_LOCK = $prevCaptionLock
     }
 }
 finally {

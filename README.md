@@ -119,7 +119,7 @@ Key desktop workflows:
 - **Today (Court):** daily docket, overdue/upcoming deadlines, live client/custody/offer/contact panel, and 1-click **Log Outcome & Next Setting**.
 - **Global Search & Conflict Check (`Ctrl+K`):** searches clients, docket numbers, phone numbers, and notes, and surfaces conservative cross-case name mentions.
 - **Unified Matter Workspace:**
-  - *File & Notes* — chronological notes with append-only revisions
+  - *Client Sheet* — one person's file on one page: alerts, the coverage note, a block per cause number (bond, credit for time held, facts with cited passages, discovery received, flagged issues, deadlines), and a dated case log entered one line at a time (`9/3 APT: Met with client at jail.`); every field optional, and the page prints as a single sheet
   - *Discovery & Viewer* — drag-and-drop folders or files anywhere, arrival summary cards, searchable passages, embedded pure-CPU `exprim` PDF viewer with locator highlight boxes, embedded `rodio` audio player with millisecond seeking, video still strips, and 1-click Verify/Review/Link actions
   - *Case Analysis* — zero-JSON charges, evidence links, privileged issues, standing/gaps, and competing timelines
   - *Brief & Export* — one-click printable HTML or canonical JSON (disclosable or work-file).

@@ -19,17 +19,18 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use evidence_adapter_protocol::{
-    ADAPTER_PROTOCOL_VERSION, AdapterJobRequest, AdapterProfile, DEFAULT_SYNC_MIN_PEAK,
-    DEFAULT_SYNC_MIN_PROMINENCE, DEFAULT_SYNC_WORK_RATE_HZ, DEFAULT_VIDEO_MUTE_GAP_MS, ModelRef,
-    SyncCandidate, TemporalRelationArg, VideoTier,
+    ADAPTER_PROTOCOL_VERSION, AdapterJobRequest, AdapterProfile, DEFAULT_ACOUSTIC_MIN_CONFIDENCE,
+    DEFAULT_SYNC_MIN_PEAK, DEFAULT_SYNC_MIN_PROMINENCE, DEFAULT_SYNC_WORK_RATE_HZ,
+    DEFAULT_VIDEO_MUTE_GAP_MS, ModelRef, SyncCandidate, TemporalRelationArg, VideoTier,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{
-    AudioIntakeProfile, CaseId, DiarizationIntakeProfile, DocumentOcrProfile, Error, IntakeJob,
-    IntakeProfiles, NewIntakeJob, NormalizedBatch, NormalizedSource, Result, SourceKind, Store,
+    AcousticIntakeProfile, AudioIntakeProfile, CaptionIntakeProfile, CaseId,
+    DiarizationIntakeProfile, DocumentOcrProfile, Error, IntakeJob, IntakeProfiles, NewIntakeJob,
+    NormalizedBatch, NormalizedSource, Result, SceneOcrIntakeProfile, SourceKind, Store,
     TemporalRelation, VideoIntakeProfile, VisualIntakeProfile,
 };
 #[cfg(feature = "gui-liminal")]
@@ -680,6 +681,143 @@ pub fn enqueue_audio_diarize_job(
                 revision: profile.model_revision.clone(),
             },
             targets,
+        },
+    };
+    let request_json = serde_json::to_string_pretty(&request)?;
+    store.enqueue_intake_job(&NewIntakeJob { request_json })
+}
+
+/// Enqueues an additive full-frame scene-text OCR pass (`turbo-ocr`) over
+/// already-extracted Tier 1 stills for `video_source_ids` (or all videos in
+/// the case when empty).
+pub fn enqueue_video_scene_ocr_job(
+    store: &mut Store,
+    case_id: &CaseId,
+    profile: &SceneOcrIntakeProfile,
+    video_source_ids: &[String],
+) -> Result<IntakeJob> {
+    let stills = store.pending_still_observation_targets(case_id, "scene_ocr", video_source_ids)?;
+    if stills.is_empty() {
+        return Err(Error::InvalidIntake(
+            "No pending Tier 1 keyframes need scene-text OCR in this scope.".to_owned(),
+        ));
+    }
+    let anchor = &stills[0];
+    let job_id = format!("job-scene-ocr-{}", Uuid::now_v7());
+    let label = format!("Scene-text OCR ({} stills)", stills.len());
+    let request = AdapterJobRequest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: job_id.clone(),
+        case_id: case_id.0.clone(),
+        production_id: anchor.production_id.clone(),
+        source_id: anchor.still_source_id.clone(),
+        original_path: anchor.path.clone(),
+        original_sha256: anchor.sha256.clone(),
+        original_byte_length: anchor.byte_length,
+        logical_name: label,
+        temporal_relation: TemporalRelationArg::Unknown,
+        artifacts_dir: profile.artifacts_root.join(&job_id),
+        profile: AdapterProfile::VideoSceneOcr {
+            broker_endpoint: profile.broker_endpoint.clone(),
+            ocr: ModelRef {
+                id: profile.model_id.clone(),
+                revision: profile.model_revision.clone(),
+            },
+            language: "en".to_owned(),
+            stills,
+        },
+    };
+    let request_json = serde_json::to_string_pretty(&request)?;
+    store.enqueue_intake_job(&NewIntakeJob { request_json })
+}
+
+/// Enqueues an additive non-speech acoustic event tagging pass over `source_ids`
+/// (or all eligible audio/video recordings in the case when empty).
+pub fn enqueue_audio_events_job(
+    store: &mut Store,
+    case_id: &CaseId,
+    profile: &AcousticIntakeProfile,
+    source_ids: &[String],
+) -> Result<IntakeJob> {
+    let targets = store.acoustic_event_targets(case_id, source_ids)?;
+    if targets.is_empty() {
+        return Err(Error::InvalidIntake(
+            "No audio or video recordings need acoustic event tagging in this scope.".to_owned(),
+        ));
+    }
+    let anchor = &targets[0];
+    let job_id = format!("job-acoustic-{}", Uuid::now_v7());
+    let label = format!("Acoustic events ({} recording(s))", targets.len());
+    let request = AdapterJobRequest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: job_id.clone(),
+        case_id: case_id.0.clone(),
+        production_id: anchor.production_id.clone(),
+        source_id: anchor.source_id.clone(),
+        original_path: anchor.path.clone(),
+        original_sha256: anchor.sha256.clone(),
+        original_byte_length: anchor.byte_length,
+        logical_name: label,
+        temporal_relation: TemporalRelationArg::Unknown,
+        artifacts_dir: profile.artifacts_root.join(&job_id),
+        profile: AdapterProfile::AudioEvents {
+            broker_endpoint: profile.broker_endpoint.clone(),
+            acoustic: ModelRef {
+                id: profile.model_id.clone(),
+                revision: profile.model_revision.clone(),
+            },
+            targets,
+            min_confidence: DEFAULT_ACOUSTIC_MIN_CONFIDENCE,
+        },
+    };
+    let request_json = serde_json::to_string_pretty(&request)?;
+    store.enqueue_intake_job(&NewIntakeJob { request_json })
+}
+
+/// Enqueues an additive bounded VLM scene skim captioning pass (`vlm-scene`)
+/// over already-extracted Tier 1 stills for `video_source_ids` (or all videos
+/// in the case when empty).
+pub fn enqueue_video_caption_job(
+    store: &mut Store,
+    case_id: &CaseId,
+    profile: &CaptionIntakeProfile,
+    video_source_ids: &[String],
+) -> Result<IntakeJob> {
+    let stills = store.pending_still_observation_targets(case_id, "vlm_scene", video_source_ids)?;
+    if stills.is_empty() {
+        return Err(Error::InvalidIntake(
+            "No pending Tier 1 keyframes need VLM scene captioning in this scope.".to_owned(),
+        ));
+    }
+    let anchor = &stills[0];
+    let job_id = format!("job-vlm-skim-{}", Uuid::now_v7());
+    let label = format!("VLM scene skim ({} stills)", stills.len());
+    let prompt = "Write exactly one short plain-text sentence describing this single video frame as a navigation hint for a lawyer. \
+State only coarse features directly visible in the frame: clothing, objects, setting, and spatial relationships. \
+Prefer visible appearance over assigning a role. Do not identify a person, organization, unit, location, insignia, \
+vehicle owner, or event. Do not infer intent, cause, sequence, speed, authenticity, or anything before or after the frame. \
+Return one sentence only, with no JSON, list, explanation, or timestamp. If the scene cannot be described conservatively, \
+answer exactly ABSTAIN.";
+    let request = AdapterJobRequest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: job_id.clone(),
+        case_id: case_id.0.clone(),
+        production_id: anchor.production_id.clone(),
+        source_id: anchor.still_source_id.clone(),
+        original_path: anchor.path.clone(),
+        original_sha256: anchor.sha256.clone(),
+        original_byte_length: anchor.byte_length,
+        logical_name: label,
+        temporal_relation: TemporalRelationArg::Unknown,
+        artifacts_dir: profile.artifacts_root.join(&job_id),
+        profile: AdapterProfile::VideoCaption {
+            broker_endpoint: profile.broker_endpoint.clone(),
+            caption: ModelRef {
+                id: profile.model_id.clone(),
+                revision: profile.model_revision.clone(),
+            },
+            prompt: prompt.to_owned(),
+            stills,
         },
     };
     let request_json = serde_json::to_string_pretty(&request)?;

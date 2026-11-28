@@ -8,21 +8,27 @@ use clap::{Parser, Subcommand, ValueEnum};
 use evidence_adapter_protocol::{
     ADAPTER_PROTOCOL_VERSION, AdapterArtifact, AdapterEvent, AdapterEventKind, AdapterJobRequest,
     AdapterProfile, AdapterResultManifest, AdapterSourceLocation, DEFAULT_DIARIZATION_MODEL,
-    DEFAULT_EMBED_MODEL, DEFAULT_SPEECH_MODEL, EmbedStillCandidate, SyncCandidate,
-    TemporalRelationArg, VideoTier,
+    DEFAULT_EMBED_MODEL, DEFAULT_SPEECH_MODEL, EmbedStillCandidate, StillObservationTarget,
+    SyncCandidate, TemporalRelationArg, VideoTier,
 };
 use evidence_audio::{
     DiarizationBackend, JsonFileDiarizeBackend, TrtDiarizeBackend, TrtSpeechBackend,
 };
 use evidence_video::{
-    CaptionInput, ClockInput, DEFAULT_GAP_MS, DEFAULT_PROMPT, DEFAULT_SAMPLE_DEDUP_MS,
-    DEFAULT_SAMPLE_GAP_MS, DEFAULT_THRESHOLD, DetectionInput, EXTRACTOR_EMBED, EmbeddingBackend,
+    CaptionBackend, CaptionInput, ClockInput, DEFAULT_GAP_MS, DEFAULT_PROMPT,
+    DEFAULT_SAMPLE_DEDUP_MS, DEFAULT_SAMPLE_GAP_MS, DEFAULT_THRESHOLD, DetectionInput,
+    EXTRACTOR_CAPTION, EXTRACTOR_EMBED, EXTRACTOR_SCENE_OCR, EmbeddingBackend,
     JsonEmbeddingBackend, SceneRequest, SoundtrackInput, SoundtrackOptions, SyncOptions, SyncPair,
-    SyncSide, TrtCaptionBackend, TrtClockBackend, TrtEmbeddingBackend, TrtVisionBackend, analyze,
-    analyze_and_embed_with_options, cut_scenes, describe_from_json, describe_scenes,
-    detect_from_json, detect_objects, embed_from_json, embed_scenes, sync_group, sync_pair,
+    SyncSide, TrtCaptionBackend, TrtClockBackend, TrtEmbeddingBackend, TrtSceneOcrBackend,
+    TrtVisionBackend, analyze, analyze_and_embed_with_options, cut_scenes, describe_from_json,
+    describe_scenes, detect_from_json, detect_objects, embed_from_json, embed_scenes,
+    sanitize_bounded_caption, sync_group, sync_pair,
 };
-use gideon::{CaseId, IndexedKeyframe, KeyframeIndex, NormalizedBatch, Store, TemporalRelation};
+use gideon::{
+    CaseId, ContentKind, ExtractionProvenance, IndexedKeyframe, KeyframeIndex, NormalizedBatch,
+    NormalizedContent, NormalizedSegment, NormalizedSource, ReviewState, SourceKind, Store,
+    TemporalRelation,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -936,6 +942,18 @@ fn run_job(path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             embedding,
             stills,
         } => run_video_embed_job(&request, broker_endpoint, embedding, stills),
+        AdapterProfile::VideoSceneOcr {
+            broker_endpoint,
+            ocr,
+            language,
+            stills,
+        } => run_video_scene_ocr_job(&request, broker_endpoint, ocr, language, stills),
+        AdapterProfile::VideoCaption {
+            broker_endpoint,
+            caption,
+            prompt,
+            stills,
+        } => run_video_caption_job(&request, broker_endpoint, caption, prompt, stills),
         _ => Err("video adapter received a non-video profile".into()),
     }
 }
@@ -1316,6 +1334,249 @@ fn run_video_embed_job(
         Some(total),
         Some(total),
         &format!("Indexed {total} keyframe(s) for visual search"),
+    )?;
+    Ok(())
+}
+
+fn run_video_scene_ocr_job(
+    request: &AdapterJobRequest,
+    broker_endpoint: &str,
+    ocr: &evidence_adapter_protocol::ModelRef,
+    language: &str,
+    stills: &[StillObservationTarget],
+) -> Result<(), Box<dyn std::error::Error>> {
+    verify_original(request)?;
+    fs::create_dir_all(&request.artifacts_dir)?;
+    let total = stills.len() as u64;
+    emit_job(
+        request,
+        "scene_ocr",
+        AdapterEventKind::Started,
+        Some(0),
+        Some(total),
+        &format!(
+            "Scanning {total} keyframe(s) for scene text with {}",
+            ocr.id
+        ),
+    )?;
+    let backend = TrtSceneOcrBackend {
+        endpoint: broker_endpoint.to_owned(),
+        model: ocr.id.clone(),
+        revision: ocr.revision.clone(),
+        language: language.to_owned(),
+    };
+    let version = backend.version();
+    let mut by_video: std::collections::BTreeMap<String, (String, Vec<NormalizedSegment>)> =
+        std::collections::BTreeMap::new();
+    let mut last_text_by_video: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let mut emitted = 0_u64;
+
+    for (idx, still) in stills.iter().enumerate() {
+        if let Some(text) = backend.read_scene_text(&still.path)? {
+            let duplicate = last_text_by_video
+                .get(&still.video_source_id)
+                .is_some_and(|prev| prev.eq_ignore_ascii_case(&text));
+            if !duplicate {
+                last_text_by_video.insert(still.video_source_id.clone(), text.clone());
+                let entry = by_video
+                    .entry(still.video_source_id.clone())
+                    .or_insert_with(|| (still.production_id.clone(), Vec::new()));
+                entry.1.push(NormalizedSegment {
+                    id: still.segment_id.clone(),
+                    locator: still.locator.clone(),
+                    page: None,
+                    start_ms: Some(still.start_ms),
+                    end_ms: Some(still.end_ms),
+                    bounding_box: None,
+                    content: vec![NormalizedContent {
+                        id: format!("{}-scene-ocr-{:04}", still.segment_id, idx + 1),
+                        kind: ContentKind::Observation,
+                        text: format!("Scene text: {text}"),
+                        speaker_entity_id: None,
+                        attributed_to_entity_id: None,
+                        parent_content_id: None,
+                        raw_time: None,
+                        content_created_at: None,
+                        asserted_time: None,
+                        normalized_start: None,
+                        normalized_end: None,
+                        time_basis: None,
+                        location_text: None,
+                        extraction: ExtractionProvenance {
+                            extractor: EXTRACTOR_SCENE_OCR.to_owned(),
+                            version: version.clone(),
+                            machine_generated: true,
+                            confidence: None,
+                            review_state: ReviewState::Suggested,
+                        },
+                    }],
+                });
+                emitted += 1;
+            }
+        }
+        emit_job(
+            request,
+            "scene_ocr",
+            AdapterEventKind::Progress,
+            Some((idx + 1) as u64),
+            Some(total),
+            &format!(
+                "Scanned {}/{total} keyframe(s) ({emitted} text hit(s))",
+                idx + 1
+            ),
+        )?;
+    }
+
+    write_additive_video_batch(
+        request,
+        by_video,
+        total,
+        &format!("Scene-text OCR complete: {emitted} observation(s) from {total} keyframe(s)"),
+    )
+}
+
+fn run_video_caption_job(
+    request: &AdapterJobRequest,
+    broker_endpoint: &str,
+    caption: &evidence_adapter_protocol::ModelRef,
+    prompt: &str,
+    stills: &[StillObservationTarget],
+) -> Result<(), Box<dyn std::error::Error>> {
+    verify_original(request)?;
+    fs::create_dir_all(&request.artifacts_dir)?;
+    let total = stills.len() as u64;
+    emit_job(
+        request,
+        "vlm_caption",
+        AdapterEventKind::Started,
+        Some(0),
+        Some(total),
+        &format!(
+            "Generating bounded VLM scene skim for {total} keyframe(s) with {}",
+            caption.id
+        ),
+    )?;
+    let backend = TrtCaptionBackend {
+        endpoint: broker_endpoint.to_owned(),
+        model: caption.id.clone(),
+        revision: caption.revision.clone(),
+        prompt: if prompt.trim().is_empty() {
+            DEFAULT_PROMPT.to_owned()
+        } else {
+            prompt.to_owned()
+        },
+    };
+    let version = backend.version();
+    let mut by_video: std::collections::BTreeMap<String, (String, Vec<NormalizedSegment>)> =
+        std::collections::BTreeMap::new();
+    let mut emitted = 0_u64;
+
+    for (idx, still) in stills.iter().enumerate() {
+        if let Some(raw) = backend.describe_still(&still.path)?
+            && let Some(clean) = sanitize_bounded_caption(&raw)
+        {
+            let entry = by_video
+                .entry(still.video_source_id.clone())
+                .or_insert_with(|| (still.production_id.clone(), Vec::new()));
+            entry.1.push(NormalizedSegment {
+                id: still.segment_id.clone(),
+                locator: still.locator.clone(),
+                page: None,
+                start_ms: Some(still.start_ms),
+                end_ms: Some(still.end_ms),
+                bounding_box: None,
+                content: vec![NormalizedContent {
+                    id: format!("{}-vlm-skim-{:04}", still.segment_id, idx + 1),
+                    kind: ContentKind::Observation,
+                    text: clean,
+                    speaker_entity_id: None,
+                    attributed_to_entity_id: None,
+                    parent_content_id: None,
+                    raw_time: None,
+                    content_created_at: None,
+                    asserted_time: None,
+                    normalized_start: None,
+                    normalized_end: None,
+                    time_basis: None,
+                    location_text: None,
+                    extraction: ExtractionProvenance {
+                        extractor: EXTRACTOR_CAPTION.to_owned(),
+                        version: version.clone(),
+                        machine_generated: true,
+                        confidence: None,
+                        review_state: ReviewState::Suggested,
+                    },
+                }],
+            });
+            emitted += 1;
+        }
+        emit_job(
+            request,
+            "vlm_caption",
+            AdapterEventKind::Progress,
+            Some((idx + 1) as u64),
+            Some(total),
+            &format!("Captioned {}/{total} keyframe(s) ({emitted} kept)", idx + 1),
+        )?;
+    }
+
+    write_additive_video_batch(
+        request,
+        by_video,
+        total,
+        &format!("VLM scene skim complete: {emitted} caption(s) from {total} keyframe(s)"),
+    )
+}
+
+fn write_additive_video_batch(
+    request: &AdapterJobRequest,
+    by_video: std::collections::BTreeMap<String, (String, Vec<NormalizedSegment>)>,
+    total: u64,
+    completed_message: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let sources = by_video
+        .into_iter()
+        .map(|(video_id, (production_id, segments))| NormalizedSource {
+            id: video_id,
+            production_id,
+            logical_name: request.logical_name.clone(),
+            media_type: "video/mp4".to_owned(),
+            source_kind: SourceKind::Video,
+            temporal_relation: TemporalRelation::Unknown,
+            sha256: request.original_sha256.clone(),
+            byte_length: request.original_byte_length,
+            segments,
+        })
+        .collect();
+    let batch = NormalizedBatch {
+        case_id: CaseId(request.case_id.clone()),
+        sources,
+        edges: Vec::new(),
+    };
+    let batch_path = request.artifacts_dir.join("normalized-batch.json");
+    fs::write(&batch_path, serde_json::to_vec_pretty(&batch)?)?;
+    let (batch_hash, _) = file_identity(&batch_path)?;
+    AdapterResultManifest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: request.job_id.clone(),
+        batch_path: batch_path.clone(),
+        keyframe_index_path: None,
+        source_locations: Vec::new(),
+        artifacts: vec![AdapterArtifact {
+            kind: "normalized_batch".to_owned(),
+            path: batch_path,
+            sha256: Some(batch_hash),
+        }],
+    }
+    .write_atomic(&request.artifacts_dir.join("result.json"))?;
+    emit_job(
+        request,
+        "completed",
+        AdapterEventKind::Completed,
+        Some(total),
+        Some(total),
+        completed_message,
     )?;
     Ok(())
 }

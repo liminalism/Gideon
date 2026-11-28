@@ -21,6 +21,21 @@ pub const DEFAULT_EMBED_MODEL: &str = "siglip2-base-patch16-384";
 /// `speaker-turns` (`sherpa-onnx` PyAnnote Segmentation 3.0 + WeSpeaker ResNet34-LM).
 pub const DEFAULT_DIARIZATION_MODEL: &str = "speaker-turns";
 
+/// Installed pack identifier frontends prefer for `tag_audio_events`:
+/// `acoustic-events` (CED-Small AudioSet int8 ONNX on CPU).
+pub const DEFAULT_ACOUSTIC_MODEL: &str = "acoustic-events";
+
+/// Installed pack identifier frontends prefer for `caption_image`:
+/// `vlm-scene` (Qwen2.5-VL-3B-Instruct Q4_K_M GGUF + mmproj via bundled `llama-server`).
+pub const DEFAULT_CAPTION_MODEL: &str = "vlm-scene";
+
+/// Default minimum confidence for non-speech acoustic event observations.
+pub const DEFAULT_ACOUSTIC_MIN_CONFIDENCE: f64 = 0.35;
+
+const fn default_acoustic_min_confidence() -> f64 {
+    DEFAULT_ACOUSTIC_MIN_CONFIDENCE
+}
+
 /// Default sustained audio silence threshold in milliseconds for Tier 1 BWC mute detection.
 pub const DEFAULT_VIDEO_MUTE_GAP_MS: u64 = 3_000;
 /// Default working mono sample rate for multi-camera audio cross-correlation.
@@ -122,6 +137,53 @@ pub struct DiarizeTarget {
     pub source_kind: String,
     /// Already-imported timed transcript statements that lack a diarization observation.
     pub segments: Vec<DiarizeSegmentRef>,
+}
+
+/// One retained Tier 1 derived still JPEG anchored to its parent video scene
+/// segment, targeted by an additive visual observation pass (full-frame
+/// scene-text OCR or bounded VLM scene skim captioning).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StillObservationTarget {
+    /// Existing derived still source identifier (`derived_from` `video_source_id`).
+    pub still_source_id: String,
+    /// Parent original video source identifier in the case.
+    pub video_source_id: String,
+    /// Owning production identifier of the parent video.
+    pub production_id: String,
+    /// Existing scene `source_segments.id` row on the parent video.
+    pub segment_id: String,
+    /// Exact original timeline locator string on the parent video.
+    pub locator: String,
+    /// Inclusive scene start on the original video timeline, in milliseconds.
+    pub start_ms: u64,
+    /// Exclusive scene end on the original video timeline, in milliseconds.
+    pub end_ms: u64,
+    /// Path to the retained still JPEG on disk.
+    pub path: PathBuf,
+    /// Lowercase hex SHA-256 of the retained still JPEG.
+    pub sha256: String,
+    /// Byte length of the retained still JPEG.
+    pub byte_length: u64,
+}
+
+/// One existing audio or video recording targeted by an additive non-speech
+/// acoustic event tagging pass (sirens, gunshots, shouting, glass breaking, etc.).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcousticTarget {
+    /// Existing source identifier in the case.
+    pub source_id: String,
+    /// Owning production identifier.
+    pub production_id: String,
+    /// Path to the untouched original audio or video on disk.
+    pub path: PathBuf,
+    /// Lowercase hex SHA-256 of the untouched original.
+    pub sha256: String,
+    /// Byte length of the untouched original.
+    pub byte_length: u64,
+    /// Display name in the case.
+    pub logical_name: String,
+    /// Original modality (`"audio"` or `"video"`).
+    pub source_kind: String,
 }
 
 /// Relationship between creation of a source and the investigated event.
@@ -271,6 +333,44 @@ pub enum AdapterProfile {
         /// Already-transcribed audio/video recordings and their statement segments.
         targets: Vec<DiarizeTarget>,
     },
+    /// Additive full-frame scene-text OCR over already-extracted Tier 1 video
+    /// stills (street signs, cruiser numbers, storefronts, readable plates),
+    /// reusing the installed `turbo-ocr` broker pack.
+    VideoSceneOcr {
+        /// Local Evidence broker endpoint.
+        broker_endpoint: String,
+        /// Checksum-pinned OCR model pack (`turbo-ocr`).
+        ocr: ModelRef,
+        /// Language hint for OCR recognition.
+        language: String,
+        /// Retained derived still JPEGs anchored to their parent video scenes.
+        stills: Vec<StillObservationTarget>,
+    },
+    /// Additive non-speech acoustic event tagging (sirens, gunshots, shouting,
+    /// glass breaking, alarms, crying) over already-imported audio/video originals.
+    AudioEvents {
+        /// Local Evidence broker endpoint.
+        broker_endpoint: String,
+        /// Checksum-pinned acoustic event model pack (`acoustic-events`).
+        acoustic: ModelRef,
+        /// Existing audio/video recordings to scan.
+        targets: Vec<AcousticTarget>,
+        /// Minimum model confidence required to emit a suggested observation.
+        #[serde(default = "default_acoustic_min_confidence")]
+        min_confidence: f64,
+    },
+    /// Additive bounded-vocabulary VLM scene skim captioning over already-extracted
+    /// Tier 1 video stills (`point-never-assert` navigation hints indexed into FTS).
+    VideoCaption {
+        /// Local Evidence broker endpoint.
+        broker_endpoint: String,
+        /// Checksum-pinned multimodal VLM model pack (`vlm-scene`).
+        caption: ModelRef,
+        /// Bounded visible-feature prompt instruction.
+        prompt: String,
+        /// Retained derived still JPEGs anchored to their parent video scenes.
+        stills: Vec<StillObservationTarget>,
+    },
 }
 
 impl AdapterProfile {
@@ -281,7 +381,10 @@ impl AdapterProfile {
             Self::Document { .. }
             | Self::Audio { .. }
             | Self::VideoEmbed { .. }
-            | Self::AudioDiarize { .. } => true,
+            | Self::AudioDiarize { .. }
+            | Self::VideoSceneOcr { .. }
+            | Self::AudioEvents { .. }
+            | Self::VideoCaption { .. } => true,
             Self::Video {
                 ocr,
                 speech,
@@ -321,6 +424,16 @@ impl AdapterProfile {
     #[must_use]
     pub const fn is_additive_diarize(&self) -> bool {
         matches!(self, Self::AudioDiarize { .. })
+    }
+
+    /// Whether this profile appends only suggested machine observations onto
+    /// already-imported sources/segments without introducing new sources.
+    #[must_use]
+    pub const fn is_additive_observations(&self) -> bool {
+        matches!(
+            self,
+            Self::VideoSceneOcr { .. } | Self::AudioEvents { .. } | Self::VideoCaption { .. }
+        )
     }
 }
 
@@ -495,6 +608,7 @@ impl AdapterResultManifest {
         if !request.profile.is_edges_only()
             && !request.profile.is_index_only()
             && !request.profile.is_additive_diarize()
+            && !request.profile.is_additive_observations()
             && !self
                 .source_locations
                 .iter()
@@ -639,7 +753,150 @@ fn validate_profile(profile: &AdapterProfile) -> Result<()> {
             validate_model(diarization)?;
             validate_diarize_targets(targets)
         }
+        AdapterProfile::VideoSceneOcr {
+            broker_endpoint,
+            ocr,
+            language,
+            stills,
+        } => {
+            if broker_endpoint.trim().is_empty() || language.trim().is_empty() {
+                return Err(Error::Invalid(
+                    "scene-text OCR broker endpoint and language are required".to_owned(),
+                ));
+            }
+            validate_model(ocr)?;
+            validate_still_observation_targets(stills, "scene-text OCR")
+        }
+        AdapterProfile::AudioEvents {
+            broker_endpoint,
+            acoustic,
+            targets,
+            min_confidence,
+        } => {
+            if broker_endpoint.trim().is_empty() {
+                return Err(Error::Invalid(
+                    "acoustic event broker endpoint is empty".to_owned(),
+                ));
+            }
+            if !(0.0..=1.0).contains(min_confidence) {
+                return Err(Error::Invalid(
+                    "acoustic event min_confidence must be in 0..=1".to_owned(),
+                ));
+            }
+            validate_model(acoustic)?;
+            validate_acoustic_targets(targets)
+        }
+        AdapterProfile::VideoCaption {
+            broker_endpoint,
+            caption,
+            prompt,
+            stills,
+        } => {
+            if broker_endpoint.trim().is_empty() || prompt.trim().is_empty() {
+                return Err(Error::Invalid(
+                    "VLM scene caption broker endpoint and prompt are required".to_owned(),
+                ));
+            }
+            validate_model(caption)?;
+            validate_still_observation_targets(stills, "VLM scene captioning")
+        }
     }
+}
+
+fn validate_still_observation_targets(
+    stills: &[StillObservationTarget],
+    label: &str,
+) -> Result<()> {
+    if stills.is_empty() {
+        return Err(Error::Invalid(format!(
+            "{label} requires at least one retained still"
+        )));
+    }
+    let mut seen = std::collections::HashSet::with_capacity(stills.len());
+    for still in stills {
+        if still.still_source_id.trim().is_empty()
+            || still.video_source_id.trim().is_empty()
+            || still.production_id.trim().is_empty()
+            || still.segment_id.trim().is_empty()
+            || still.locator.trim().is_empty()
+        {
+            return Err(Error::Invalid(format!(
+                "{label} target is missing required source or segment identifiers"
+            )));
+        }
+        if !seen.insert((still.still_source_id.as_str(), still.segment_id.as_str())) {
+            return Err(Error::Invalid(format!(
+                "duplicate {label} target `{}` on segment `{}`",
+                still.still_source_id, still.segment_id
+            )));
+        }
+        if still.end_ms < still.start_ms {
+            return Err(Error::Invalid(format!(
+                "{label} target `{}` has invalid interval {}..{}",
+                still.still_source_id, still.start_ms, still.end_ms
+            )));
+        }
+        if !still.path.is_file() {
+            return Err(Error::Invalid(format!(
+                "{label} still does not exist: {}",
+                still.path.display()
+            )));
+        }
+        validate_hash(&still.sha256)?;
+        if still.byte_length == 0 {
+            return Err(Error::Invalid(format!(
+                "{label} still `{}` is empty",
+                still.still_source_id
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_acoustic_targets(targets: &[AcousticTarget]) -> Result<()> {
+    if targets.is_empty() {
+        return Err(Error::Invalid(
+            "acoustic event tagging requires at least one recording".to_owned(),
+        ));
+    }
+    let mut seen_sources = std::collections::HashSet::with_capacity(targets.len());
+    for target in targets {
+        if target.source_id.trim().is_empty()
+            || target.production_id.trim().is_empty()
+            || target.logical_name.trim().is_empty()
+        {
+            return Err(Error::Invalid(
+                "acoustic target source id, production id, and logical name are required"
+                    .to_owned(),
+            ));
+        }
+        if !matches!(target.source_kind.as_str(), "audio" | "video") {
+            return Err(Error::Invalid(format!(
+                "acoustic target `{}` has unsupported source_kind `{}`",
+                target.source_id, target.source_kind
+            )));
+        }
+        if !seen_sources.insert(target.source_id.as_str()) {
+            return Err(Error::Invalid(format!(
+                "duplicate acoustic target source id `{}`",
+                target.source_id
+            )));
+        }
+        if !target.path.is_file() {
+            return Err(Error::Invalid(format!(
+                "acoustic target does not exist: {}",
+                target.path.display()
+            )));
+        }
+        validate_hash(&target.sha256)?;
+        if target.byte_length == 0 {
+            return Err(Error::Invalid(format!(
+                "acoustic target `{}` is empty",
+                target.source_id
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn validate_diarize_targets(targets: &[DiarizeTarget]) -> Result<()> {

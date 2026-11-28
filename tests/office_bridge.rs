@@ -2,7 +2,7 @@
 
 use gideon::{
     AdvocacyKind, CaseId, DemoFixture, NodeKind, NodeRef, OfficeDesk, ProposedAdvocacyItem,
-    ProposedAnnotation, ProposedBrief, Store,
+    ProposedAnnotation, ProposedBrief, SheetCitationState, SheetEvidence, Store,
 };
 use office_core::{OfficeFixture, OfficeStore, ProposedMatter};
 
@@ -426,5 +426,198 @@ fn the_office_store_has_no_way_to_open_an_evidence_database() {
         profile.evidence_case_id.as_deref(),
         Some("case-hit-run-001"),
         "an opaque string is all the office holds"
+    );
+}
+
+// ----- the client sheet ------------------------------------------------------
+
+/// The named person every sheet write in these tests is attributed to.
+fn author(desk: &OfficeDesk) -> String {
+    desk.store()
+        .user_named("A. Reyes", "attorney")
+        .expect("author")
+}
+
+#[test]
+fn a_citation_resolves_to_its_exact_locator_or_is_reported_broken() {
+    let (desk, evidence) = desk_and_kernel();
+    let who = author(&desk);
+    let case = CaseId("case-hit-run-001".to_owned());
+    for (kind, id) in [
+        ("content", "hr-content-video-plate"),
+        ("source", "hr-src-crash-report"),
+        ("content", "hr-content-that-was-never-imported"),
+    ] {
+        desk.store()
+            .cite("matter-rivera-1", kind, id, &who)
+            .expect("the office stores a pointer without asking the kernel");
+    }
+
+    let sheet = desk
+        .client_sheet(&evidence, "client-rivera")
+        .expect("client sheet");
+    let matter = sheet
+        .matters
+        .iter()
+        .find(|block| block.matter.id == "matter-rivera-1")
+        .expect("the linked matter");
+    assert_eq!(matter.citations.len(), 3, "a broken pointer is not dropped");
+
+    let passage = &matter.citations[0];
+    assert_eq!(
+        passage.line(),
+        evidence
+            .content_locator(&case, "hr-content-video-plate")
+            .expect("the kernel's own locator"),
+        "the sheet cites the passage exactly as review would have to"
+    );
+    let SheetCitationState::Resolved {
+        excerpt,
+        privileged_notes,
+        ..
+    } = &passage.state
+    else {
+        panic!("the passage is in the case: {passage:#?}");
+    };
+    assert!(excerpt.as_deref().is_some_and(|text| !text.is_empty()));
+    assert_eq!(*privileged_notes, 0);
+
+    let original = &matter.citations[1];
+    let SheetCitationState::Resolved {
+        locator,
+        privileged_notes,
+        ..
+    } = &original.state
+    else {
+        panic!("the original is in the case: {original:#?}");
+    };
+    assert_eq!(*locator, None, "an original cited whole has no locator");
+    assert_eq!(
+        *privileged_notes, 1,
+        "the sheet counts the note on it and carries none of its words"
+    );
+
+    assert_eq!(matter.citations[2].state, SheetCitationState::Broken);
+    assert_eq!(
+        matter.citations[2].line(),
+        "content `hr-content-that-was-never-imported` is not in the case"
+    );
+}
+
+#[test]
+fn an_issue_flag_is_on_the_sheet_and_nowhere_in_the_office() {
+    let (desk, evidence) = desk_and_kernel();
+    let sheet = desk
+        .client_sheet(&evidence, "client-rivera")
+        .expect("client sheet");
+    let linked = sheet
+        .matters
+        .iter()
+        .find(|block| block.matter.id == "matter-rivera-1")
+        .expect("the linked matter");
+    let SheetEvidence::Linked { issues, .. } = &linked.evidence else {
+        panic!("the matter is linked: {:#?}", linked.evidence);
+    };
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.title == "Stop was pretextual; move to suppress"),
+        "the sheet is work product and shows the flag: {issues:#?}"
+    );
+
+    // The flag is a title. The analysis under it, the note, and the brief stay
+    // in the kernel even here.
+    let rendered = serde_json::to_string(&sheet).expect("sheet JSON");
+    for kept_out in [
+        "PRIVILEGED THEORY",
+        "PRIVILEGED NOTE",
+        "PRIVILEGED RISK",
+        "do not concede",
+    ] {
+        assert!(
+            !rendered.contains(kept_out),
+            "the sheet carried {kept_out:?}"
+        );
+    }
+
+    // And nothing about it is written into the office database by reading it.
+    let office = desk.store();
+    assert_eq!(
+        office.search("pretextual", 10).expect("office search"),
+        Vec::new(),
+        "the office cannot find what it does not hold"
+    );
+    let docket = desk
+        .court_docket(&evidence, "2026-09-01")
+        .expect("tuesday docket");
+    assert!(
+        !serde_json::to_string(&docket)
+            .expect("docket JSON")
+            .contains("pretextual"),
+        "a docket row never carries a flag"
+    );
+}
+
+#[test]
+fn a_matters_discovery_is_one_of_three_states_and_is_counted_not_scored() {
+    let (desk, evidence) = desk_and_kernel();
+    desk.store()
+        .link_evidence_case("matter-okonkwo-1", "case-that-was-never-opened")
+        .expect("the office stores the identifier without checking it");
+
+    let rivera = desk
+        .client_sheet(&evidence, "client-rivera")
+        .expect("client sheet");
+    let state = |id: &str| {
+        &rivera
+            .matters
+            .iter()
+            .find(|block| block.matter.id == id)
+            .unwrap_or_else(|| panic!("matter {id}"))
+            .evidence
+    };
+    assert_eq!(*state("matter-rivera-2"), SheetEvidence::NotLinked);
+    let SheetEvidence::Linked { discovery, .. } = state("matter-rivera-1") else {
+        panic!("the matter is linked");
+    };
+    let overview = evidence
+        .overview(&CaseId("case-hit-run-001".to_owned()))
+        .expect("kernel overview");
+    assert_eq!(discovery.productions, overview.productions);
+    assert_eq!(discovery.originals, overview.sources);
+    assert_eq!(
+        discovery.referenced_but_missing,
+        overview.missing_references
+    );
+    assert!(
+        discovery.line().contains("production"),
+        "{}",
+        discovery.line()
+    );
+
+    let rendered = serde_json::to_string(state("matter-rivera-1"))
+        .expect("evidence JSON")
+        .to_lowercase();
+    for verdict in ["score", "strength", "strong", "weak", "likely", "probab"] {
+        assert!(
+            !rendered.contains(verdict),
+            "the discovery line said {verdict:?}: {rendered}"
+        );
+    }
+
+    let okonkwo = desk
+        .client_sheet(&evidence, "client-okonkwo")
+        .expect("client sheet");
+    let broken = okonkwo
+        .matters
+        .iter()
+        .find(|block| block.matter.id == "matter-okonkwo-1")
+        .expect("the matter");
+    assert_eq!(
+        broken.evidence,
+        SheetEvidence::CaseNotFound {
+            evidence_case_id: "case-that-was-never-opened".to_owned()
+        },
+        "a case that is not there is neither no case nor an empty one"
     );
 }

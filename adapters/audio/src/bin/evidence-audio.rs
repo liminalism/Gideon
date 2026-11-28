@@ -7,12 +7,13 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use evidence_adapter_protocol::{
-    ADAPTER_PROTOCOL_VERSION, AdapterArtifact, AdapterEvent, AdapterEventKind, AdapterJobRequest,
-    AdapterProfile, AdapterResultManifest, AdapterSourceLocation, DEFAULT_DIARIZATION_MODEL,
-    DEFAULT_SPEECH_MODEL, DiarizeTarget, ModelRef, TemporalRelationArg,
+    ADAPTER_PROTOCOL_VERSION, AcousticTarget, AdapterArtifact, AdapterEvent, AdapterEventKind,
+    AdapterJobRequest, AdapterProfile, AdapterResultManifest, AdapterSourceLocation,
+    DEFAULT_DIARIZATION_MODEL, DEFAULT_SPEECH_MODEL, DiarizeTarget, ModelRef, TemporalRelationArg,
 };
 use evidence_audio::{
-    DiarizationBackend, IntakeRequest, JsonFileDiarizeBackend, TrtDiarizeBackend, TrtSpeechBackend,
+    DiarizationBackend, IntakeRequest, JsonFileDiarizeBackend, TrtAcousticBackend,
+    TrtDiarizeBackend, TrtSpeechBackend, build_additive_acoustic_events_batch,
     build_additive_diarization_batch, map_json_file_with_diarization, open_media,
     prepare_working_copy, transcribe_with_diarization, write_wav,
 };
@@ -245,6 +246,18 @@ fn run_job(path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
             diarization,
             targets,
         } => run_audio_diarize_job(&request, broker_endpoint, diarization, targets),
+        AdapterProfile::AudioEvents {
+            broker_endpoint,
+            acoustic,
+            targets,
+            min_confidence,
+        } => run_audio_events_job(
+            &request,
+            broker_endpoint,
+            acoustic,
+            targets,
+            *min_confidence,
+        ),
         _ => Err("audio adapter received a non-audio profile".into()),
     }
 }
@@ -423,6 +436,99 @@ fn run_audio_diarize_job(
             "Aligned {} speaker candidate(s) across {total} recording(s)",
             batch.edges.len()
         ),
+    )?;
+    Ok(())
+}
+
+fn run_audio_events_job(
+    request: &AdapterJobRequest,
+    broker_endpoint: &str,
+    acoustic: &ModelRef,
+    targets: &[AcousticTarget],
+    min_confidence: f64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    verify_original(request)?;
+    fs::create_dir_all(&request.artifacts_dir)?;
+    let total = targets.len() as u64;
+    emit(
+        request,
+        "audio_events",
+        AdapterEventKind::Started,
+        Some(0),
+        Some(total),
+        &format!(
+            "Scanning {total} recording(s) for non-speech acoustic events with {}",
+            acoustic.id
+        ),
+    )?;
+    let backend = TrtAcousticBackend {
+        endpoint: broker_endpoint.to_owned(),
+        model: acoustic.id.clone(),
+        revision: acoustic.revision.clone(),
+        min_confidence,
+    };
+    let mut events_by_source = HashMap::with_capacity(targets.len());
+    let mut total_events = 0usize;
+    for (idx, target) in targets.iter().enumerate() {
+        let (actual_hash, actual_len) = file_identity(&target.path)?;
+        if !actual_hash.eq_ignore_ascii_case(&target.sha256) || actual_len != target.byte_length {
+            return Err(format!(
+                "recording `{}` changed on disk before acoustic event tagging",
+                target.logical_name
+            )
+            .into());
+        }
+        let opened = open_media(&target.path)?;
+        let working = prepare_working_copy(&opened.audio, false)?;
+        let working_file = tempfile::Builder::new()
+            .prefix("evidence-acoustic-")
+            .suffix(".wav")
+            .tempfile()?;
+        write_wav(working_file.path(), &working)?;
+        let hits = backend.detect(working_file.path())?;
+        total_events += hits.len();
+        events_by_source.insert(target.source_id.clone(), hits);
+
+        let completed = (idx + 1) as u64;
+        emit(
+            request,
+            "audio_events",
+            AdapterEventKind::Progress,
+            Some(completed),
+            Some(total),
+            &format!("Scanned {completed}/{total}: {}", target.logical_name),
+        )?;
+    }
+
+    let batch = build_additive_acoustic_events_batch(
+        &CaseId(request.case_id.clone()),
+        targets,
+        &events_by_source,
+        &backend.version(),
+    );
+    let batch_path = request.artifacts_dir.join("normalized-batch.json");
+    fs::write(&batch_path, serde_json::to_vec_pretty(&batch)?)?;
+    let (batch_hash, _) = file_identity(&batch_path)?;
+    AdapterResultManifest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: request.job_id.clone(),
+        batch_path: batch_path.clone(),
+        keyframe_index_path: None,
+        source_locations: Vec::new(),
+        artifacts: vec![AdapterArtifact {
+            kind: "normalized_batch".to_owned(),
+            path: batch_path,
+            sha256: Some(batch_hash),
+        }],
+    }
+    .write_atomic(&request.artifacts_dir.join("result.json"))?;
+    emit(
+        request,
+        "completed",
+        AdapterEventKind::Completed,
+        Some(total),
+        Some(total),
+        &format!("Tagged {total_events} acoustic event(s) across {total} recording(s)"),
     )?;
     Ok(())
 }

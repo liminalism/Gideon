@@ -2,9 +2,10 @@
 //! Client & Matter workspace.
 //!
 //! Tabs:
-//! 1. **File & Notes** — client contacts/aliases, inline custody/offer/status,
-//!    deadlines with 1-click Done, and unified chronological notes stream with
-//!    inline multiline composer and append-only revision.
+//! 1. **Client Sheet** — one person's whole file on one page: flags, the
+//!    coverage note, a block per cause number (bond, credit, facts, cited
+//!    passages, discovery, issues, deadlines), and the dated case log with a
+//!    one-line entry. Every field is optional and edited in place.
 //! 2. **Discovery & Viewer** — drop-folder intake, production arrival cards,
 //!    case search, clickable passages, embedded `exprim` PDF viewer with
 //!    locator highlight box, embedded `rodio` audio player with millisecond
@@ -19,12 +20,12 @@ use std::path::PathBuf;
 use liminalkit::prelude::*;
 use liminalkit::raster::{Bitmap, Fit, PreparedImage};
 use liminalkit::text::TextStyle;
-use office_core::{CustodyState, MatterStatus, NoteScope, OfferState};
+use office_core::{ClientField, CustodyState, MatterField, MatterStatus, NoteKind, OfferState};
 
-use crate::gui::{NoteDraft, Workspace};
+use crate::gui::{LogDraft, SheetField, Workspace, parse_log_line};
 use crate::{
-    CaseId, EnrichmentPassage, ExportAudience, NodeKind, NodeRef, PreviewDescriptor, ReviewState,
-    SearchHit, VisualSearchHit,
+    CaseId, ClientSheet, EnrichmentPassage, ExportAudience, NodeKind, NodeRef, PreviewDescriptor,
+    ReviewState, SearchHit, SheetCitationState, SheetEvidence, SheetMatter, VisualSearchHit,
 };
 
 use super::audio_player::{AudioPlayerAction, EmbeddedAudioPlayer, format_ms};
@@ -62,6 +63,24 @@ pub enum MatterAction {
         /// Current body.
         body: String,
     },
+    /// Open the in-place editor for one field of the client sheet.
+    EditField {
+        /// Which field.
+        target: SheetField,
+        /// What it says now.
+        current: String,
+    },
+    /// Open the Add Alert modal for a client.
+    AddAlert(String),
+    /// Open the custody-period modal for a matter.
+    CustodyPeriod {
+        /// Matter id.
+        matter_id: String,
+        /// `(period id, first day held)` when a period is still open.
+        open_period: Option<(String, String)>,
+    },
+    /// Open the client's printable sheet in the browser.
+    PrintSheet(String),
     /// Open Link Evidence modal for a passage.
     LinkPassage {
         /// Content id.
@@ -94,10 +113,13 @@ pub struct MatterScreen {
     caseload_filter: TextFieldState,
     caseload_scroll: ScrollState,
 
-    // File & Notes tab
-    note_filter: usize, // 0=All, 1=Client, 2=Matter, 3=Setting
-    note_composer: TextAreaState,
-    note_scope_idx: usize, // 0=Matter, 1=Client
+    // Client Sheet tab
+    log_line: TextFieldState,
+    log_long: TextAreaState,
+    log_is_long: bool,
+    log_kind_idx: usize,  // index into NoteKind::LOGGED
+    log_scope_idx: usize, // 0=All causes, 1=This cause
+    log_filter: usize,    // 0=All, then NoteKind::LOGGED
     file_left_scroll: ScrollState,
     notes_scroll: ScrollState,
 
@@ -132,9 +154,13 @@ impl MatterScreen {
             active_tab: 0,
             caseload_filter: TextFieldState::new(),
             caseload_scroll: ScrollState::default(),
-            note_filter: 0,
-            note_composer: TextAreaState::new(),
-            note_scope_idx: 0,
+            log_line: TextFieldState::new(),
+            log_long: TextAreaState::new(),
+            log_is_long: false,
+            // A memo is the kind that claims nothing about who was dealt with.
+            log_kind_idx: NoteKind::LOGGED.len() - 1,
+            log_scope_idx: 0,
+            log_filter: 0,
             file_left_scroll: ScrollState::default(),
             notes_scroll: ScrollState::default(),
             search_field: TextFieldState::new(),
@@ -425,7 +451,7 @@ impl MatterScreen {
 
         // --- 4 Clean Tabs ---
         let tab_labels = [
-            "FILE & NOTES",
+            "CLIENT SHEET",
             "DISCOVERY & VIEWER",
             "CASE ANALYSIS",
             "BRIEF & EXPORT",
@@ -442,7 +468,7 @@ impl MatterScreen {
         );
 
         let sub_action = match self.active_tab {
-            0 => self.draw_file_and_notes_tab(ui, content_rect, workspace, matter_view.as_ref()),
+            0 => self.draw_client_sheet_tab(ui, content_rect, workspace, matter_view.as_ref()),
             1 => self.draw_discovery_and_viewer_tab(
                 ui,
                 content_rect,
@@ -458,20 +484,19 @@ impl MatterScreen {
         action
     }
 
-    fn draw_file_and_notes_tab(
+    /// The client sheet: one person's whole file on one page.
+    ///
+    /// Left is the page a defender keeps — flags, the coverage note, a block
+    /// per cause number. Right is the case log and the one line that adds to
+    /// it. Every field is optional and edited in place; nothing here has to be
+    /// filled in before anything else can be.
+    fn draw_client_sheet_tab(
         &mut self,
         ui: &mut Ui<'_>,
         area: Rect,
         workspace: &mut Workspace,
         matter_view: Option<&crate::gui::MatterWorkspaceView>,
     ) -> MatterAction {
-        let mut action = MatterAction::None;
-        let gap = ui.px(10);
-        let body = ui.text_style(TextStyle::new(UI_FONT, 13.0));
-        let mono = ui.text_style(TextStyle::new(MONO_FONT, 11.0));
-        let neutral = theme::neutral_button();
-        let primary = theme::primary_button();
-
         let Some(mv) = matter_view else {
             let panel = ui.flat_panel(area, palette::PANEL, palette::EDGE, false);
             ui.label(
@@ -480,311 +505,394 @@ impl MatterScreen {
                 palette::MUTED,
                 Align::Left,
             );
-            return action;
+            return MatterAction::None;
+        };
+        let sheet = match workspace.client_sheet(&mv.client.id) {
+            Ok(sheet) => sheet,
+            Err(err) => {
+                let panel = ui.flat_panel(area, palette::PANEL, palette::EDGE, false);
+                ui.label(
+                    panel.inset(ui.px(16)),
+                    &err.to_string(),
+                    palette::DANGER_TEXT,
+                    Align::Left,
+                );
+                return MatterAction::None;
+            }
         };
 
-        let cols = hstack(area, gap, &[Length::Flex(2.0), Length::Flex(3.0)]);
+        let cols = hstack(area, ui.px(10), &[Length::Flex(2.0), Length::Flex(3.0)]);
         let left = ui.flat_panel(cols[0], palette::PANEL, palette::EDGE, false);
         let right = ui.flat_panel(cols[1], palette::PANEL, palette::EDGE, false);
 
-        // --- Left: Client Profile, Contacts, Deadlines, Settings ---
-        let mut left_items: Vec<LeftFileItem> = Vec::new();
-        left_items.push(LeftFileItem::Header(format!(
-            "Client: {}",
-            mv.client.display_name
-        )));
-        if let Some(dob) = &mv.client.date_of_birth {
-            left_items.push(LeftFileItem::Text(format!("DOB: {dob}")));
+        let page = self.draw_sheet_page(ui, left, workspace, &sheet, &mv.matter.id);
+        let log = self.draw_sheet_log(ui, right, workspace, &sheet, &mv.matter.id);
+        if matches!(page, MatterAction::None) {
+            log
+        } else {
+            page
         }
-        if !mv.client.aliases.is_empty() {
-            left_items.push(LeftFileItem::Text(format!(
-                "Aliases: {}",
-                mv.client.aliases.join(", ")
-            )));
-        }
-        for c in &mv.client.contacts {
-            left_items.push(LeftFileItem::Copyable {
-                text: format!("{}: {}", theme::pretty_enum(&c.kind), c.value),
-                value: c.value.clone(),
-            });
-        }
-        left_items.push(LeftFileItem::AddContactBtn);
+    }
 
-        left_items.push(LeftFileItem::Header("Matter Posture".to_owned()));
-        left_items.push(LeftFileItem::StatusCycle(mv.matter.status.clone()));
-        if let Some(num) = &mv.matter.court_number {
-            left_items.push(LeftFileItem::Copyable {
-                text: format!("Docket #: {num}"),
-                value: num.clone(),
-            });
-        }
-        if let Some(ch) = &mv.matter.charge_summary {
-            left_items.push(LeftFileItem::Text(format!("Charges: {ch}")));
-        }
-        if let Some(offer_sum) = &mv.matter.offer_summary {
-            left_items.push(LeftFileItem::Text(format!("Offer terms: {offer_sum}")));
-        }
-        if mv.matter.evidence_case_id.is_none() {
-            left_items.push(LeftFileItem::CreateLinkedCaseBtn);
-        }
-
-        left_items.push(LeftFileItem::Header("Deadlines".to_owned()));
-        for dl in &mv.matter.deadlines {
-            left_items.push(LeftFileItem::Deadline {
-                id: dl.id.clone(),
-                text: format!("{} | {}", dl.due_date, dl.description),
-                satisfied: dl.satisfied,
-            });
-        }
-        left_items.push(LeftFileItem::AddDeadlineBtn);
-
-        left_items.push(LeftFileItem::Header("Court Settings".to_owned()));
-        for s in &mv.matter.settings {
-            let line = format!(
-                "{} {} | {}{}",
-                s.date,
-                s.time.as_deref().unwrap_or(""),
-                theme::pretty_enum(&s.appearance_type),
-                s.outcome
-                    .as_deref()
-                    .map_or(String::new(), |o| format!(" - {o}"))
-            );
-            left_items.push(LeftFileItem::Text(line));
-        }
-
-        let heights: Vec<i32> = left_items
+    /// The left half of the sheet: flags, coverage, and a block per matter.
+    fn draw_sheet_page(
+        &mut self,
+        ui: &mut Ui<'_>,
+        area: Rect,
+        workspace: &mut Workspace,
+        sheet: &ClientSheet,
+        selected_matter: &str,
+    ) -> MatterAction {
+        // Prose wraps to the panel: about six pixels a character at this
+        // size, less the column the row's button takes.
+        let room = (area.w - ui.px(76)) / ui.px(6).max(1);
+        let wrap = usize::try_from(room).unwrap_or(0).max(SHEET_WRAP_MIN);
+        let rows = sheet_rows(sheet, selected_matter, wrap);
+        let heights: Vec<i32> = rows
             .iter()
-            .map(|item| match item {
-                LeftFileItem::AddContactBtn
-                | LeftFileItem::AddDeadlineBtn
-                | LeftFileItem::CreateLinkedCaseBtn
-                | LeftFileItem::StatusCycle(_)
-                | LeftFileItem::Deadline { .. }
-                | LeftFileItem::Copyable { .. } => ui.px(28),
-                _ => ui.px(22),
+            .map(|row| match row {
+                SheetRow::Band(..) | SheetRow::MatterHead { .. } => ui.px(30),
+                SheetRow::Line(_) => ui.px(20),
+                _ => ui.px(26),
             })
             .collect();
 
-        let mut satisfy_dl = None;
-        let mut cycle_status = None;
-        let mut create_case = false;
-        let mut mark_contacted = false;
-        let mut copied = None;
+        let mut pending: Option<SheetCommand> = None;
+        ui.scroll_list(&mut self.file_left_scroll, area, &heights, |ui, i, r| {
+            if let Some(command) = draw_sheet_row(ui, r, &rows[i], wrap) {
+                pending = Some(command);
+            }
+        });
+        let Some(command) = pending else {
+            return MatterAction::None;
+        };
+        self.run_sheet_command(workspace, sheet, command)
+    }
 
-        ui.scroll_list(
-            &mut self.file_left_scroll,
-            left,
-            &heights,
-            |ui, i, r| match &left_items[i] {
-                LeftFileItem::Header(t) => ui.label(r, t, palette::INK, Align::Left),
-                LeftFileItem::Text(t) => {
-                    ui.label(
-                        r,
-                        &theme::truncate_chars(t, 56),
-                        palette::MUTED,
-                        Align::Left,
-                    );
-                }
-                LeftFileItem::Copyable { text, value } => {
-                    let c = hstack(r, ui.px(6), &[Length::FILL, Length::Px(ui.px(54))]);
-                    ui.label(c[0], text, palette::INK, Align::Left);
-                    if ui.button(c[1], "Copy") {
-                        theme::copy_text(value);
-                        copied = Some(format!("Copied {value}"));
-                    }
-                }
-                LeftFileItem::AddContactBtn => {
-                    let c = hstack(r, ui.px(6), &[Length::Flex(1.0), Length::Flex(1.0)]);
-                    if ui.button(c[0], "+ Add Contact") {
-                        action = MatterAction::AddContact {
-                            client_id: mv.client.id.clone(),
-                            client_name: mv.client.display_name.clone(),
-                        };
-                    }
-                    if ui.button(c[1], "Contacted Today") {
-                        mark_contacted = true;
-                    }
-                }
-                LeftFileItem::StatusCycle(cur_str) => {
-                    if ui.button(r, &format!("Status: {}", theme::pretty_enum(cur_str))) {
-                        let cur = MatterStatus::ALL
-                            .iter()
-                            .position(|s| s.as_str() == cur_str)
-                            .unwrap_or(0);
-                        cycle_status = Some(MatterStatus::ALL[(cur + 1) % MatterStatus::ALL.len()]);
-                    }
-                }
-                LeftFileItem::CreateLinkedCaseBtn => {
-                    if theme::btn(ui, r, "Link Discovery Case", body, primary) {
-                        create_case = true;
-                    }
-                }
-                LeftFileItem::Deadline {
-                    id,
-                    text,
-                    satisfied,
-                } => {
-                    let c = hstack(r, ui.px(6), &[Length::FILL, Length::Px(ui.px(62))]);
-                    let col = if *satisfied {
-                        palette::OK_TEXT
-                    } else {
-                        palette::INK
-                    };
-                    ui.label(c[0], &theme::truncate_chars(text, 44), col, Align::Left);
-                    if *satisfied {
-                        theme::status_badge(ui, c[1], "Done", BadgeTone::Ok);
-                    } else if ui.button(c[1], "Done") {
-                        satisfy_dl = Some(id.clone());
-                    }
-                }
-                LeftFileItem::AddDeadlineBtn => {
-                    if ui.button(r, "+ Add Deadline") {
-                        action = MatterAction::NewDeadline(mv.matter.id.clone());
-                    }
-                }
+    /// Carries out what a click on the sheet asked for.
+    ///
+    /// Anything that needs more than one value opens a dialog and is returned
+    /// as an action for the root shell; everything else is done here and
+    /// reported as a toast.
+    fn run_sheet_command(
+        &mut self,
+        workspace: &mut Workspace,
+        sheet: &ClientSheet,
+        command: SheetCommand,
+    ) -> MatterAction {
+        let done = |result: crate::gui::GuiResult<()>, said: &str| match result {
+            Ok(()) => MatterAction::Toast(said.to_owned()),
+            Err(err) => MatterAction::Toast(err.to_string()),
+        };
+        match command {
+            SheetCommand::Edit(target, current) => MatterAction::EditField { target, current },
+            SheetCommand::AddAlert => MatterAction::AddAlert(sheet.client.id.clone()),
+            SheetCommand::ClearAlert(id) => done(workspace.clear_alert(&id), "Alert cleared."),
+            SheetCommand::AddContact => MatterAction::AddContact {
+                client_id: sheet.client.id.clone(),
+                client_name: sheet.client.display_name.clone(),
             },
-        );
-
-        if let Some(id) = satisfy_dl {
-            let _ = workspace.satisfy_deadline(&id);
-            action = MatterAction::Toast("Deadline satisfied.".to_owned());
-        } else if let Some(st) = cycle_status {
-            let _ = workspace.update_matter_status(&mv.matter.id, st);
-            action = MatterAction::Toast(format!(
-                "Status set to {}.",
-                theme::pretty_enum(st.as_str())
-            ));
-        } else if create_case {
-            match workspace.open_and_link_case_for_matter(&mv.matter.id) {
-                Ok(_) => {
-                    action = MatterAction::Toast("Discovery case linked.".to_owned());
+            SheetCommand::Copy(value) => {
+                theme::copy_text(&value);
+                MatterAction::Toast(format!("Copied {value}"))
+            }
+            SheetCommand::OpenMatter(matter_id) => {
+                self.open_matter(workspace, &matter_id);
+                MatterAction::None
+            }
+            SheetCommand::CycleStatus(matter_id, next) => done(
+                workspace.update_matter_status(&matter_id, next).map(|_| ()),
+                &format!("Status set to {}.", theme::pretty_enum(next.as_str())),
+            ),
+            SheetCommand::Custody(matter_id, open_period) => MatterAction::CustodyPeriod {
+                matter_id,
+                open_period,
+            },
+            SheetCommand::OpenCitation(node_kind, node_id) => {
+                match self.jump_to_citation(workspace, &node_kind, &node_id) {
+                    Ok(()) => MatterAction::None,
+                    Err(why) => MatterAction::Toast(why),
                 }
-                Err(err) => action = MatterAction::Toast(err.to_string()),
             }
-        } else if mark_contacted {
-            let today = theme::today_date();
-            match workspace.record_client_contact(&mv.matter.id, &today) {
-                Ok(_) => action = MatterAction::Toast(format!("Contact logged ({today}).")),
-                Err(err) => action = MatterAction::Toast(err.to_string()),
+            SheetCommand::RemoveCitation(id) => {
+                done(workspace.remove_citation(&id), "Citation removed.")
             }
-        } else if let Some(msg) = copied {
-            action = MatterAction::Toast(msg);
+            SheetCommand::LinkCase(matter_id) => done(
+                workspace
+                    .open_and_link_case_for_matter(&matter_id)
+                    .map(|_| ()),
+                "Discovery case linked.",
+            ),
+            SheetCommand::FlagIssue => MatterAction::NewIssue,
+            SheetCommand::SatisfyDeadline(id) => {
+                done(workspace.satisfy_deadline(&id), "Deadline satisfied.")
+            }
+            SheetCommand::AddDeadline(matter_id) => MatterAction::NewDeadline(matter_id),
         }
+    }
 
-        // --- Right: Unified Chronological Notes Stream + Inline Composer ---
-        let nstack = vstack(
-            right,
-            ui.px(8),
+    /// Opens a cited passage in the Discovery tab, in the original.
+    fn jump_to_citation(
+        &mut self,
+        workspace: &Workspace,
+        node_kind: &str,
+        node_id: &str,
+    ) -> Result<(), String> {
+        let sources = workspace
+            .enrichment_sources()
+            .map_err(|err| err.to_string())?;
+        if node_kind == "source" {
+            let source = sources
+                .iter()
+                .find(|source| source.source_id == node_id)
+                .ok_or_else(|| "That original is not in this case.".to_owned())?;
+            self.selected_source_id = Some(source.source_id.clone());
+            self.selected_content_id = None;
+            self.search_results = None;
+            self.active_tab = 1;
+            return Ok(());
+        }
+        for source in &sources {
+            let Ok(passages) = workspace.source_passages(&source.source_id) else {
+                continue;
+            };
+            let Some(passage) = passages
+                .into_iter()
+                .find(|passage| passage.content_id == node_id)
+            else {
+                continue;
+            };
+            self.selected_source_id = Some(source.source_id.clone());
+            self.selected_content_id = Some(passage.content_id.clone());
+            self.search_results = None;
+            self.sync_preview_for_passage(workspace, &passage);
+            self.active_tab = 1;
+            return Ok(());
+        }
+        Err("That passage is not in this case.".to_owned())
+    }
+
+    /// The right half of the sheet: one line to add to the log, and the log.
+    fn draw_sheet_log(
+        &mut self,
+        ui: &mut Ui<'_>,
+        area: Rect,
+        workspace: &mut Workspace,
+        sheet: &ClientSheet,
+        selected_matter: &str,
+    ) -> MatterAction {
+        let mut action = MatterAction::None;
+        let body = ui.text_style(TextStyle::new(UI_FONT, 13.0));
+        let mono = ui.text_style(TextStyle::new(MONO_FONT, 11.0));
+        let neutral = theme::neutral_button();
+        let primary = theme::primary_button();
+        let gap = ui.px(6);
+
+        let entry_height = if self.log_is_long { 96 } else { 28 };
+        let rows = vstack(
+            area,
+            gap,
             &[
+                Length::Px(ui.px(entry_height)),
                 Length::Px(ui.px(26)),
-                Length::Px(ui.px(96)),
-                Length::Px(ui.px(28)),
+                Length::Px(ui.px(18)),
+                Length::Px(ui.px(26)),
                 Length::FILL,
             ],
         );
 
-        let frow = hstack(nstack[0], ui.px(8), &[Length::Px(ui.px(84)), Length::FILL]);
-        ui.label(frow[0], "Note", palette::INK, Align::Left);
+        // --- one line in, or a longer note when the line is not enough ---
+        let entry = hstack(
+            rows[0],
+            gap,
+            &[Length::FILL, Length::Px(ui.px(64)), Length::Px(ui.px(64))],
+        );
+        let enter = ui.input.keys().contains(&KeyInput::Enter);
+        let submit_key = if self.log_is_long {
+            ui.text_area(&mut self.log_long, entry[0], "A longer entry...", false);
+            // In a text area Enter is a line break, so a long entry saves on
+            // Ctrl+Enter — and only while the long form is the one showing.
+            enter && ui.input.modifiers().control
+        } else {
+            let (_, focused) = ui.text_field_input(&mut self.log_line, entry[0], false, false);
+            ui.paint_text_field(
+                &mut self.log_line,
+                entry[0],
+                "9/3 APT: Met with client at jail.",
+                focused,
+                false,
+            );
+            focused && enter
+        };
+        let toggle = if self.log_is_long { "Line" } else { "Long" };
+        let entry_button = vstack(entry[1], 0, &[Length::Px(ui.px(28)), Length::FILL])[0];
+        if theme::btn(ui, entry_button, toggle, body, neutral) {
+            // Carry the words across so switching form never loses them.
+            if self.log_is_long {
+                let text = self.log_long.text().replace('\n', " ");
+                self.log_line.set_text(text);
+            } else {
+                let text = self.log_line.text().to_owned();
+                self.log_long.set_text(text);
+            }
+            self.log_is_long = !self.log_is_long;
+        }
+        let log_button = vstack(entry[2], 0, &[Length::Px(ui.px(28)), Length::FILL])[0];
+        let submit = theme::btn(ui, log_button, "Log", body, primary) || submit_key;
+
+        // --- who it was with, and whether it is about one cause or all ---
+        let choose = hstack(rows[1], gap, &[Length::Flex(3.0), Length::Flex(2.0)]);
+        let kind_labels = NoteKind::LOGGED.map(NoteKind::code);
+        if let Some(i) = ui.segmented(choose[0], &kind_labels, self.log_kind_idx, mono, neutral, 2)
+        {
+            self.log_kind_idx = i;
+        }
         if let Some(i) = ui.segmented(
-            frow[1],
-            &["Matter", "Client"],
-            self.note_scope_idx,
+            choose[1],
+            &["All causes", "This cause"],
+            self.log_scope_idx,
             mono,
             neutral,
             2,
         ) {
-            self.note_scope_idx = i;
+            self.log_scope_idx = i;
         }
 
-        let ctrl_enter = ui.input.modifiers().control && ui.input.keys().contains(&KeyInput::Enter);
-        ui.text_area(&mut self.note_composer, nstack[1], "Write a note...", false);
-
-        let save_row = hstack(nstack[2], ui.px(6), &[Length::FILL, Length::Px(ui.px(110))]);
-        if let Some(i) = ui.segmented(
-            save_row[0],
-            &["All", "Client", "Matter", "Setting"],
-            self.note_filter,
-            mono,
-            neutral,
-            2,
-        ) {
-            self.note_filter = i;
-        }
-        if ctrl_enter || theme::btn(ui, save_row[1], "Save Note", body, primary) {
-            let text = self.note_composer.text().trim().to_owned();
-            if !text.is_empty() {
-                let (scope, subject_id) = if self.note_scope_idx == 1 {
-                    (NoteScope::Client, mv.client.id.clone())
+        // --- what the line will be saved as, before it is saved ---
+        let today = workspace
+            .office_today()
+            .unwrap_or_else(|_| theme::today_date());
+        let typed = if self.log_is_long {
+            self.log_long.text().to_owned()
+        } else {
+            self.log_line.text().to_owned()
+        };
+        let parsed = parse_log_line(&typed, &today);
+        let kind = parsed
+            .kind
+            .unwrap_or(NoteKind::LOGGED[self.log_kind_idx % NoteKind::LOGGED.len()]);
+        let about_one_cause = self.log_scope_idx == 1;
+        let preview = if parsed.body.is_empty() {
+            "A leading date (9/3) and code (APT:, COURT:, DPA:) are read from the line; both are optional."
+                .to_owned()
+        } else {
+            format!(
+                "Saves as {} | {} | {}",
+                parsed.occurred_on.as_deref().unwrap_or(&today),
+                kind.code(),
+                if about_one_cause {
+                    "this cause"
                 } else {
-                    (NoteScope::Matter, mv.matter.id.clone())
-                };
-                match workspace.write_office_note(&NoteDraft {
-                    scope,
-                    subject_id,
-                    body: text,
-                }) {
-                    Ok(_) => {
-                        self.note_composer.set_text("");
-                        action = MatterAction::Toast("Note saved.".to_owned());
-                    }
-                    Err(err) => action = MatterAction::Toast(err.to_string()),
+                    "all causes"
                 }
+            )
+        };
+        ui.label_styled(rows[2], &preview, mono, palette::MUTED, Align::Left);
+
+        if submit && !parsed.body.is_empty() {
+            match workspace.log_entry(&LogDraft {
+                client_id: sheet.client.id.clone(),
+                matter_id: about_one_cause.then(|| selected_matter.to_owned()),
+                kind,
+                occurred_on: parsed.occurred_on,
+                body: parsed.body,
+            }) {
+                Ok(_) => {
+                    self.log_line.set_text("");
+                    self.log_long.set_text("");
+                    action = MatterAction::Toast("Logged.".to_owned());
+                }
+                Err(err) => action = MatterAction::Toast(err.to_string()),
             }
         }
 
-        let filtered_notes: Vec<&crate::gui::UnifiedNote> = mv
-            .unified_notes
-            .iter()
-            .filter(|item| match self.note_filter {
-                1 => item.note.scope == "client",
-                2 => item.note.scope == "matter",
-                3 => item.note.scope == "appearance",
-                _ => true,
-            })
-            .collect();
+        // --- filter, and the printed page ---
+        let tools = hstack(rows[3], gap, &[Length::FILL, Length::Px(ui.px(104))]);
+        let mut filter_labels = vec!["All"];
+        filter_labels.extend(kind_labels);
+        if let Some(i) = ui.segmented(tools[0], &filter_labels, self.log_filter, mono, neutral, 2) {
+            self.log_filter = i;
+        }
+        if theme::btn(ui, tools[1], "Print Sheet", body, neutral) {
+            action = MatterAction::PrintSheet(sheet.client.id.clone());
+        }
 
-        if filtered_notes.is_empty() {
+        // --- the log, newest first ---
+        let wanted = self
+            .log_filter
+            .checked_sub(1)
+            .and_then(|index| NoteKind::LOGGED.get(index))
+            .map(|kind| kind.as_str());
+        let shown: Vec<&office_core::LogEntry> = sheet
+            .log
+            .iter()
+            .filter(|entry| wanted.is_none_or(|kind| entry.kind == kind))
+            .collect();
+        if shown.is_empty() {
             ui.label(
-                nstack[3].inset(ui.px(10)),
-                "No notes recorded yet for this filter.",
+                rows[4].inset(ui.px(10)),
+                "Nothing logged yet.",
                 palette::MUTED,
                 Align::Left,
             );
-        } else {
-            let nheights = vec![ui.px(54); filtered_notes.len()];
-            let mut revise_req = None;
-            ui.scroll_list(&mut self.notes_scroll, nstack[3], &nheights, |ui, i, r| {
-                let item = filtered_notes[i];
-                let card = ui.flat_panel(r.inset(ui.px(2)), 0xf8f7f3, palette::EDGE, false);
-                let crows = vstack(card, ui.px(2), &[Length::Px(ui.px(20)), Length::FILL]);
-                let head = hstack(
-                    crows[0],
-                    ui.px(6),
-                    &[Length::Px(ui.px(92)), Length::FILL, Length::Px(ui.px(60))],
-                );
-                theme::status_badge(ui, head[0], &item.scope_label, BadgeTone::Neutral);
-                let meta = format!(
-                    "{} | v{} | {}",
-                    item.note.author,
-                    item.note.version,
-                    item.note.created_at.chars().take(16).collect::<String>()
-                );
-                ui.label_styled(head[1], &meta, mono, palette::MUTED, Align::Left);
-                if ui.button(head[2], "Revise") {
-                    revise_req = Some((item.note.id.clone(), item.note.body.clone()));
-                }
-                ui.label(
-                    crows[1],
-                    &theme::truncate_chars(&item.note.body, 96),
-                    palette::INK,
-                    Align::Left,
-                );
-            });
-            if let Some((note_id, body)) = revise_req {
-                action = MatterAction::ReviseNote { note_id, body };
-            }
+            return action;
         }
 
+        let heights = vec![ui.px(56); shown.len()];
+        let mut revise = None;
+        ui.scroll_list(&mut self.notes_scroll, rows[4], &heights, |ui, i, r| {
+            let entry = shown[i];
+            let card = ui.flat_panel(r.inset(ui.px(2)), 0xf8f7f3, palette::EDGE, false);
+            let lines = vstack(card, ui.px(2), &[Length::Px(ui.px(20)), Length::FILL]);
+            let head = hstack(
+                lines[0],
+                ui.px(6),
+                &[
+                    Length::Px(ui.px(78)),
+                    Length::Px(ui.px(96)),
+                    Length::FILL,
+                    Length::Px(ui.px(60)),
+                ],
+            );
+            ui.label_styled(head[0], &entry.date, mono, palette::INK, Align::Left);
+            let tone = match entry.kind.as_str() {
+                "court" => BadgeTone::Warn,
+                "client" => BadgeTone::Ok,
+                _ => BadgeTone::Neutral,
+            };
+            theme::status_badge(ui, head[1], &entry.label, tone);
+            let about = if entry.matters.is_empty() {
+                "all causes".to_owned()
+            } else {
+                entry.matters.join(", ")
+            };
+            let meta = match &entry.note {
+                Some(note) => format!("{about} | {} | v{}", note.author, note.version),
+                None => format!("{about} | from the setting"),
+            };
+            ui.label_styled(
+                head[2],
+                &theme::truncate_chars(&meta, 64),
+                mono,
+                palette::MUTED,
+                Align::Left,
+            );
+            // A line read off a setting is corrected on the setting.
+            if let Some(note) = &entry.note
+                && ui.button(head[3], "Revise")
+            {
+                revise = Some((note.id.clone(), note.body.clone()));
+            }
+            ui.label(
+                lines[1],
+                &theme::truncate_chars(&entry.body, 110),
+                palette::INK,
+                Align::Left,
+            );
+        });
+        if let Some((note_id, body)) = revise {
+            action = MatterAction::ReviseNote { note_id, body };
+        }
         action
     }
 
@@ -1651,9 +1759,22 @@ impl MatterScreen {
                     Length::Px(ui.px(84)),
                     Length::Px(ui.px(68)),
                     Length::Px(ui.px(126)),
+                    Length::Px(ui.px(110)),
                     Length::FILL,
                 ],
             );
+            // Citing is not review: it points the sheet's facts at this passage
+            // and leaves the passage's own state exactly as it was.
+            if let Some(matter_id) = self.selected_matter_id.as_deref()
+                && theme::btn(ui, btns[4], "Cite on Sheet", body, neutral)
+            {
+                match workspace
+                    .cite_passage(matter_id, &NodeRef::new(NodeKind::Content, &p.content_id))
+                {
+                    Ok(_) => action = MatterAction::Toast("Cited on the client sheet.".to_owned()),
+                    Err(err) => action = MatterAction::Toast(err.to_string()),
+                }
+            }
             if theme::btn(ui, btns[0], "Reviewed", body, neutral) {
                 match workspace.review_content_in_context(
                     &p.content_id,
@@ -1695,7 +1816,7 @@ impl MatterScreen {
                     preview: p.text.clone(),
                 };
             }
-            if theme::btn(ui, btns[4], "+ Priv. Note", body, neutral) {
+            if theme::btn(ui, btns[5], "+ Priv. Note", body, neutral) {
                 match workspace.annotate_typed(
                     NodeRef::new(NodeKind::Content, &p.content_id),
                     &format!("Flagged for defense follow-up ({})", p.locator),
@@ -2039,22 +2160,570 @@ impl Default for MatterScreen {
     }
 }
 
-enum LeftFileItem {
-    Header(String),
-    Text(String),
-    Copyable {
-        text: String,
-        value: String,
+/// The fewest characters a sheet row is ever wrapped to.
+const SHEET_WRAP_MIN: usize = 28;
+
+/// The band colours of the page a defender keeps by hand: red for what must be
+/// seen first, blue for the note to whoever covers, violet for each cause.
+const BAND_FLAGS: u32 = 0xf8dcd4;
+const BAND_COVERAGE: u32 = 0xdbe8f4;
+const BAND_CAUSE: u32 = 0xe6e0ee;
+const BAND_CAUSE_SELECTED: u32 = 0xd3c8e6;
+
+/// One row of the sheet's left half.
+enum SheetRow {
+    /// A coloured section heading.
+    Band(String, u32),
+    /// A continuation or read-only line.
+    Line(String),
+    /// A labelled value that is edited in place. `None` is "not recorded".
+    Field {
+        label: &'static str,
+        shown: String,
+        current: String,
+        target: SheetField,
     },
-    AddContactBtn,
-    StatusCycle(String),
-    CreateLinkedCaseBtn,
+    /// One live alert, with the way to clear it.
+    Alert { id: String, text: String },
+    /// Where a new alert or contact is added.
+    AddAlertOrContact,
+    /// A contact value worth copying.
+    Copyable { text: String, value: String },
+    /// A cause number's heading: status, and a way to make it the open one.
+    MatterHead {
+        matter_id: String,
+        title: String,
+        status: String,
+        selected: bool,
+    },
+    /// Credit for time held, and the way to record a period or a release.
+    Credit {
+        matter_id: String,
+        line: String,
+        open_period: Option<(String, String)>,
+    },
+    /// A passage cited under the facts.
+    Citation {
+        id: String,
+        line: String,
+        node_kind: String,
+        node_id: String,
+        broken: bool,
+        can_open: bool,
+    },
+    /// What discovery the cause holds, or the way to link a case to it.
+    Discovery {
+        matter_id: String,
+        line: String,
+        can_link: bool,
+    },
+    /// Issues flagged on the linked case. Privileged.
+    Issues { line: String, can_flag: bool },
+    /// Something owed on the cause.
     Deadline {
         id: String,
         text: String,
         satisfied: bool,
     },
-    AddDeadlineBtn,
+    /// Where a deadline is added to a cause.
+    AddDeadline(String),
+}
+
+/// What a click on a sheet row asks for.
+enum SheetCommand {
+    Edit(SheetField, String),
+    AddAlert,
+    ClearAlert(String),
+    AddContact,
+    Copy(String),
+    OpenMatter(String),
+    CycleStatus(String, MatterStatus),
+    Custody(String, Option<(String, String)>),
+    OpenCitation(String, String),
+    RemoveCitation(String),
+    LinkCase(String),
+    FlagIssue,
+    SatisfyDeadline(String),
+    AddDeadline(String),
+}
+
+/// Lays the sheet out as rows, top to bottom, the way the page reads.
+fn sheet_rows(sheet: &ClientSheet, selected_matter: &str, wrap: usize) -> Vec<SheetRow> {
+    let client = &sheet.client;
+    let mut rows = Vec::new();
+
+    rows.push(SheetRow::Band(
+        format!("ATTORNEY WORK PRODUCT  |  {}", client.display_name),
+        BAND_FLAGS,
+    ));
+    for alert in &client.alerts {
+        rows.push(SheetRow::Alert {
+            id: alert.id.clone(),
+            text: alert.text.clone(),
+        });
+    }
+    for field in [
+        ClientField::Uncharged,
+        ClientField::Location,
+        ClientField::History,
+    ] {
+        let value = match field {
+            ClientField::Uncharged => &client.uncharged,
+            ClientField::Location => &client.location,
+            _ => &client.history,
+        };
+        push_field(
+            &mut rows,
+            SheetField::Client(client.id.clone(), field),
+            value.as_deref(),
+            wrap,
+        );
+    }
+    for contact in &client.contacts {
+        rows.push(SheetRow::Copyable {
+            text: format!("{}: {}", theme::pretty_enum(&contact.kind), contact.value),
+            value: contact.value.clone(),
+        });
+    }
+    rows.push(SheetRow::AddAlertOrContact);
+
+    rows.push(SheetRow::Band(
+        "DISPOSITION / COVERAGE NOTES".to_owned(),
+        BAND_COVERAGE,
+    ));
+    push_field(
+        &mut rows,
+        SheetField::Coverage(client.id.clone()),
+        sheet.coverage.as_ref().map(|note| note.body.as_str()),
+        wrap,
+    );
+
+    for block in &sheet.matters {
+        push_matter(&mut rows, block, block.matter.id == selected_matter, wrap);
+    }
+    rows
+}
+
+/// One cause number's block.
+fn push_matter(rows: &mut Vec<SheetRow>, block: &SheetMatter, selected: bool, wrap: usize) {
+    let matter = &block.matter;
+    let number = matter.court_number.as_deref().unwrap_or(&matter.caption);
+    let title = match matter.charge_summary.as_deref() {
+        Some(charges) => format!("CASE: {number} ({charges})"),
+        None => format!("CASE: {number}"),
+    };
+    rows.push(SheetRow::MatterHead {
+        matter_id: matter.id.clone(),
+        title,
+        status: matter.status.clone(),
+        selected,
+    });
+    let field = |which| SheetField::Matter(matter.id.clone(), which);
+    push_field(rows, field(MatterField::Bond), matter.bond.as_deref(), wrap);
+    rows.push(SheetRow::Credit {
+        matter_id: matter.id.clone(),
+        line: block
+            .credit
+            .clone()
+            .unwrap_or_else(|| "no custody period recorded".to_owned()),
+        open_period: matter
+            .custody_periods
+            .iter()
+            .find(|period| period.ended_on.is_none())
+            .map(|period| (period.id.clone(), period.began_on.clone())),
+    });
+    push_field(
+        rows,
+        field(MatterField::FactsSummary),
+        matter.facts_summary.as_deref(),
+        wrap,
+    );
+    for citation in &block.citations {
+        rows.push(SheetRow::Citation {
+            id: citation.id.clone(),
+            line: citation.line(),
+            node_kind: citation.node_kind.clone(),
+            node_id: citation.node_id.clone(),
+            broken: citation.state == SheetCitationState::Broken,
+            can_open: selected,
+        });
+    }
+    match &block.evidence {
+        SheetEvidence::NotLinked => rows.push(SheetRow::Discovery {
+            matter_id: matter.id.clone(),
+            line: "no discovery case linked".to_owned(),
+            can_link: true,
+        }),
+        SheetEvidence::CaseNotFound { evidence_case_id } => rows.push(SheetRow::Discovery {
+            matter_id: matter.id.clone(),
+            line: format!("case {evidence_case_id} is linked but not found"),
+            can_link: false,
+        }),
+        SheetEvidence::Linked {
+            discovery, issues, ..
+        } => {
+            let mut discovery = wrapped(&discovery.line(), wrap.saturating_sub(11));
+            rows.push(SheetRow::Discovery {
+                matter_id: matter.id.clone(),
+                line: first_line(&mut discovery),
+                can_link: false,
+            });
+            rows.extend(discovery.into_iter().map(SheetRow::Line));
+
+            let titles: Vec<&str> = issues.iter().map(|issue| issue.title.as_str()).collect();
+            let flagged = if titles.is_empty() {
+                "none flagged".to_owned()
+            } else {
+                titles.join("; ")
+            };
+            let mut flagged = wrapped(&flagged, wrap.saturating_sub(18));
+            rows.push(SheetRow::Issues {
+                line: first_line(&mut flagged),
+                // An issue is written on the open case, so it is flagged from
+                // the cause that is open.
+                can_flag: selected,
+            });
+            rows.extend(flagged.into_iter().map(SheetRow::Line));
+        }
+    }
+    if matter.offer_summary.is_some() || matter.offer_state != "none" {
+        push_field(
+            rows,
+            field(MatterField::OfferSummary),
+            matter.offer_summary.as_deref(),
+            wrap,
+        );
+    }
+    push_field(
+        rows,
+        field(MatterField::Disposition),
+        matter.disposition.as_deref(),
+        wrap,
+    );
+    if matter.disposition.is_some() || matter.disposed_on.is_some() {
+        push_field(
+            rows,
+            field(MatterField::DisposedOn),
+            matter.disposed_on.as_deref(),
+            wrap,
+        );
+    }
+    for deadline in &matter.deadlines {
+        rows.push(SheetRow::Deadline {
+            id: deadline.id.clone(),
+            text: format!("Due {} | {}", deadline.due_date, deadline.description),
+            satisfied: deadline.satisfied,
+        });
+    }
+    rows.push(SheetRow::AddDeadline(matter.id.clone()));
+    for setting in &matter.settings {
+        let outcome = setting
+            .outcome
+            .as_deref()
+            .map_or(String::new(), |outcome| format!(" - {outcome}"));
+        rows.push(SheetRow::Line(format!(
+            "{} {} | {}{outcome}",
+            setting.date,
+            setting.time.as_deref().unwrap_or(""),
+            theme::pretty_enum(&setting.appearance_type)
+        )));
+    }
+}
+
+/// A field row, and as many continuation lines as its prose needs.
+///
+/// A field nobody has written shows as not recorded rather than as blank: the
+/// absence is information, and it is still one click to fill in.
+fn push_field(rows: &mut Vec<SheetRow>, target: SheetField, value: Option<&str>, wrap: usize) {
+    // The band above the coverage note already names it.
+    let label = if matches!(target, SheetField::Coverage(_)) {
+        "Note"
+    } else {
+        target.label()
+    };
+    let mut lines = wrapped(value.unwrap_or(""), wrap.saturating_sub(label.len() + 2));
+    let first = if lines.is_empty() {
+        "not recorded".to_owned()
+    } else {
+        lines.remove(0)
+    };
+    rows.push(SheetRow::Field {
+        label,
+        shown: first,
+        current: value.unwrap_or("").to_owned(),
+        target,
+    });
+    // The remainder wraps at the full width; rejoin and re-wrap so the first
+    // line's narrower measure does not ragged the rest.
+    let rest = lines.join(" ");
+    rows.extend(wrapped(&rest, wrap + 8).into_iter().map(SheetRow::Line));
+}
+
+/// Takes the first of some wrapped lines, leaving the continuation behind.
+fn first_line(lines: &mut Vec<String>) -> String {
+    if lines.is_empty() {
+        String::new()
+    } else {
+        lines.remove(0)
+    }
+}
+
+/// Breaks prose into lines of at most `width` characters, at word boundaries.
+fn wrapped(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(12);
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let needed = line.chars().count() + usize::from(!line.is_empty()) + word.chars().count();
+        if needed > width && !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// Paints one sheet row and reports what was clicked on it, if anything.
+fn draw_sheet_row(ui: &mut Ui<'_>, r: Rect, row: &SheetRow, wrap: usize) -> Option<SheetCommand> {
+    let small = ui.px(58);
+    let gap = ui.px(6);
+    match row {
+        SheetRow::Band(title, fill) => {
+            let band = ui.flat_panel(r.inset(ui.px(1)), *fill, palette::EDGE, false);
+            ui.label(band, title, palette::INK, Align::Left);
+            None
+        }
+        SheetRow::Line(text) => {
+            ui.label(r, text, palette::MUTED, Align::Left);
+            None
+        }
+        SheetRow::Field {
+            label,
+            shown,
+            current,
+            target,
+        } => {
+            let cols = hstack(r, gap, &[Length::FILL, Length::Px(small)]);
+            let colour = if current.is_empty() {
+                palette::MUTED
+            } else {
+                palette::INK
+            };
+            ui.label(cols[0], &format!("{label}: {shown}"), colour, Align::Left);
+            ui.button(cols[1], "Edit")
+                .then(|| SheetCommand::Edit(target.clone(), current.clone()))
+        }
+        SheetRow::Alert { id, text } => {
+            let cols = hstack(r, gap, &[Length::FILL, Length::Px(small)]);
+            theme::status_badge(ui, cols[0], text, BadgeTone::Danger);
+            ui.button(cols[1], "Clear")
+                .then(|| SheetCommand::ClearAlert(id.clone()))
+        }
+        SheetRow::AddAlertOrContact => {
+            let cols = hstack(r, gap, &[Length::Flex(1.0), Length::Flex(1.0)]);
+            if ui.button(cols[0], "+ Alert") {
+                return Some(SheetCommand::AddAlert);
+            }
+            ui.button(cols[1], "+ Contact")
+                .then_some(SheetCommand::AddContact)
+        }
+        SheetRow::Copyable { text, value } => {
+            let cols = hstack(r, gap, &[Length::FILL, Length::Px(small)]);
+            ui.label(cols[0], text, palette::INK, Align::Left);
+            ui.button(cols[1], "Copy")
+                .then(|| SheetCommand::Copy(value.clone()))
+        }
+        SheetRow::MatterHead {
+            matter_id,
+            title,
+            status,
+            selected,
+        } => {
+            let fill = if *selected {
+                BAND_CAUSE_SELECTED
+            } else {
+                BAND_CAUSE
+            };
+            let band = ui.flat_panel(r.inset(ui.px(1)), fill, palette::EDGE, false);
+            let cols = hstack(
+                band,
+                gap,
+                &[Length::FILL, Length::Px(ui.px(150)), Length::Px(ui.px(66))],
+            );
+            ui.label(
+                cols[0],
+                &theme::truncate_chars(title, wrap.saturating_sub(20)),
+                palette::INK,
+                Align::Left,
+            );
+            if ui.button(cols[1], &format!("Status: {}", theme::pretty_enum(status))) {
+                let at = MatterStatus::ALL
+                    .iter()
+                    .position(|known| known.as_str() == status)
+                    .unwrap_or(0);
+                let next = MatterStatus::ALL[(at + 1) % MatterStatus::ALL.len()];
+                return Some(SheetCommand::CycleStatus(matter_id.clone(), next));
+            }
+            if *selected {
+                theme::status_badge(ui, cols[2], "Current", BadgeTone::Ok);
+                return None;
+            }
+            ui.button(cols[2], "Switch")
+                .then(|| SheetCommand::OpenMatter(matter_id.clone()))
+        }
+        SheetRow::Credit {
+            matter_id,
+            line,
+            open_period,
+        } => {
+            let cols = hstack(r, gap, &[Length::FILL, Length::Px(ui.px(84))]);
+            ui.label(
+                cols[0],
+                &format!("Credit: {line}"),
+                palette::INK,
+                Align::Left,
+            );
+            let caption = if open_period.is_some() {
+                "Released"
+            } else {
+                "+ Period"
+            };
+            ui.button(cols[1], caption)
+                .then(|| SheetCommand::Custody(matter_id.clone(), open_period.clone()))
+        }
+        SheetRow::Citation {
+            id,
+            line,
+            node_kind,
+            node_id,
+            broken,
+            can_open,
+        } => {
+            let cols = hstack(
+                r,
+                gap,
+                &[Length::FILL, Length::Px(small), Length::Px(ui.px(30))],
+            );
+            let colour = if *broken {
+                palette::DANGER_TEXT
+            } else {
+                palette::ACCENT
+            };
+            ui.label(
+                cols[0],
+                &format!(
+                    "Cited: {}",
+                    theme::truncate_chars(line, wrap.saturating_sub(12))
+                ),
+                colour,
+                Align::Left,
+            );
+            if !*broken && *can_open && ui.button(cols[1], "Open") {
+                return Some(SheetCommand::OpenCitation(
+                    node_kind.clone(),
+                    node_id.clone(),
+                ));
+            }
+            ui.button(cols[2], "x")
+                .then(|| SheetCommand::RemoveCitation(id.clone()))
+        }
+        SheetRow::Discovery {
+            matter_id,
+            line,
+            can_link,
+        } => {
+            if !*can_link {
+                ui.label(
+                    r,
+                    &format!("Discovery: {}", theme::truncate_chars(line, wrap)),
+                    palette::INK,
+                    Align::Left,
+                );
+                return None;
+            }
+            let cols = hstack(r, gap, &[Length::FILL, Length::Px(ui.px(84))]);
+            ui.label(
+                cols[0],
+                &format!("Discovery: {line}"),
+                palette::MUTED,
+                Align::Left,
+            );
+            ui.button(cols[1], "Link Case")
+                .then(|| SheetCommand::LinkCase(matter_id.clone()))
+        }
+        SheetRow::Issues { line, can_flag } => {
+            if !*can_flag {
+                ui.label(
+                    r,
+                    &format!("Issues: {}", theme::truncate_chars(line, wrap)),
+                    palette::INK,
+                    Align::Left,
+                );
+                return None;
+            }
+            let cols = hstack(r, gap, &[Length::FILL, Length::Px(ui.px(84))]);
+            ui.label(
+                cols[0],
+                &format!(
+                    "Issues: {}",
+                    theme::truncate_chars(line, wrap.saturating_sub(10))
+                ),
+                palette::INK,
+                Align::Left,
+            );
+            ui.button(cols[1], "+ Flag")
+                .then_some(SheetCommand::FlagIssue)
+        }
+        SheetRow::Deadline {
+            id,
+            text,
+            satisfied,
+        } => {
+            let cols = hstack(r, gap, &[Length::FILL, Length::Px(small)]);
+            let colour = if *satisfied {
+                palette::OK_TEXT
+            } else {
+                palette::INK
+            };
+            ui.label(
+                cols[0],
+                &theme::truncate_chars(text, 50),
+                colour,
+                Align::Left,
+            );
+            if *satisfied {
+                theme::status_badge(ui, cols[1], "Done", BadgeTone::Ok);
+                return None;
+            }
+            ui.button(cols[1], "Done")
+                .then(|| SheetCommand::SatisfyDeadline(id.clone()))
+        }
+        SheetRow::AddDeadline(matter_id) => {
+            let cols = hstack(r, gap, &[Length::Px(ui.px(120)), Length::FILL]);
+            ui.button(cols[0], "+ Deadline")
+                .then(|| SheetCommand::AddDeadline(matter_id.clone()))
+        }
+    }
+}
+
+/// Writes the client's sheet to a temporary file and opens it for printing.
+///
+/// The page is work product and is written beside the privileged work-file
+/// export, in the same place and for the same reason: so it can be printed.
+pub fn open_printable_sheet(workspace: &Workspace, client_id: &str) -> Result<PathBuf, String> {
+    let html = workspace
+        .client_sheet_html(client_id)
+        .map_err(|err| err.to_string())?;
+    let path = std::env::temp_dir().join(format!("gideon-sheet-{client_id}.html"));
+    std::fs::write(&path, html).map_err(|err| err.to_string())?;
+    theme::open_external(&path).map_err(|err| err.to_string())?;
+    Ok(path)
 }
 
 /// Writes an HTML export to a temporary file and opens it in the system browser

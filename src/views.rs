@@ -338,6 +338,22 @@ pub struct ElementCoverage {
     pub excluded: Vec<String>,
 }
 
+/// One passage or one original, found by identifier.
+///
+/// What a pointer held outside the kernel resolves to: the original's name,
+/// the exact locator when the record is a passage, and where review stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LocatedRecord {
+    /// Original source name.
+    pub source: String,
+    /// Exact locator in the original; absent when the record is the original.
+    pub locator: Option<String>,
+    /// The extracted text of a passage; absent for an original.
+    pub text: Option<String>,
+    /// Human review state of the record.
+    pub review_state: String,
+}
+
 /// One excerpt matching a search, with the original it came from.
 ///
 /// A hit is a place to look, never a finding. It carries the exact locator so

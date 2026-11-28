@@ -37,6 +37,8 @@ fn the_only_way_to_change_a_note_is_to_write_another_version() {
                 matter_id: None,
                 appearance_id: None,
                 body: "Reachable after 14:00; new number as of this week.".to_owned(),
+                kind: None,
+                occurred_on: None,
                 author_user_id: author,
             },
         )
@@ -110,6 +112,8 @@ fn an_already_superseded_note_cannot_be_revised_again() {
                 matter_id: Some("matter-rivera-1".to_owned()),
                 appearance_id: None,
                 body: "A second fork of the same version.".to_owned(),
+                kind: None,
+                occurred_on: None,
                 author_user_id: author,
             },
         )
@@ -137,6 +141,8 @@ fn a_second_author_cannot_alter_the_first_authors_note() {
                 matter_id: Some("matter-rivera-1".to_owned()),
                 appearance_id: None,
                 body: "Spoke to the supervisor; she will testify.".to_owned(),
+                kind: None,
+                occurred_on: None,
                 author_user_id: colleague,
             },
         )
@@ -188,6 +194,8 @@ fn a_note_belongs_to_exactly_one_of_client_matter_or_appearance() {
                 matter_id: matter.map(str::to_owned),
                 appearance_id: appearance.map(str::to_owned),
                 body: "Filed under what, exactly?".to_owned(),
+                kind: None,
+                occurred_on: None,
                 author_user_id: author.clone(),
             })
             .expect_err("an ambiguous scope must be refused");
@@ -274,6 +282,8 @@ fn a_note_must_say_something_and_name_a_real_author() {
             matter_id: None,
             appearance_id: None,
             body: "   ".to_owned(),
+            kind: None,
+            occurred_on: None,
             author_user_id: author,
         })
         .expect_err("an empty note must be refused");
@@ -286,6 +296,8 @@ fn a_note_must_say_something_and_name_a_real_author() {
             matter_id: None,
             appearance_id: None,
             body: "Written by nobody in particular.".to_owned(),
+            kind: None,
+            occurred_on: None,
             author_user_id: "user-who-does-not-exist".to_owned(),
         })
         .expect_err("an unknown author must be refused");

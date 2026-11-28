@@ -91,9 +91,8 @@ Data flow: `NormalizedBatch` (ingest) → SQLite (store) → read-model structs 
   disputes, and analyzer gaps ordered by whether they touch a charge. Rule 35 governs it — report
   structure, never a verdict — and `nothing_in_the_standing_view_scores_the_case` enforces it by
   serializing the view and failing on scoring vocabulary. `SearchHit` carries the exact locator
-  and what the case has already tied the passage to. These read models are the stable contract for
-  the planned Windows-only WinSafe GUI, which will consume Rust read models rather than SQL. No
-  cross-platform GUI is planned.
+  and what the case has already tied the passage to. These read models are the stable contract the
+  desktop shell consumes; a frontend reads Rust read models, never SQL.
 - `src/fixture.rs` — hand-authored `DemoFixture` cases seeded from raw SQL (`fixtures/*.sql` for
   hit-and-run, inline SQL for vehicle-stop). Seeding is transactional and idempotent. The
   fixtures deliberately encode clock disagreement, a superseding report, conflicting witness
@@ -108,8 +107,8 @@ The graph is node tables (`sources`, `source_segments`, `content`, `entities`, `
 
 A sibling of the kernel, never a layer inside it. `office-core/` is a separate workspace member
 with its own `office.sqlite` beside `evidence.sqlite`: `users`, `clients`, `matters`, `courts`,
-`appearances`, `deadlines`, `notes`, `client_evidence_links`, and an FTS5 office search over a
-`search_documents` shadow table. It repeats the kernel's store discipline exactly — `STRICT`
+`appearances`, `deadlines`, `notes`, `client_alerts`, `custody_periods`, `matter_citations`,
+`client_evidence_links`, and an FTS5 office search over a `search_documents` shadow table. It repeats the kernel's store discipline exactly — `STRICT`
 tables, numbered idempotent migrations behind a `SCHEMA_VERSION`/`PRAGMA user_version` stamp,
 `prepare_cached` on every query, enums whose `as_str` is mirrored by a `CHECK(... IN (...))`.
 Dates are TEXT `YYYY-MM-DD` with a hand-rolled `civil_date` module (no date crate); business
@@ -133,25 +132,36 @@ dates are local, audit timestamps UTC.
   `write_office_note`; every write is attributed to the session's `ActingUser`, set once via
   `set_acting_user` (`user_named` underneath), and `client_duplicates` is the advisory
   conservative-identity check the client form asks before writing.
-- `src/gui/winsafe.rs` — the pane switch is **two buttons plus `ShowWindow` over two control
-  groups**, not a `gui::Tab`: a tab page is repositioned only on `TCN::SELCHANGE` and fixing that
-  needs an unsafe `SendMessage(tcm::AdjustRect)`, which `unsafe_code = "forbid"` blocks. Every Alt
-  letter is claimed, so the pane switch, the Court commands, and the Office entry row carry
-  `Ctrl+Shift` chords only (`OFFICE_COMMANDS`: Acting As `A`, New Client `L`, New Matter `M`,
-  New Setting `H`, New Deadline `D`, New Note `J`, id block `0x0260`);
-  `every_command_has_its_own_accelerator` and `every_chord_reaches_its_own_virtual_key` keep the
-  namespaces unambiguous, and a new Office control must be listed in `office_windows()` or it
-  bleeds through the Court pane. Entry dialogs are keyboard-first: tab order is creation order,
-  vocabulary combos quick-select by first letter, and the generalized `enter_submits` accepts
-  Enter from edits, combos, and list boxes. `paint_chrome` skips invisible controls.
+- `src/sheet.rs` — `ClientSheet`, built by `OfficeDesk::client_sheet`: one person's whole file
+  (flags, coverage note, a `SheetMatter` per cause, the case log). The office supplies almost all
+  of it; the kernel supplies three things, each its own way: a counted `DiscoveryLine`, citations
+  resolved through `Store::located` (a missing one is `SheetCitationState::Broken`, never
+  dropped), and `IssueFlag` titles. **The sheet is work product** — it may show an issue title, a
+  docket row and `MatterView` may not, and nothing it reads is written back to the office.
+- The case log is `notes` with an optional `kind` (`NoteKind`) and `occurred_on`;
+  `OfficeStore::client_log` orders by when it happened and derives court lines from a setting's
+  outcome instead of copying them. A `Client`-kind line raises `last_contact_on`. Sheet fields
+  are corrected one at a time through `set_client_field`/`set_matter_field` (`ClientField`,
+  `MatterField`); a blank value clears, and nothing on the sheet is mandatory. Credit is the sum
+  of `custody_periods`, actual days only. `parse_log_line` reads the leading date and `CODE:` a
+  defender types (`9/3 APT: …`) and guesses nothing from the prose.
+- `src/gui/liminal/` — the desktop shell (`gideon-desktop`, feature `gui-liminal`) on
+  `liminalkit`, software-rendered and immediate-mode: `court.rs` (Today), `matter.rs` (caseload
+  and the four-tab workspace, whose first tab is the Client Sheet), `dialogs.rs` (every modal),
+  `sweep.rs`. A screen returns an action enum each frame and the root shell in `mod.rs` opens
+  dialogs; in-place sheet edits all go through one `EditField` modal keyed by `SheetField`.
+  Because it is software-rendered, a tab can be drawn into a `WindowBuffer` with no window:
+  `tests/sheet_render.rs` does, and `GIDEON_RENDER_OUT=<png>` keeps the frame to look at.
 - CLI: `evidence office <subcommand>`, with a global `--office-database` defaulting to
   `office.sqlite` beside `--database`. Office commands are dispatched **before** `Store::open`, so
   an office with no discovery yet still has a docket.
 
-Office-layer invariants are domain rules 39–44: kernel stays clean; two databases and no foreign
+Office-layer invariants are domain rules 39–49: kernel stays clean; two databases and no foreign
 key; privileged material unreachable rather than filtered; identity across the boundary is a named
 person's decision; notes are append-only with immutable authorship; operational time is not
-evidentiary time.
+evidentiary time; a log entry keeps when it happened beside when it was written; alerts are a
+person's words, cleared not deleted; credit is actual days only; a citation is a pointer shown as
+broken when it does not resolve; the client sheet is work product.
 
 ### Invariants that constrain almost every change
 

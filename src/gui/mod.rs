@@ -11,33 +11,36 @@ use std::path::{Path, PathBuf};
 
 use evidence_adapter_protocol::{AdapterJobRequest, AdapterResultManifest};
 use office_core::{
-    AppearanceType, COMMON_LANGUAGES, CivilDate, ClientProfile, ContactKind, CustodyState,
-    DeadlineOrigin, DeadlineRow, MatterProfile, MatterStatus, NoteEntry, NoteScope, OfferState,
-    OfficeFixture, OfficeSearchHit, PossiblePerson, ProposedAppearance, ProposedClient,
-    ProposedClientContact, ProposedCourt, ProposedDeadline, ProposedMatter, ProposedNote, Sex,
-    UpcomingDeadlines,
+    AppearanceType, COMMON_LANGUAGES, CivilDate, ClientField, ClientProfile, ContactKind,
+    CustodyState, DeadlineOrigin, DeadlineRow, MatterField, MatterProfile, MatterStatus, NoteEntry,
+    NoteKind, NoteScope, OfferState, OfficeFixture, OfficeSearchHit, PossiblePerson,
+    ProposedAppearance, ProposedClient, ProposedClientContact, ProposedCourt, ProposedDeadline,
+    ProposedMatter, ProposedNote, Sex, UpcomingDeadlines,
 };
 use serde::Serialize;
 
 use crate::{
-    AdvocacyKind, AuthoredCharge, AuthoredElementMapping, AuthoredEntity, AuthoredLink,
-    AuthoredProposition, CaseDigest, CaseId, CaseStanding, CollationEntry, CollationIndex,
-    ContentForm, ContentInterpretation, CourtDocket, CrossCaseEntityMatch, DemoFixture,
-    DiarizationReadiness, DiarizeCandidateRow, DiscoveryDropPlan, DiscoveryItem, DocketRow,
-    DropIntakeOutcome, EdgeKind, ElementAssessment, ElementRow, EnrichmentField, EnrichmentPassage,
-    EnrichmentSession, EnrichmentSource, EnrichmentValue, EntityCandidate, EntityKind,
-    ExportAudience, IntakeArtifact, IntakeJob, InterpretationBatch, InterpretationTarget,
-    IssueWorkspace, KeyframeHit, Materiality, NewIntakeJob, NodeKind, NodeRef, NormalizedBatch,
-    OfficeDesk, OpenedProduction, Overview, PendingInput, PerceptionBasis, PreviewDescriptor,
-    ProductionArrivalSummary, ProposedAdvocacyItem, ProposedAnnotation, ProposedBrief,
-    ProposedCase, ProposedCharge, ProposedContentGroup, ProposedElementMapping, ProposedEntity,
-    ProposedInterpretation, ProposedLink, ProposedOccurrence, ProposedProduction,
-    ProposedProposition, ProposedSourceProfile, PropositionPacket, ReviewDecision, ReviewEvent,
-    ReviewQueueItem, ReviewState, ReviewTarget, SearchHit, SourceAlignmentSummary, SourceLocation,
-    SourceProfile, Store, SuggestionKind, SyncCandidateRow, TemporalStance, TimeEntry,
-    TimelineEntry, VisualIndexCandidate, VisualReadiness, VisualSearchHit, WitnessStatement,
-    WorkProductVersion, enqueue_audio_diarize_job, enqueue_source_processing,
-    enqueue_video_embed_job, enqueue_video_sync_job, ingest_drop_plan, ingest_drop_plan_with_ocr,
+    AcousticEventCandidateRow, AcousticReadiness, AdvocacyKind, AuthoredCharge,
+    AuthoredElementMapping, AuthoredEntity, AuthoredLink, AuthoredProposition, CaptionCandidateRow,
+    CaptionReadiness, CaseDigest, CaseId, CaseStanding, ClientSheet, CollationEntry,
+    CollationIndex, ContentForm, ContentInterpretation, CourtDocket, CrossCaseEntityMatch,
+    DemoFixture, DiarizationReadiness, DiarizeCandidateRow, DiscoveryDropPlan, DiscoveryItem,
+    DocketRow, DropIntakeOutcome, EdgeKind, ElementAssessment, ElementRow, EnrichmentField,
+    EnrichmentPassage, EnrichmentSession, EnrichmentSource, EnrichmentValue, EntityCandidate,
+    EntityKind, ExportAudience, IntakeArtifact, IntakeJob, InterpretationBatch,
+    InterpretationTarget, IssueWorkspace, KeyframeHit, Materiality, NewIntakeJob, NodeKind,
+    NodeRef, NormalizedBatch, OcrReadiness, OfficeDesk, OpenedProduction, Overview, PendingInput,
+    PerceptionBasis, PreviewDescriptor, ProductionArrivalSummary, ProposedAdvocacyItem,
+    ProposedAnnotation, ProposedBrief, ProposedCase, ProposedCharge, ProposedContentGroup,
+    ProposedElementMapping, ProposedEntity, ProposedInterpretation, ProposedLink,
+    ProposedOccurrence, ProposedProduction, ProposedProposition, ProposedSourceProfile,
+    PropositionPacket, ReviewDecision, ReviewEvent, ReviewQueueItem, ReviewState, ReviewTarget,
+    SceneOcrCandidateRow, SearchHit, SourceAlignmentSummary, SourceLocation, SourceProfile, Store,
+    SuggestionKind, SyncCandidateRow, TemporalStance, TimeEntry, TimelineEntry,
+    VisualIndexCandidate, VisualReadiness, VisualSearchHit, WitnessStatement, WorkProductVersion,
+    enqueue_audio_diarize_job, enqueue_audio_events_job, enqueue_source_processing,
+    enqueue_video_caption_job, enqueue_video_embed_job, enqueue_video_scene_ocr_job,
+    enqueue_video_sync_job, ingest_drop_plan, ingest_drop_plan_with_ocr,
     ingest_drop_plan_with_profiles, intake_artifacts_root, render_disclosable_html,
     render_work_file_html, scan_discovery_paths,
 };
@@ -1333,13 +1336,15 @@ impl Workspace {
             .matters()?
             .into_iter()
             .map(|matter| {
+                // The person first: a defender looks for a client, and two
+                // causes of one client then sit together in the list.
                 let label = match (&matter.court_number, &matter.evidence_case_id) {
                     (Some(number), Some(_)) => format!("{number} — {}", matter.caption),
                     (Some(number), None) => format!("{number} — {} (no case)", matter.caption),
                     (None, Some(_)) => matter.caption.clone(),
                     (None, None) => format!("{} (no case)", matter.caption),
                 };
-                (matter.id, label)
+                (matter.id, format!("{} — {label}", matter.client))
             })
             .collect())
     }
@@ -1694,6 +1699,8 @@ impl Workspace {
             matter_id,
             appearance_id,
             body: draft.body.clone(),
+            kind: None,
+            occurred_on: None,
             author_user_id: author,
         })?;
         formatted(&note)
@@ -1869,6 +1876,210 @@ impl Workspace {
         })
     }
 
+    // ----- the client sheet ------------------------------------------------
+
+    /// Today on the office's one local clock, in `YYYY-MM-DD`.
+    pub fn office_today(&self) -> GuiResult<String> {
+        Ok(self.office.as_ref().ok_or_else(no_office)?.today()?)
+    }
+
+    /// One client's sheet: flags, every matter, and one log across them.
+    ///
+    /// The sheet is work product. It is the one office surface that shows the
+    /// titles of privileged issues, so it is read here, where both databases
+    /// are open, and never stored.
+    pub fn client_sheet(&self, client_id: &str) -> GuiResult<ClientSheet> {
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        Ok(office.client_sheet(&self.store, client_id)?)
+    }
+
+    /// The sheet of whoever a matter belongs to.
+    pub fn client_sheet_for_matter(&self, matter_id: &str) -> GuiResult<ClientSheet> {
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        let client_id = office.store().matter_profile(matter_id)?.client_id;
+        self.client_sheet(&client_id)
+    }
+
+    /// Writes one line of a client's case log.
+    ///
+    /// Filed under the client unless the draft names one matter. A meeting
+    /// with the client is contact, and the store raises last contact from the
+    /// line itself, so nothing else has to be clicked.
+    pub fn log_entry(&mut self, draft: &LogDraft) -> GuiResult<NoteEntry> {
+        let author = self.acting_user_id()?;
+        let office = self.office.as_mut().ok_or_else(no_office)?;
+        let (client_id, matter_id) = match draft.matter_id.as_deref() {
+            Some(matter) => (None, Some(matter.to_owned())),
+            None => (Some(draft.client_id.clone()), None),
+        };
+        let note = office.store_mut().write_note(&ProposedNote {
+            id: None,
+            client_id,
+            matter_id,
+            appearance_id: None,
+            body: draft.body.clone(),
+            kind: Some(draft.kind),
+            occurred_on: draft.occurred_on.clone(),
+            author_user_id: author,
+        })?;
+        self.refresh_court().ok();
+        Ok(note)
+    }
+
+    /// Writes the standing instruction for whoever covers this client.
+    pub fn set_coverage_note(&mut self, client_id: &str, body: &str) -> GuiResult<NoteEntry> {
+        let author = self.acting_user_id()?;
+        let office = self.office.as_mut().ok_or_else(no_office)?;
+        Ok(office
+            .store_mut()
+            .set_coverage_note(client_id, body, &author)?)
+    }
+
+    /// Corrects one field of a matter; a blank value clears it.
+    pub fn edit_matter_field(
+        &mut self,
+        matter_id: &str,
+        field: MatterField,
+        value: &str,
+    ) -> GuiResult<()> {
+        let _author = self.acting_user_id()?;
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        office.store().set_matter_field(matter_id, field, value)?;
+        self.refresh_court().ok();
+        Ok(())
+    }
+
+    /// Corrects one field of a client record; a blank value clears it.
+    pub fn edit_client_field(
+        &mut self,
+        client_id: &str,
+        field: ClientField,
+        value: &str,
+    ) -> GuiResult<()> {
+        let _author = self.acting_user_id()?;
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        office.store().set_client_field(client_id, field, value)?;
+        self.refresh_court().ok();
+        Ok(())
+    }
+
+    /// Raises an alert on a client, in the acting person's words.
+    pub fn add_alert(&mut self, client_id: &str, text: &str) -> GuiResult<String> {
+        let author = self.acting_user_id()?;
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        let id = office.store().add_alert(client_id, text, &author)?;
+        self.refresh_court().ok();
+        Ok(id)
+    }
+
+    /// Clears an alert that no longer applies. It is kept, with who cleared it.
+    pub fn clear_alert(&mut self, alert_id: &str) -> GuiResult<()> {
+        let author = self.acting_user_id()?;
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        office.store().clear_alert(alert_id, &author)?;
+        self.refresh_court().ok();
+        Ok(())
+    }
+
+    /// Records a stretch the client was held on a matter.
+    pub fn open_custody_period(
+        &mut self,
+        matter_id: &str,
+        began_on: &str,
+        ended_on: Option<&str>,
+    ) -> GuiResult<String> {
+        let author = self.acting_user_id()?;
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        let id = office
+            .store()
+            .open_custody_period(matter_id, began_on, ended_on, &author)?;
+        self.refresh_court().ok();
+        Ok(id)
+    }
+
+    /// Records the last day of a custody period still open.
+    pub fn close_custody_period(&mut self, period_id: &str, ended_on: &str) -> GuiResult<()> {
+        let _author = self.acting_user_id()?;
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        office.store().close_custody_period(period_id, ended_on)?;
+        self.refresh_court().ok();
+        Ok(())
+    }
+
+    /// Removes a custody period recorded by mistake.
+    pub fn remove_custody_period(&mut self, period_id: &str) -> GuiResult<()> {
+        let _author = self.acting_user_id()?;
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        office.store().remove_custody_period(period_id)?;
+        self.refresh_court().ok();
+        Ok(())
+    }
+
+    /// Cites a passage, or an original, of the matter's linked case under its
+    /// facts.
+    ///
+    /// Checked against the kernel first: a citation is only worth writing if
+    /// it points at something in the case the matter is linked to. Citing is
+    /// not review — the passage's review state is untouched.
+    pub fn cite_passage(&mut self, matter_id: &str, node: &NodeRef) -> GuiResult<String> {
+        let author = self.acting_user_id()?;
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        if !matches!(node.kind, NodeKind::Content | NodeKind::Source) {
+            return Err(GuiError::new(
+                "Only a passage or an original can be cited on the sheet.",
+            ));
+        }
+        let matter = office.store().matter_profile(matter_id)?;
+        let Some(case_id) = matter.evidence_case_id.as_deref() else {
+            return Err(GuiError::new(
+                "Link a discovery case to this matter before citing a passage.",
+            ));
+        };
+        if self
+            .store
+            .located(&CaseId(case_id.to_owned()), node)?
+            .is_none()
+        {
+            return Err(GuiError::new(format!(
+                "{node} is not in the case this matter is linked to."
+            )));
+        }
+        Ok(office
+            .store()
+            .cite(matter_id, node.kind.as_str(), &node.id, &author)?)
+    }
+
+    /// Removes a citation from a matter's facts.
+    pub fn remove_citation(&mut self, citation_id: &str) -> GuiResult<()> {
+        let _author = self.acting_user_id()?;
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        office.store().remove_citation(citation_id)?;
+        Ok(())
+    }
+
+    /// Writes one field of the sheet, whichever record it lives on.
+    ///
+    /// One entry point for every in-place edit, so a form holds a
+    /// [`SheetField`] and never has to know which store method is behind it.
+    pub fn edit_sheet_field(&mut self, field: &SheetField, value: &str) -> GuiResult<()> {
+        match field {
+            SheetField::Client(client_id, which) => {
+                self.edit_client_field(client_id, *which, value)
+            }
+            SheetField::Matter(matter_id, which) => {
+                self.edit_matter_field(matter_id, *which, value)
+            }
+            SheetField::Coverage(client_id) => self.set_coverage_note(client_id, value).map(|_| ()),
+        }
+    }
+
+    /// The client's sheet as one printable page of HTML.
+    pub fn client_sheet_html(&self, client_id: &str) -> GuiResult<String> {
+        let sheet = self.client_sheet(client_id)?;
+        let today = self.office.as_ref().ok_or_else(no_office)?.today()?;
+        Ok(crate::export_html::render_client_sheet_html(&sheet, &today))
+    }
+
     /// Updates a matter's office status in place.
     pub fn update_matter_status(
         &mut self,
@@ -1956,6 +2167,8 @@ impl Workspace {
                 matter_id,
                 appearance_id,
                 body: new_body.to_owned(),
+                kind: None,
+                occurred_on: None,
                 author_user_id: author,
             },
         )?)
@@ -2066,6 +2279,8 @@ impl Workspace {
                     matter_id: None,
                     appearance_id: Some(draft.appearance_id.clone()),
                     body: note_body.to_owned(),
+                    kind: Some(NoteKind::Court),
+                    occurred_on: None,
                     author_user_id: author.clone(),
                 })?;
             }
@@ -2600,6 +2815,182 @@ impl Workspace {
         Ok(self.store.source_speaker_candidates(case_id, source_id)?)
     }
 
+    /// Lists videos in the active case with their full-frame scene-text OCR status.
+    pub fn scene_ocr_candidates(
+        &self,
+        production_id: Option<&str>,
+    ) -> GuiResult<Vec<SceneOcrCandidateRow>> {
+        let case_id = self.active_case_id()?;
+        Ok(self.store.scene_ocr_candidates(case_id, production_id)?)
+    }
+
+    /// Queues an additive full-frame scene-text OCR pass (`turbo-ocr`) over
+    /// pending Tier 1 keyframes.
+    pub fn enqueue_scene_ocr(&mut self, video_source_ids: &[String]) -> GuiResult<IntakeJob> {
+        let case_id = self.active_case_id()?.clone();
+        let db = self
+            .database
+            .as_deref()
+            .ok_or_else(|| GuiError::new("background processing requires a persisted database"))?;
+        let status = self.hardware_status();
+        let profile = status
+            .scene_ocr_intake_profile(db)
+            .ok_or_else(|| match status.readiness {
+                OcrReadiness::NeedsRuntime { reason, .. } => GuiError::new(reason),
+                OcrReadiness::NeedsCompile { .. } => GuiError::new(
+                    "GPU OCR needs one-time engine setup; open Tools -> Setup & Hardware.",
+                ),
+                _ => GuiError::new(
+                    "GPU OCR (turbo-ocr) is not ready on this machine; scene-text OCR requires GPU OCR.",
+                ),
+            })?;
+        Ok(enqueue_video_scene_ocr_job(
+            &mut self.store,
+            &case_id,
+            &profile,
+            video_source_ids,
+        )?)
+    }
+
+    /// Lists audio and video recordings in the active case with their acoustic event status.
+    pub fn acoustic_event_candidates(
+        &self,
+        production_id: Option<&str>,
+    ) -> GuiResult<Vec<AcousticEventCandidateRow>> {
+        let case_id = self.active_case_id()?;
+        Ok(self
+            .store
+            .acoustic_event_candidates(case_id, production_id)?)
+    }
+
+    /// Queues an additive non-speech acoustic event tagging pass (`acoustic-events`).
+    pub fn enqueue_acoustic_events(&mut self, source_ids: &[String]) -> GuiResult<IntakeJob> {
+        let case_id = self.active_case_id()?.clone();
+        let db = self
+            .database
+            .as_deref()
+            .ok_or_else(|| GuiError::new("background processing requires a persisted database"))?;
+        let status = self.hardware_status();
+        let profile = status
+            .acoustic_intake_profile(db)
+            .ok_or_else(|| match status.acoustic_readiness {
+                AcousticReadiness::NeedsRuntime { reason, .. } => GuiError::new(reason),
+                _ => GuiError::new(
+                    "Acoustic event pack (acoustic-events) is not installed; run Gideon Setup to install it.",
+                ),
+            })?;
+        Ok(enqueue_audio_events_job(
+            &mut self.store,
+            &case_id,
+            &profile,
+            source_ids,
+        )?)
+    }
+
+    /// Lists videos in the active case with their bounded VLM scene skim status.
+    pub fn caption_candidates(
+        &self,
+        production_id: Option<&str>,
+    ) -> GuiResult<Vec<CaptionCandidateRow>> {
+        let case_id = self.active_case_id()?;
+        Ok(self.store.caption_candidates(case_id, production_id)?)
+    }
+
+    /// Queues an additive bounded VLM scene skim captioning pass (`vlm-scene`).
+    pub fn enqueue_video_caption(&mut self, video_source_ids: &[String]) -> GuiResult<IntakeJob> {
+        let case_id = self.active_case_id()?.clone();
+        let db = self
+            .database
+            .as_deref()
+            .ok_or_else(|| GuiError::new("background processing requires a persisted database"))?;
+        let status = self.hardware_status();
+        let profile = status
+            .caption_intake_profile(db)
+            .ok_or_else(|| match status.caption_readiness {
+                CaptionReadiness::NeedsRuntime { reason, .. } => GuiError::new(reason),
+                _ => GuiError::new(
+                    "VLM scene caption pack (vlm-scene) is not installed; run Gideon Setup to install it.",
+                ),
+            })?;
+        Ok(enqueue_video_caption_job(
+            &mut self.store,
+            &case_id,
+            &profile,
+            video_source_ids,
+        )?)
+    }
+
+    /// Queues all ready, pending overnight passes for the selected production
+    /// scope in a single click: Audio Sync -> Visual Finder -> Speaker
+    /// Diarization -> Scene-Text OCR -> Acoustic Events -> VLM Scene Skim.
+    ///
+    /// Returns the human-readable names of the passes that were queued.
+    pub fn enqueue_overnight_suite(
+        &mut self,
+        production_id: Option<&str>,
+        sync_source_ids: &[String],
+    ) -> GuiResult<Vec<String>> {
+        let mut queued = Vec::new();
+        if sync_source_ids.len() >= 2
+            && self
+                .enqueue_video_sync(production_id, sync_source_ids)
+                .is_ok()
+        {
+            queued.push("Audio Sync".to_owned());
+        }
+        let visual_ids: Vec<String> = self
+            .visual_index_candidates(production_id)?
+            .into_iter()
+            .filter(|row| row.unindexed_stills > 0)
+            .map(|row| row.video_source_id)
+            .collect();
+        if !visual_ids.is_empty() && self.enqueue_visual_index(&visual_ids).is_ok() {
+            queued.push("Visual Finder".to_owned());
+        }
+        let diarize_ids: Vec<String> = self
+            .diarize_candidates(production_id)?
+            .into_iter()
+            .filter(|row| row.statement_count > row.diarized_count)
+            .map(|row| row.source_id)
+            .collect();
+        if !diarize_ids.is_empty() && self.enqueue_speaker_diarization(&diarize_ids).is_ok() {
+            queued.push("Speaker Diarization".to_owned());
+        }
+        let scene_ocr_ids: Vec<String> = self
+            .scene_ocr_candidates(production_id)?
+            .into_iter()
+            .filter(|row| row.pending_stills > 0)
+            .map(|row| row.video_source_id)
+            .collect();
+        if !scene_ocr_ids.is_empty() && self.enqueue_scene_ocr(&scene_ocr_ids).is_ok() {
+            queued.push("Scene-Text OCR".to_owned());
+        }
+        let acoustic_ids: Vec<String> = self
+            .acoustic_event_candidates(production_id)?
+            .into_iter()
+            .filter(|row| !row.scanned)
+            .map(|row| row.source_id)
+            .collect();
+        if !acoustic_ids.is_empty() && self.enqueue_acoustic_events(&acoustic_ids).is_ok() {
+            queued.push("Acoustic Events".to_owned());
+        }
+        let caption_ids: Vec<String> = self
+            .caption_candidates(production_id)?
+            .into_iter()
+            .filter(|row| row.pending_stills > 0)
+            .map(|row| row.video_source_id)
+            .collect();
+        if !caption_ids.is_empty() && self.enqueue_video_caption(&caption_ids).is_ok() {
+            queued.push("VLM Scene Skim".to_owned());
+        }
+        if queued.is_empty() {
+            return Err(GuiError::new(
+                "No pending overnight passes are ready to queue in this scope.",
+            ));
+        }
+        Ok(queued)
+    }
+
     /// Runs a local text-to-frame visual search across indexed video keyframes,
     /// returning strictly unscored hits in chronological order enriched with
     /// local still paths for inline preview.
@@ -3023,6 +3414,161 @@ pub struct NoteDraft {
     pub body: String,
 }
 
+/// One editable place on the client sheet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SheetField {
+    /// A field of the client record, by client identifier.
+    Client(String, ClientField),
+    /// A field of one matter, by matter identifier.
+    Matter(String, MatterField),
+    /// The client's coverage note, which is revised rather than overwritten.
+    Coverage(String),
+}
+
+impl SheetField {
+    /// What a form calls the field.
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::Client(_, field) => field.label(),
+            Self::Matter(_, field) => field.label(),
+            Self::Coverage(_) => "Disposition / Coverage",
+        }
+    }
+
+    /// Whether the field is prose that wants more than one line.
+    pub const fn is_prose(&self) -> bool {
+        matches!(
+            self,
+            Self::Coverage(_)
+                | Self::Client(_, ClientField::History | ClientField::Notes)
+                | Self::Matter(
+                    _,
+                    MatterField::FactsSummary
+                        | MatterField::Disposition
+                        | MatterField::OfferSummary
+                )
+        )
+    }
+}
+
+/// One line of the case log, as a person entered it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogDraft {
+    /// Whose log it is.
+    pub client_id: String,
+    /// The one matter it concerns; absent files it under the client.
+    pub matter_id: Option<String>,
+    /// Who was dealt with.
+    pub kind: NoteKind,
+    /// The day it happened, in `YYYY-MM-DD`; absent means today.
+    pub occurred_on: Option<String>,
+    /// What happened.
+    pub body: String,
+}
+
+/// What one typed log line says about itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedLogLine {
+    /// The day the line leads with, when it leads with one.
+    pub occurred_on: Option<String>,
+    /// The kind its leading code names, when it has one.
+    pub kind: Option<NoteKind>,
+    /// Everything else, exactly as typed.
+    pub body: String,
+}
+
+/// Reads the date and code a defender leads a log line with.
+///
+/// The habit this follows is `9/3 APT: Met with client at jail.` — a date, a
+/// code ending in a colon, then the entry. Both are optional and nothing is
+/// guessed from the prose: a code counts only with its colon, so a line that
+/// begins "Client called" is not mistaken for one. A date with no year is this
+/// year's, unless that day has not come yet, in which case it was last year's —
+/// a log records what happened.
+///
+/// A code that is only the name of the kind (`court:`, `client:`) is dropped
+/// from the body, because the log already shows it. A more specific one
+/// (`IH:`, `PTC:`, `APT:`) stays, because it says which hearing.
+pub fn parse_log_line(line: &str, today: &str) -> ParsedLogLine {
+    let mut rest = line.trim();
+    let mut occurred_on = None;
+    if let Some((first, tail)) = split_first_word(rest)
+        && let Some(date) = leading_date(first, today)
+    {
+        occurred_on = Some(date);
+        rest = tail;
+    }
+    let mut kind = None;
+    if let Some((first, tail)) = split_first_word(rest)
+        && let Some(code) = first.strip_suffix(':')
+        && let Some((found, generic)) = log_code(code)
+    {
+        kind = Some(found);
+        if generic {
+            rest = tail;
+        }
+    }
+    ParsedLogLine {
+        occurred_on,
+        kind,
+        body: rest.trim().to_owned(),
+    }
+}
+
+fn split_first_word(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim_start();
+    if text.is_empty() {
+        return None;
+    }
+    Some(match text.find(char::is_whitespace) {
+        Some(end) => (&text[..end], text[end..].trim_start()),
+        None => (text, ""),
+    })
+}
+
+/// A leading `YYYY-MM-DD`, `M/D/YYYY`, `M/D/YY`, or `M/D`, as a stored date.
+fn leading_date(word: &str, today: &str) -> Option<String> {
+    let word = word.trim_end_matches([':', ',']);
+    if let Some(date) = CivilDate::parse(word) {
+        return Some(date.to_text());
+    }
+    let today = CivilDate::parse(today)?;
+    let parts: Vec<&str> = word.split('/').collect();
+    let number = |text: &str| text.parse::<u32>().ok().filter(|_| text.len() <= 4);
+    match parts.as_slice() {
+        [month, day] => {
+            let (month, day) = (number(month)?, number(day)?);
+            let this_year = CivilDate::new(today.year(), month, day)?;
+            if this_year <= today {
+                return Some(this_year.to_text());
+            }
+            Some(CivilDate::new(today.year() - 1, month, day)?.to_text())
+        }
+        [month, day, year] => {
+            let (month, day, year) = (number(month)?, number(day)?, number(year)?);
+            let year = if year < 100 { 2000 + year } else { year };
+            Some(CivilDate::new(i32::try_from(year).ok()?, month, day)?.to_text())
+        }
+        _ => None,
+    }
+}
+
+/// The kind a leading code names, and whether the code is only the kind's name.
+fn log_code(code: &str) -> Option<(NoteKind, bool)> {
+    Some(match code.to_ascii_lowercase().as_str() {
+        "court" | "ct" => (NoteKind::Court, true),
+        "ih" | "ptc" | "hrg" | "arr" | "trial" | "sent" | "plea" => (NoteKind::Court, false),
+        "client" => (NoteKind::Client, true),
+        "apt" | "jail" | "visit" | "call" => (NoteKind::Client, false),
+        "state" | "prosecutor" => (NoteKind::Prosecutor, true),
+        "dpa" | "da" | "ada" => (NoteKind::Prosecutor, false),
+        "contact" => (NoteKind::Contact, true),
+        "fam" | "wit" | "inv" | "po" => (NoteKind::Contact, false),
+        "memo" | "note" => (NoteKind::Memo, true),
+        _ => return None,
+    })
+}
+
 /// Which half of the workspace is on screen.
 ///
 /// Court opens first. The first question of a defender's day is where they
@@ -3087,6 +3633,8 @@ pub struct DocketGridRow {
     pub posture: String,
     /// What is open on the covered matters.
     pub open_work: String,
+    /// The client's live alerts, in the words of whoever raised them.
+    pub alerts: String,
     /// The row as one copyable line, so a number never has to be retyped.
     pub copy_text: String,
 }
@@ -3146,6 +3694,7 @@ impl DocketGridRow {
             last_contact,
             posture,
             open_work,
+            alerts: entry.alerts.join(" · "),
             copy_text,
         }
     }

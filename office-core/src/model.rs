@@ -524,3 +524,205 @@ impl MentionTag {
         Self::ALL.into_iter().find(|tag| tag.as_str() == value)
     }
 }
+
+/// What a case-log entry records.
+///
+/// A defender's log is one dated list, and what distinguishes its lines is who
+/// was dealt with: the court, the client, the prosecutor, somebody else. A note
+/// with no kind — every note written before the log existed — reads as a memo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteKind {
+    /// Something that happened in front of a judge.
+    Court,
+    /// A meeting or call with the client. Counts as contact.
+    Client,
+    /// Dealings with the State: an offer, a counter, an email.
+    Prosecutor,
+    /// Anybody else: family, a witness, an investigator, probation.
+    Contact,
+    /// The defender's own note to the file.
+    Memo,
+    /// The standing instruction for whoever covers this client's hearing.
+    Coverage,
+}
+
+impl NoteKind {
+    /// Every kind, mirroring the trigger in migration 0007.
+    pub const ALL: [Self; 6] = [
+        Self::Court,
+        Self::Client,
+        Self::Prosecutor,
+        Self::Contact,
+        Self::Memo,
+        Self::Coverage,
+    ];
+
+    /// The kinds a log line may be given; coverage is written in its own place.
+    pub const LOGGED: [Self; 5] = [
+        Self::Court,
+        Self::Client,
+        Self::Prosecutor,
+        Self::Contact,
+        Self::Memo,
+    ];
+
+    /// Returns the stable database representation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Court => "court",
+            Self::Client => "client",
+            Self::Prosecutor => "prosecutor",
+            Self::Contact => "contact",
+            Self::Memo => "memo",
+            Self::Coverage => "coverage",
+        }
+    }
+
+    /// Parses the stable database representation.
+    pub fn from_db(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == value)
+    }
+
+    /// The short code a log line leads with.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Court => "COURT",
+            Self::Client => "CLIENT",
+            Self::Prosecutor => "STATE",
+            Self::Contact => "CONTACT",
+            Self::Memo => "MEMO",
+            Self::Coverage => "COVERAGE",
+        }
+    }
+}
+
+/// A field of a client record that may be corrected after it is opened.
+///
+/// Who opened the record, and when, are not here: those never change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientField {
+    /// The person's name as the office records it. Never blank.
+    DisplayName,
+    /// Date of birth, `YYYY-MM-DD`.
+    DateOfBirth,
+    /// Where the person is: a facility, an address, a program.
+    Location,
+    /// Conduct known to the office that has not been charged.
+    Uncharged,
+    /// Prior record, in the defender's words.
+    History,
+    /// Anything else about the person rather than a case.
+    Notes,
+}
+
+impl ClientField {
+    /// Every correctable field.
+    pub const ALL: [Self; 6] = [
+        Self::DisplayName,
+        Self::DateOfBirth,
+        Self::Location,
+        Self::Uncharged,
+        Self::History,
+        Self::Notes,
+    ];
+
+    /// The column, which is also the name the command line takes.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DisplayName => "display_name",
+            Self::DateOfBirth => "date_of_birth",
+            Self::Location => "location",
+            Self::Uncharged => "uncharged",
+            Self::History => "history",
+            Self::Notes => "notes",
+        }
+    }
+
+    /// Parses the name the command line takes.
+    pub fn from_db(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|field| field.as_str() == value)
+    }
+
+    /// What a form calls it.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::DisplayName => "Name",
+            Self::DateOfBirth => "Date of birth",
+            Self::Location => "Location",
+            Self::Uncharged => "Uncharged",
+            Self::History => "History",
+            Self::Notes => "Other",
+        }
+    }
+}
+
+/// A field of a matter that may be corrected after it is opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatterField {
+    /// How the matter is captioned. Never blank.
+    Caption,
+    /// The court's own number for it.
+    CourtNumber,
+    /// The charges, summarized, level included ("Burglary-F5").
+    ChargeSummary,
+    /// Bond as the defender writes it: "$10k", "OR", "NA".
+    Bond,
+    /// The short account of what is alleged.
+    FactsSummary,
+    /// The offer in the defender's own words.
+    OfferSummary,
+    /// How it ended, in the defender's words.
+    Disposition,
+    /// When it ended, `YYYY-MM-DD`.
+    DisposedOn,
+}
+
+impl MatterField {
+    /// Every correctable field.
+    pub const ALL: [Self; 8] = [
+        Self::Caption,
+        Self::CourtNumber,
+        Self::ChargeSummary,
+        Self::Bond,
+        Self::FactsSummary,
+        Self::OfferSummary,
+        Self::Disposition,
+        Self::DisposedOn,
+    ];
+
+    /// The column, which is also the name the command line takes.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Caption => "caption",
+            Self::CourtNumber => "court_number",
+            Self::ChargeSummary => "charge_summary",
+            Self::Bond => "bond",
+            Self::FactsSummary => "facts_summary",
+            Self::OfferSummary => "offer_summary",
+            Self::Disposition => "disposition",
+            Self::DisposedOn => "disposed_on",
+        }
+    }
+
+    /// Parses the name the command line takes.
+    pub fn from_db(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|field| field.as_str() == value)
+    }
+
+    /// What a form calls it.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Caption => "Caption",
+            Self::CourtNumber => "Docket #",
+            Self::ChargeSummary => "Charges",
+            Self::Bond => "Bond",
+            Self::FactsSummary => "Facts",
+            Self::OfferSummary => "Offer terms",
+            Self::Disposition => "Disposition",
+            Self::DisposedOn => "Disposed on",
+        }
+    }
+}

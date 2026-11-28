@@ -90,6 +90,8 @@ pub enum Operation {
     TranscribeAudio,
     /// Diarize mono PCM audio into anonymous `SPEAKER_nn` turns.
     DiarizeAudio,
+    /// Tag non-speech acoustic events (sirens, gunshots, shouting, glass breaking, etc.) in mono PCM audio.
+    TagAudioEvents,
     /// Generate a bounded caption for one image.
     CaptionImage,
 }
@@ -103,6 +105,7 @@ impl std::fmt::Display for Operation {
             Self::DetectImage => "detect_image",
             Self::TranscribeAudio => "transcribe_audio",
             Self::DiarizeAudio => "diarize_audio",
+            Self::TagAudioEvents => "tag_audio_events",
             Self::CaptionImage => "caption_image",
         })
     }
@@ -233,6 +236,11 @@ pub enum ResultBody {
         /// Timed `SPEAKER_nn` turns.
         turns: Vec<SpeakerTurn>,
     },
+    /// Non-speech acoustic event observations ordered by start time.
+    AcousticEvents {
+        /// Timed acoustic event tags.
+        events: Vec<AcousticEvent>,
+    },
     /// Bounded caption or explicit abstention.
     Caption {
         /// `None` means the model abstained.
@@ -331,4 +339,17 @@ pub struct SpeakerTurn {
     pub end_ms: u64,
     /// Anonymous speaker label (`SPEAKER_00`, `SPEAKER_01`, ...).
     pub speaker: String,
+}
+
+/// One non-speech acoustic event returned by `Operation::TagAudioEvents`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AcousticEvent {
+    /// Event start on the original PCM timeline, in milliseconds.
+    pub start_ms: u64,
+    /// Event end on the original PCM timeline, in milliseconds.
+    pub end_ms: u64,
+    /// Curated acoustic event category (e.g. `siren`, `gunshot_or_explosion`, `shouting_or_screaming`).
+    pub label: String,
+    /// Peak window confidence in `0.0..=1.0`.
+    pub confidence: f32,
 }

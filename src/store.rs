@@ -4,26 +4,28 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use evidence_adapter_protocol::{
-    ADAPTER_PROTOCOL_VERSION, AdapterEvent, AdapterJobRequest, AdapterProfile,
-    AdapterResultManifest, DiarizeSegmentRef, DiarizeTarget, EmbedStillCandidate, VideoTier,
+    ADAPTER_PROTOCOL_VERSION, AcousticTarget, AdapterEvent, AdapterJobRequest, AdapterProfile,
+    AdapterResultManifest, DiarizeSegmentRef, DiarizeTarget, EmbedStillCandidate,
+    StillObservationTarget, VideoTier,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{
-    AnalyzerReport, AuthoredCharge, AuthoredElement, AuthoredElementMapping, AuthoredEntity,
-    AuthoredLink, AuthoredProposition, BriefParagraphKind, CaseExport, CaseId, CaseStanding,
-    CaseSummary, ChargeStanding, CollationEntry, CollationGroup, CollationIndex, ContentKind,
-    DecisionBrief, DiarizeCandidateRow, DiscoveryItem, EdgeKind, ElementAssessment,
-    ElementCoverage, ElementRow, ElementStanding, Error, ExportAudience, ExportedProposition,
-    ExportedWorkProduct, IndexedKeyframe, IntakeArtifact, IntakeJob, IntakeJobState,
-    IssueWorkspace, KeyframeHit, KeyframeIndex, LiveDispute, LoadBearingSource, NewIntakeJob,
-    NodeKind, NodeRef, NormalizedBatch, OffenseComparison, OpenGap, OpenedCase, OpenedProduction,
-    Overview, PlacementGap, ProposedAdvocacyItem, ProposedAnnotation, ProposedBrief,
-    ProposedBriefParagraph, ProposedCase, ProposedCharge, ProposedElementMapping, ProposedEntity,
-    ProposedLink, ProposedProduction, ProposedProposition, PropositionEvidence, Result,
-    ReviewDecision, ReviewEvent, ReviewQueueItem, ReviewState, ReviewTarget, SearchHit,
+    AcousticEventCandidateRow, AnalyzerReport, AuthoredCharge, AuthoredElement,
+    AuthoredElementMapping, AuthoredEntity, AuthoredLink, AuthoredProposition, BriefParagraphKind,
+    CaptionCandidateRow, CaseExport, CaseId, CaseStanding, CaseSummary, ChargeStanding,
+    CollationEntry, CollationGroup, CollationIndex, ContentKind, DecisionBrief,
+    DiarizeCandidateRow, DiscoveryItem, EdgeKind, ElementAssessment, ElementCoverage, ElementRow,
+    ElementStanding, Error, ExportAudience, ExportedProposition, ExportedWorkProduct,
+    IndexedKeyframe, IntakeArtifact, IntakeJob, IntakeJobState, IssueWorkspace, KeyframeHit,
+    KeyframeIndex, LiveDispute, LoadBearingSource, LocatedRecord, NewIntakeJob, NodeKind, NodeRef,
+    NormalizedBatch, OffenseComparison, OpenGap, OpenedCase, OpenedProduction, Overview,
+    PlacementGap, ProposedAdvocacyItem, ProposedAnnotation, ProposedBrief, ProposedBriefParagraph,
+    ProposedCase, ProposedCharge, ProposedElementMapping, ProposedEntity, ProposedLink,
+    ProposedProduction, ProposedProposition, PropositionEvidence, Result, ReviewDecision,
+    ReviewEvent, ReviewQueueItem, ReviewState, ReviewTarget, SceneOcrCandidateRow, SearchHit,
     SourceAlignmentSummary, SourceAnchorCoverage, SourceLocation, SuggestionKind, SuggestionRun,
     SyncCandidateRow, TimelineEntry, UnsupportedProposition, VisualIndexCandidate, VisualSearchHit,
     WitnessStatement, WorkProductVersion, review::transition_allowed, suggest::Finding,
@@ -507,6 +509,57 @@ impl Store {
                     id: request.case_id,
                 });
             }
+        } else if let AdapterProfile::VideoSceneOcr { stills, .. }
+        | AdapterProfile::VideoCaption { stills, .. } = &request.profile
+        {
+            for still in stills {
+                verify_file_identity(&still.path, &still.sha256, still.byte_length)?;
+                let held = self.exists(
+                    "SELECT 1 FROM sources WHERE id = ?1 AND case_id = ?2",
+                    params![still.video_source_id, request.case_id],
+                )?;
+                if !held {
+                    return Err(Error::NotFound {
+                        kind: "video source",
+                        id: still.video_source_id.clone(),
+                    });
+                }
+            }
+            if self.exists(
+                "SELECT 1 FROM intake_jobs
+                 WHERE case_id = ?1 AND profile = ?2
+                   AND state IN ('queued','running','importing')",
+                params![request.case_id, profile],
+            )? {
+                return Err(Error::AlreadyExists {
+                    kind: "active visual observation job for case",
+                    id: request.case_id,
+                });
+            }
+        } else if let AdapterProfile::AudioEvents { targets, .. } = &request.profile {
+            for target in targets {
+                verify_file_identity(&target.path, &target.sha256, target.byte_length)?;
+                if !self.exists(
+                    "SELECT 1 FROM sources WHERE id = ?1 AND case_id = ?2",
+                    params![target.source_id, request.case_id],
+                )? {
+                    return Err(Error::InvalidIntake(format!(
+                        "acoustic event target `{}` does not belong to case `{}`",
+                        target.source_id, request.case_id
+                    )));
+                }
+            }
+            if self.exists(
+                "SELECT 1 FROM intake_jobs
+                 WHERE case_id = ?1 AND profile = ?2
+                   AND state IN ('queued','running','importing')",
+                params![request.case_id, profile],
+            )? {
+                return Err(Error::AlreadyExists {
+                    kind: "active acoustic event job for case",
+                    id: request.case_id,
+                });
+            }
         } else {
             let byte_length = to_sql_integer(request.original_byte_length, "original byte length")?;
             if self.exists(
@@ -972,6 +1025,284 @@ impl Store {
         Ok(targets)
     }
 
+    /// Summarizes every video source in the case (optionally filtered to one
+    /// production) along with its retained Tier 1 still count and how many
+    /// scene segments already carry a `scene_ocr` observation.
+    pub fn scene_ocr_candidates(
+        &self,
+        case_id: &CaseId,
+        production_id: Option<&str>,
+    ) -> Result<Vec<SceneOcrCandidateRow>> {
+        self.require_case(case_id)?;
+        let mut statement = self.connection.prepare_cached(
+            "SELECT v.id, v.production_id, p.label, v.logical_name,
+                    COUNT(DISTINCT sl.source_id) AS total_stills,
+                    COUNT(DISTINCT CASE
+                        WHEN EXISTS (
+                            SELECT 1 FROM content c
+                            JOIN source_segments vseg ON vseg.id = c.segment_id
+                            WHERE c.case_id = v.case_id
+                              AND vseg.source_id = v.id
+                              AND vseg.start_ms = sseg.start_ms
+                              AND vseg.end_ms = sseg.end_ms
+                              AND c.extractor = 'scene_ocr'
+                        ) THEN sl.source_id
+                    END) AS scanned_stills
+             FROM sources v
+             JOIN productions p ON p.id = v.production_id
+             LEFT JOIN edges der
+               ON der.case_id = v.case_id
+              AND der.relation = 'derived_from'
+              AND der.source_kind = 'source'
+              AND der.target_kind = 'source'
+              AND der.target_id = v.id
+              AND der.review_state <> 'rejected'
+             LEFT JOIN source_locations sl
+               ON sl.source_id = der.source_id
+              AND sl.case_id = v.case_id
+             LEFT JOIN source_segments sseg
+               ON sseg.source_id = sl.source_id
+             WHERE v.case_id = ?1
+               AND v.source_kind = 'video'
+               AND (?2 IS NULL OR v.production_id = ?2)
+             GROUP BY v.id, v.production_id, p.label, v.logical_name
+             ORDER BY p.label, v.logical_name, v.id",
+        )?;
+        let rows = statement.query_map(params![case_id.0, production_id], |row| {
+            let total = u32::try_from(row.get::<_, i64>(4)?).unwrap_or_default();
+            let scanned = u32::try_from(row.get::<_, i64>(5)?).unwrap_or_default();
+            Ok(SceneOcrCandidateRow {
+                video_source_id: row.get(0)?,
+                production_id: row.get(1)?,
+                production_label: row.get(2)?,
+                logical_name: row.get(3)?,
+                total_stills: total,
+                scanned_stills: scanned,
+                pending_stills: total.saturating_sub(scanned),
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Returns retained derived stills for `video_source_ids` (or all videos in
+    /// the case when empty) that do not yet carry any observation from `extractor`.
+    pub fn pending_still_observation_targets(
+        &self,
+        case_id: &CaseId,
+        extractor: &str,
+        video_source_ids: &[String],
+    ) -> Result<Vec<StillObservationTarget>> {
+        self.require_case(case_id)?;
+        let wanted: HashSet<&str> = video_source_ids.iter().map(String::as_str).collect();
+        let mut statement = self.connection.prepare_cached(
+            "SELECT still.id, v.id, v.production_id,
+                    COALESCE(vseg.id, sseg.id) AS seg_id,
+                    COALESCE(vseg.locator, sseg.locator) AS locator,
+                    COALESCE(vseg.start_ms, sseg.start_ms, 0) AS start_ms,
+                    COALESCE(vseg.end_ms, sseg.end_ms, 0) AS end_ms,
+                    sl.path, still.sha256, still.byte_length
+             FROM edges der
+             JOIN sources still ON still.id = der.source_id AND still.case_id = der.case_id
+             JOIN sources v ON v.id = der.target_id AND v.case_id = der.case_id
+             JOIN source_locations sl ON sl.source_id = still.id AND sl.case_id = der.case_id
+             JOIN source_segments sseg ON sseg.source_id = still.id
+             LEFT JOIN source_segments vseg
+               ON vseg.source_id = v.id
+              AND vseg.start_ms = sseg.start_ms
+              AND vseg.end_ms = sseg.end_ms
+             WHERE der.case_id = ?1
+               AND der.relation = 'derived_from'
+               AND der.source_kind = 'source'
+               AND der.target_kind = 'source'
+               AND der.review_state <> 'rejected'
+               AND v.source_kind = 'video'
+               AND NOT EXISTS (
+                   SELECT 1 FROM content c
+                   WHERE c.case_id = der.case_id
+                     AND c.segment_id = COALESCE(vseg.id, sseg.id)
+                     AND c.extractor = ?2
+               )
+             GROUP BY still.id
+             ORDER BY v.id, start_ms, still.id",
+        )?;
+        let rows = statement.query_map(params![case_id.0, extractor], |row| {
+            let start_ms = u64::try_from(row.get::<_, i64>(5)?).unwrap_or_default();
+            let end_ms = u64::try_from(row.get::<_, i64>(6)?).unwrap_or_default();
+            let byte_length = u64::try_from(row.get::<_, i64>(9)?).unwrap_or_default();
+            Ok(StillObservationTarget {
+                still_source_id: row.get(0)?,
+                video_source_id: row.get(1)?,
+                production_id: row.get(2)?,
+                segment_id: row.get(3)?,
+                locator: row.get(4)?,
+                start_ms,
+                end_ms,
+                path: std::path::PathBuf::from(row.get::<_, String>(7)?),
+                sha256: row.get(8)?,
+                byte_length,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let target = row?;
+            if wanted.is_empty() || wanted.contains(target.video_source_id.as_str()) {
+                out.push(target);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Lists audio and video recordings in the case (optionally scoped to one
+    /// production) along with their non-speech acoustic event tagging status.
+    pub fn acoustic_event_candidates(
+        &self,
+        case_id: &CaseId,
+        production_id: Option<&str>,
+    ) -> Result<Vec<AcousticEventCandidateRow>> {
+        self.require_case(case_id)?;
+        let mut statement = self.connection.prepare_cached(
+            "SELECT s.id, s.production_id, p.label, s.logical_name, s.source_kind,
+                    COUNT(DISTINCT c.id) AS event_count,
+                    EXISTS (
+                        SELECT 1 FROM intake_jobs j
+                        WHERE j.case_id = s.case_id
+                          AND j.profile = 'audio_events'
+                          AND j.state = 'completed'
+                          AND instr(j.request_json, char(34) || s.id || char(34)) > 0
+                    ) AS scanned
+             FROM sources s
+             JOIN productions p ON p.id = s.production_id
+             JOIN source_locations sl ON sl.source_id = s.id AND sl.case_id = s.case_id
+             LEFT JOIN source_segments seg ON seg.source_id = s.id
+             LEFT JOIN content c
+               ON c.segment_id = seg.id
+              AND c.case_id = s.case_id
+              AND c.extractor = 'audio_events'
+              AND c.review_state <> 'rejected'
+             WHERE s.case_id = ?1
+               AND s.source_kind IN ('audio', 'video')
+               AND (?2 IS NULL OR s.production_id = ?2)
+             GROUP BY s.id, s.production_id, p.label, s.logical_name, s.source_kind
+             ORDER BY p.label, s.logical_name, s.id",
+        )?;
+        let rows = statement.query_map(params![case_id.0, production_id], |row| {
+            let event_count = u32::try_from(row.get::<_, i64>(5)?).unwrap_or_default();
+            let scanned = row.get::<_, i64>(6)? != 0 || event_count > 0;
+            Ok(AcousticEventCandidateRow {
+                source_id: row.get(0)?,
+                production_id: row.get(1)?,
+                production_label: row.get(2)?,
+                logical_name: row.get(3)?,
+                source_kind: row.get(4)?,
+                event_count,
+                scanned,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Returns [`AcousticTarget`] descriptors for `source_ids` (or all unscanned
+    /// audio/video recordings in the case when `source_ids` is empty).
+    pub fn acoustic_event_targets(
+        &self,
+        case_id: &CaseId,
+        source_ids: &[String],
+    ) -> Result<Vec<AcousticTarget>> {
+        self.require_case(case_id)?;
+        let wanted: HashSet<&str> = source_ids.iter().map(String::as_str).collect();
+        let mut statement = self.connection.prepare_cached(
+            "SELECT s.id, s.production_id, sl.path, s.sha256, s.byte_length,
+                    s.logical_name, s.source_kind
+             FROM sources s
+             JOIN source_locations sl ON sl.source_id = s.id AND sl.case_id = s.case_id
+             WHERE s.case_id = ?1
+               AND s.source_kind IN ('audio', 'video')
+             ORDER BY s.logical_name, s.id",
+        )?;
+        let rows = statement.query_map(params![case_id.0], |row| {
+            let byte_length = u64::try_from(row.get::<_, i64>(4)?).unwrap_or_default();
+            Ok(AcousticTarget {
+                source_id: row.get(0)?,
+                production_id: row.get(1)?,
+                path: std::path::PathBuf::from(row.get::<_, String>(2)?),
+                sha256: row.get(3)?,
+                byte_length,
+                logical_name: row.get(5)?,
+                source_kind: row.get(6)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let target = row?;
+            if wanted.is_empty() || wanted.contains(target.source_id.as_str()) {
+                out.push(target);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Summarizes every video source in the case (optionally filtered to one
+    /// production) along with its retained Tier 1 still count and how many
+    /// scene segments already carry a `vlm_scene` skim observation.
+    pub fn caption_candidates(
+        &self,
+        case_id: &CaseId,
+        production_id: Option<&str>,
+    ) -> Result<Vec<CaptionCandidateRow>> {
+        self.require_case(case_id)?;
+        let mut statement = self.connection.prepare_cached(
+            "SELECT v.id, v.production_id, p.label, v.logical_name,
+                    COUNT(DISTINCT sl.source_id) AS total_stills,
+                    COUNT(DISTINCT CASE
+                        WHEN EXISTS (
+                            SELECT 1 FROM content c
+                            JOIN source_segments vseg ON vseg.id = c.segment_id
+                            WHERE c.case_id = v.case_id
+                              AND vseg.source_id = v.id
+                              AND vseg.start_ms = sseg.start_ms
+                              AND vseg.end_ms = sseg.end_ms
+                              AND c.extractor = 'vlm_scene'
+                        ) THEN sl.source_id
+                    END) AS captioned_stills
+             FROM sources v
+             JOIN productions p ON p.id = v.production_id
+             LEFT JOIN edges der
+               ON der.case_id = v.case_id
+              AND der.relation = 'derived_from'
+              AND der.source_kind = 'source'
+              AND der.target_kind = 'source'
+              AND der.target_id = v.id
+              AND der.review_state <> 'rejected'
+             LEFT JOIN source_locations sl
+               ON sl.source_id = der.source_id
+              AND sl.case_id = v.case_id
+             LEFT JOIN source_segments sseg
+               ON sseg.source_id = sl.source_id
+             WHERE v.case_id = ?1
+               AND v.source_kind = 'video'
+               AND (?2 IS NULL OR v.production_id = ?2)
+             GROUP BY v.id, v.production_id, p.label, v.logical_name
+             ORDER BY p.label, v.logical_name, v.id",
+        )?;
+        let rows = statement.query_map(params![case_id.0, production_id], |row| {
+            let total = u32::try_from(row.get::<_, i64>(4)?).unwrap_or_default();
+            let captioned = u32::try_from(row.get::<_, i64>(5)?).unwrap_or_default();
+            Ok(CaptionCandidateRow {
+                video_source_id: row.get(0)?,
+                production_id: row.get(1)?,
+                production_label: row.get(2)?,
+                logical_name: row.get(3)?,
+                total_stills: total,
+                captioned_stills: captioned,
+                pending_stills: total.saturating_sub(captioned),
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
     /// Returns a map of `statement_content_id -> "SPEAKER_nn"` for non-rejected
     /// anonymous diarization observations linked by `speaker_candidate` edges
     /// on `source_id`.
@@ -1180,7 +1511,8 @@ impl Store {
             )));
         }
         if request.profile.is_index_only()
-            || (request.profile.is_additive_diarize()
+            || ((request.profile.is_additive_diarize()
+                || request.profile.is_additive_observations())
                 && batch.sources.is_empty()
                 && batch.edges.is_empty())
         {
@@ -1281,6 +1613,51 @@ impl Store {
                     )));
                 }
             }
+        } else if request.profile.is_additive_observations() {
+            let (expected_extractor, allowed_sources): (&str, HashSet<&str>) =
+                match &request.profile {
+                    AdapterProfile::VideoSceneOcr { stills, .. } => (
+                        "scene_ocr",
+                        stills.iter().map(|s| s.video_source_id.as_str()).collect(),
+                    ),
+                    AdapterProfile::AudioEvents { targets, .. } => (
+                        "audio_events",
+                        targets.iter().map(|t| t.source_id.as_str()).collect(),
+                    ),
+                    AdapterProfile::VideoCaption { stills, .. } => (
+                        "vlm_scene",
+                        stills.iter().map(|s| s.video_source_id.as_str()).collect(),
+                    ),
+                    _ => unreachable!("is_additive_observations matched unexpected profile"),
+                };
+            if !batch.edges.is_empty() {
+                return Err(Error::InvalidIntake(format!(
+                    "`{expected_extractor}` result must not introduce edges"
+                )));
+            }
+            for source in &batch.sources {
+                if !allowed_sources.contains(source.id.as_str()) {
+                    return Err(Error::InvalidIntake(format!(
+                        "`{expected_extractor}` result references undeclared source `{}`",
+                        source.id
+                    )));
+                }
+                for segment in &source.segments {
+                    for content in &segment.content {
+                        if content.kind != ContentKind::Observation
+                            || content.extraction.extractor != expected_extractor
+                            || !content.extraction.machine_generated
+                            || content.speaker_entity_id.is_some()
+                            || content.extraction.review_state != ReviewState::Suggested
+                        {
+                            return Err(Error::InvalidIntake(format!(
+                                "`{expected_extractor}` content `{}` violates suggested observation rules",
+                                content.id
+                            )));
+                        }
+                    }
+                }
+            }
         } else {
             let original = batch
                 .sources
@@ -1375,6 +1752,8 @@ impl Store {
         let transaction = self.connection.transaction()?;
         if request.profile.is_additive_diarize() {
             Self::import_additive_diarization_tx(&transaction, &batch)?;
+        } else if request.profile.is_additive_observations() {
+            Self::import_additive_observations_tx(&transaction, &batch)?;
         } else if !request.profile.is_index_only() {
             Self::import_normalized_tx(&transaction, &batch)?;
         }
@@ -1408,7 +1787,9 @@ impl Store {
                 .ok_or_else(|| Error::InvalidIntake("artifact path is not Unicode".to_owned()))?;
             transaction.execute(
                 "INSERT INTO intake_artifacts(job_id, kind, path, sha256)
-                 VALUES (?1, ?2, ?3, ?4)",
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(job_id, kind, path) DO UPDATE SET
+                     sha256 = COALESCE(excluded.sha256, intake_artifacts.sha256)",
                 params![job_id, artifact.kind, path, artifact.sha256],
             )?;
         }
@@ -1889,6 +2270,118 @@ impl Store {
         drop(check_segment);
         if !batch.edges.is_empty() {
             Self::import_edges(transaction, batch)?;
+        }
+        Ok(())
+    }
+
+    fn import_additive_observations_tx(
+        transaction: &rusqlite::Transaction<'_>,
+        batch: &NormalizedBatch,
+    ) -> Result<()> {
+        let mut check_source =
+            transaction.prepare_cached("SELECT 1 FROM sources WHERE id = ?1 AND case_id = ?2")?;
+        let mut existing_segment =
+            transaction.prepare_cached("SELECT source_id FROM source_segments WHERE id = ?1")?;
+        let mut insert_segment = transaction.prepare_cached(
+            "INSERT INTO source_segments
+               (id, source_id, locator, page, start_ms, end_ms, bbox_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?;
+        let mut existing_content =
+            transaction.prepare_cached("SELECT 1 FROM content WHERE id = ?1")?;
+        let mut insert_content = transaction.prepare_cached(
+            "INSERT INTO content
+               (id, case_id, segment_id, kind, text, speaker_entity_id,
+                attributed_to_entity_id, parent_content_id, raw_time,
+                content_created_at, asserted_time, normalized_start, normalized_end, time_basis,
+                location_text, extractor, extractor_version, machine_generated,
+                extractor_confidence, review_state)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+        )?;
+
+        for source in &batch.sources {
+            if check_source
+                .query_row(params![source.id, batch.case_id.0], |_| Ok(()))
+                .optional()?
+                .is_none()
+            {
+                return Err(Error::InvalidIntake(format!(
+                    "additive observation target source `{}` does not exist in case `{}`",
+                    source.id, batch.case_id
+                )));
+            }
+            for segment in &source.segments {
+                match existing_segment
+                    .query_row([&segment.id], |row| row.get::<_, String>(0))
+                    .optional()?
+                {
+                    Some(owner) if owner == source.id => {}
+                    Some(owner) => {
+                        return Err(Error::InvalidIntake(format!(
+                            "segment `{}` belongs to source `{owner}`, not `{}`",
+                            segment.id, source.id
+                        )));
+                    }
+                    None => {
+                        let start_ms = segment
+                            .start_ms
+                            .map(|value| to_sql_integer(value, "segment start_ms"))
+                            .transpose()?;
+                        let end_ms = segment
+                            .end_ms
+                            .map(|value| to_sql_integer(value, "segment end_ms"))
+                            .transpose()?;
+                        let bbox_json = segment
+                            .bounding_box
+                            .map(|bbox| serde_json::to_string(&bbox))
+                            .transpose()?;
+                        insert_segment.execute(params![
+                            segment.id,
+                            source.id,
+                            segment.locator,
+                            segment.page.map(i64::from),
+                            start_ms,
+                            end_ms,
+                            bbox_json,
+                        ])?;
+                    }
+                }
+                for content in &segment.content {
+                    if existing_content
+                        .query_row([&content.id], |_| Ok(()))
+                        .optional()?
+                        .is_some()
+                    {
+                        return Err(Error::AlreadyExists {
+                            kind: "content",
+                            id: content.id.clone(),
+                        });
+                    }
+                    insert_content.execute(params![
+                        content.id,
+                        batch.case_id.0,
+                        segment.id,
+                        content.kind.as_str(),
+                        content.text,
+                        content.speaker_entity_id,
+                        content.attributed_to_entity_id,
+                        content.parent_content_id,
+                        content.raw_time,
+                        content.content_created_at,
+                        content.asserted_time,
+                        content.normalized_start,
+                        content.normalized_end,
+                        content.time_basis,
+                        content.location_text,
+                        content.extraction.extractor,
+                        content.extraction.version,
+                        content.extraction.machine_generated,
+                        content.extraction.confidence,
+                        content.extraction.review_state.as_str(),
+                    ])?;
+                }
+            }
         }
         Ok(())
     }
@@ -5060,6 +5553,53 @@ impl Store {
             })
     }
 
+    /// Reads one passage or one original by identifier, inside one case.
+    ///
+    /// `None` when this case does not hold it — which is an answer, not a
+    /// failure: a caller holding an identifier from somewhere else needs to
+    /// tell "not here" from "the database broke". Only content and sources can
+    /// be located; every other node kind spans sources and has no one place.
+    pub fn located(&self, case_id: &CaseId, node: &NodeRef) -> Result<Option<LocatedRecord>> {
+        self.require_case(case_id)?;
+        match node.kind {
+            NodeKind::Content => self.query_one(
+                "SELECT source.logical_name, segment.locator, content.text, content.review_state
+                 FROM content
+                 JOIN source_segments segment ON segment.id = content.segment_id
+                 JOIN sources source ON source.id = segment.source_id
+                 WHERE content.id = ?1 AND content.case_id = ?2",
+                params![node.id, case_id.0],
+                |row| {
+                    Ok(LocatedRecord {
+                        source: row.get(0)?,
+                        locator: Some(row.get(1)?),
+                        text: Some(row.get(2)?),
+                        review_state: row.get(3)?,
+                    })
+                },
+            ),
+            NodeKind::Source => self.query_one(
+                "SELECT logical_name, review_state FROM sources
+                 WHERE id = ?1 AND case_id = ?2",
+                params![node.id, case_id.0],
+                |row| {
+                    Ok(LocatedRecord {
+                        source: row.get(0)?,
+                        locator: None,
+                        text: None,
+                        review_state: row.get(1)?,
+                    })
+                },
+            ),
+            NodeKind::ContentGroup
+            | NodeKind::Proposition
+            | NodeKind::Event
+            | NodeKind::Edge
+            | NodeKind::Entity
+            | NodeKind::Advocacy => Ok(None),
+        }
+    }
+
     /// Lists `(proposition_id, text)` in a case for typed linking pickers.
     pub fn propositions(&self, case_id: &CaseId) -> Result<Vec<(String, String)>> {
         self.require_case(case_id)?;
@@ -5813,6 +6353,9 @@ fn intake_profile_labels(profile: &AdapterProfile) -> (&'static str, &'static st
         AdapterProfile::VideoSync { .. } => ("video", "audio_sync"),
         AdapterProfile::VideoEmbed { .. } => ("video", "visual_index"),
         AdapterProfile::AudioDiarize { .. } => ("audio", "diarize"),
+        AdapterProfile::VideoSceneOcr { .. } => ("video", "scene_ocr"),
+        AdapterProfile::AudioEvents { .. } => ("audio", "audio_events"),
+        AdapterProfile::VideoCaption { .. } => ("video", "vlm_caption"),
     }
 }
 

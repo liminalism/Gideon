@@ -17,8 +17,8 @@ mod trt;
 mod vision;
 
 pub use caption::{
-    CaptionBackend, CaptionDocument, DEFAULT_PROMPT, EXTRACTOR_CAPTION, JsonCaptionBackend,
-    SceneCaption, caption_scene, caption_scenes,
+    CaptionBackend, CaptionDocument, DEFAULT_PROMPT, EXTRACTOR_CAPTION, EXTRACTOR_SCENE_OCR,
+    JsonCaptionBackend, SceneCaption, caption_scene, caption_scenes, sanitize_bounded_caption,
 };
 pub use clock::{
     ClockBackend, ClockDocument, ClockReading, EXTRACTOR_CLOCK, JsonClockBackend, OverlayBand,
@@ -45,14 +45,17 @@ pub use soundtrack::{
     AudioSilenceReport, DEFAULT_MUTE_GAP_MS, DEFAULT_SPEECH_GAP_MS, EXTRACTOR_VIDEO_AUDIO_SILENCE,
     EXTRACTOR_VIDEO_SOUNDTRACK, MUTE_SILENCE_RMS, SilenceSpan, SoundtrackInput, SoundtrackOptions,
     attach_audio_silence_gaps, attach_no_audio_observation, detect_audio_silence_spans,
-    merge_soundtrack, soundtrack_batch, soundtrack_request,
+    merge_soundtrack, probe_audio_pts_offset_ms, shift_soundtrack_timestamps, soundtrack_batch,
+    soundtrack_request,
 };
 pub use sync::{
     EXTRACTOR_SYNC, PreparedSyncTrack, SYNC_VERSION, SyncGroupOutcome, SyncMeasurement,
     SyncOptions, SyncPair, SyncSide, correlate_prepared, measure_offset, measurement_to_batch,
     prepare_sync_track, sync_group, sync_pair,
 };
-pub use trt::{TrtCaptionBackend, TrtClockBackend, TrtEmbeddingBackend, TrtVisionBackend};
+pub use trt::{
+    TrtCaptionBackend, TrtClockBackend, TrtEmbeddingBackend, TrtSceneOcrBackend, TrtVisionBackend,
+};
 pub use vision::{
     Detection, DetectionDocument, EXTRACTOR_DETECT, JsonVisionBackend, RawDetection, VisionBackend,
     coco_label, detect_on_scenes, parse_yolo_txt, place_on_scene,

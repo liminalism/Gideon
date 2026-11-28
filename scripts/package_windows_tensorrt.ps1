@@ -92,11 +92,28 @@ param(
     [ValidateSet('bundle', 'download')]
     [string]$DiarizationRuntime = 'bundle',
 
-    # Optional overrides for cached native speech, visual, diarization & media tools (default under .sdk\).
+    # How a user's PC gets the ~50 MB acoustic-events ONNX weights (CED-Small AudioSet,
+    # BOTH cpu and nvidia flavors):
+    #   bundle    ship them inside the package (offline installer).
+    #   download  ship acoustic-runtime-lock.json instead; installer downloads & SHA-256 verifies.
+    [ValidateSet('bundle', 'download')]
+    [string]$AcousticRuntime = 'bundle',
+
+    # How a user's PC gets the ~2.8 GB vlm-scene GGUF + mmproj weights (Qwen2.5-VL-3B-Instruct,
+    # BOTH cpu and nvidia flavors):
+    #   bundle    ship them inside the package (offline installer).
+    #   download  ship caption-runtime-lock.json instead; installer downloads & SHA-256 verifies.
+    [ValidateSet('bundle', 'download')]
+    [string]$CaptionRuntime = 'bundle',
+
+    # Optional overrides for cached native speech, visual, diarization, acoustic, VLM & media tools (default under .sdk\).
     [string]$SherpaOnnxDir,
     [string]$SpeechModelDir,
     [string]$VisualModelDir,
     [string]$DiarizationModelDir,
+    [string]$AcousticModelDir,
+    [string]$CaptionModelDir,
+    [string]$LlamaServerDir,
     [string]$FfmpegDir,
 
     [string[]]$ModelPacks = @(),
@@ -1150,6 +1167,189 @@ if ($DiarizationRuntime -eq 'download') {
         files = @($diarizeLockFiles)
     }
     Write-GideonJson $diarizeLock (Join-Path $OutputDirectory 'diarization-runtime-lock.json') 6
+}
+
+# --- Native CPU non-speech acoustic event pack (optional when .sdk cache is present) ---
+$resolvedAcousticModelDir = if ($AcousticModelDir) { $AcousticModelDir } else { Join-Path $SdkRoot 'models\acoustic-events' }
+$acousticModelFile = Join-Path $resolvedAcousticModelDir 'ced_small_int8.onnx'
+$acousticLabelsFile = Join-Path $resolvedAcousticModelDir 'labels.json'
+if ((Test-Path -LiteralPath $acousticModelFile -PathType Leaf) -and (Test-Path -LiteralPath $acousticLabelsFile -PathType Leaf)) {
+    $acousticPackId = 'acoustic-events'
+    $acousticPack = Join-Path $modelDirectory $acousticPackId
+    $acousticBin = Join-Path $acousticPack 'bin'
+    $acousticModelSubdir = Join-Path $acousticPack 'model'
+    New-Item -ItemType Directory -Path $acousticBin, $acousticModelSubdir -Force | Out-Null
+
+    Copy-RequiredFile (Join-Path $workspaceRoot 'target\release\evidence-trt-acoustic-worker.exe') $acousticBin
+    Copy-RequiredFile (Join-Path $sherpaBinDir 'onnxruntime.dll') $acousticBin
+    if (Test-Path -LiteralPath $ortProvidersShared -PathType Leaf) {
+        Copy-Item -LiteralPath $ortProvidersShared -Destination $acousticBin
+    }
+    Add-VCRuntimeBeside $acousticBin
+
+    Copy-RequiredFile $acousticModelFile (Join-Path $acousticModelSubdir 'ced_small_int8.onnx')
+    Copy-RequiredFile $acousticLabelsFile (Join-Path $acousticModelSubdir 'labels.json')
+
+    $acousticModelHash = (Get-FileHash -LiteralPath (Join-Path $acousticModelSubdir 'ced_small_int8.onnx') -Algorithm SHA256).Hash.ToLowerInvariant()
+    $acousticLabelsHash = (Get-FileHash -LiteralPath (Join-Path $acousticModelSubdir 'labels.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+    $acousticRevHasher = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $acousticRevision = ([System.BitConverter]::ToString(
+            $acousticRevHasher.ComputeHash([Text.Encoding]::UTF8.GetBytes("$acousticModelHash`:$acousticLabelsHash"))
+        )).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $acousticRevHasher.Dispose()
+    }
+
+    function Write-AcousticPackManifest {
+        $selfPath = Join-Path $acousticPack 'manifest.json'
+        $artifacts = Get-ChildItem -LiteralPath $acousticPack -File -Recurse |
+            Where-Object { $_.FullName -ne $selfPath } | Sort-Object FullName | ForEach-Object {
+            $relative = $_.FullName.Substring($acousticPack.Length + 1).Replace('\', '/')
+            $role = switch ($relative) {
+                'bin/evidence-trt-acoustic-worker.exe' { 'worker'; break }
+                'model/ced_small_int8.onnx' { 'model'; break }
+                'model/labels.json' { 'labels'; break }
+                default { 'runtime' }
+            }
+            [ordered]@{
+                role = $role
+                path = $relative
+                sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+        }
+        $manifest = [ordered]@{
+            schema_version = 1
+            id = $acousticPackId
+            revision = $acousticRevision
+            provider = 'onnxruntime/ced-small-audioset'
+            license = 'Apache-2.0'
+            runtime = 'native_cpu'
+            worker = 'bin/evidence-trt-acoustic-worker.exe'
+            worker_args = @(
+                'serve',
+                '--model', 'model/ced_small_int8.onnx',
+                '--labels', 'model/labels.json',
+                '--ort-dll', 'bin/onnxruntime.dll'
+            )
+            operations = @('tag_audio_events')
+            estimated_vram_bytes = [UInt64]536870912
+            artifacts = @($artifacts)
+        }
+        Write-GideonJson $manifest $selfPath 6
+    }
+    Write-AcousticPackManifest
+    $seenIds[$acousticPackId] = $true
+
+    [IO.File]::WriteAllText((Join-Path $licensesDirectory 'Acoustic-Models-NOTICE.txt'), (
+        "Gideon uses CED-Small AudioSet ONNX (Apache-2.0) via ONNX Runtime for non-speech " +
+        "acoustic event triage (sirens, gunshots, shouting, glass breaking, alarms, crying).`r`n"), [Text.UTF8Encoding]::new($false))
+
+    if ($AcousticRuntime -eq 'download') {
+        $prebuiltLock = Join-Path $resolvedAcousticModelDir 'acoustic-runtime-lock.json'
+        if (Test-Path -LiteralPath $prebuiltLock -PathType Leaf) {
+            Remove-Item -LiteralPath (Join-Path $acousticModelSubdir 'ced_small_int8.onnx') -Force
+            Write-AcousticPackManifest
+            Copy-Item -LiteralPath $prebuiltLock -Destination (Join-Path $OutputDirectory 'acoustic-runtime-lock.json') -Force
+        }
+    }
+} else {
+    Write-Host "Skipping acoustic-events pack (cache not found at $resolvedAcousticModelDir)."
+}
+
+# --- Bounded VLM scene skim pack (optional when .sdk cache is present) --------------
+$resolvedCaptionModelDir = if ($CaptionModelDir) { $CaptionModelDir } else { Join-Path $SdkRoot 'models\vlm-scene' }
+$resolvedLlamaDir = if ($LlamaServerDir) { $LlamaServerDir } else { Join-Path $SdkRoot 'llama-cpp' }
+$llamaServerExe = Join-Path $resolvedLlamaDir 'llama-server.exe'
+$captionGguf = Join-Path $resolvedCaptionModelDir 'qwen2.5-vl-3b-instruct-q4_k_m.gguf'
+$captionMmproj = Join-Path $resolvedCaptionModelDir 'mmproj-f16.gguf'
+if ((Test-Path -LiteralPath $llamaServerExe -PathType Leaf) -and (Test-Path -LiteralPath $captionGguf -PathType Leaf) -and (Test-Path -LiteralPath $captionMmproj -PathType Leaf)) {
+    $captionPackId = 'vlm-scene'
+    $captionPack = Join-Path $modelDirectory $captionPackId
+    $captionBin = Join-Path $captionPack 'bin'
+    $captionModelSubdir = Join-Path $captionPack 'model'
+    New-Item -ItemType Directory -Path $captionBin, $captionModelSubdir -Force | Out-Null
+
+    Copy-RequiredFile (Join-Path $workspaceRoot 'target\release\evidence-trt-caption-worker.exe') $captionBin
+    Copy-RequiredFile $llamaServerExe $captionBin
+    Get-ChildItem -LiteralPath $resolvedLlamaDir -Filter '*.dll' -File -ErrorAction SilentlyContinue | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination $captionBin -Force
+    }
+    Add-VCRuntimeBeside $captionBin
+
+    Copy-RequiredFile $captionGguf (Join-Path $captionModelSubdir 'qwen2.5-vl-3b-instruct-q4_k_m.gguf')
+    Copy-RequiredFile $captionMmproj (Join-Path $captionModelSubdir 'mmproj-f16.gguf')
+
+    $capModelHash = (Get-FileHash -LiteralPath (Join-Path $captionModelSubdir 'qwen2.5-vl-3b-instruct-q4_k_m.gguf') -Algorithm SHA256).Hash.ToLowerInvariant()
+    $capMmprojHash = (Get-FileHash -LiteralPath (Join-Path $captionModelSubdir 'mmproj-f16.gguf') -Algorithm SHA256).Hash.ToLowerInvariant()
+    $capRevHasher = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $captionRevision = ([System.BitConverter]::ToString(
+            $capRevHasher.ComputeHash([Text.Encoding]::UTF8.GetBytes("$capModelHash`:$capMmprojHash"))
+        )).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $capRevHasher.Dispose()
+    }
+
+    function Write-CaptionPackManifest {
+        $selfPath = Join-Path $captionPack 'manifest.json'
+        $artifacts = Get-ChildItem -LiteralPath $captionPack -File -Recurse |
+            Where-Object { $_.FullName -ne $selfPath } | Sort-Object FullName | ForEach-Object {
+            $relative = $_.FullName.Substring($captionPack.Length + 1).Replace('\', '/')
+            $role = switch ($relative) {
+                'bin/evidence-trt-caption-worker.exe' { 'worker'; break }
+                'bin/llama-server.exe' { 'server'; break }
+                'model/qwen2.5-vl-3b-instruct-q4_k_m.gguf' { 'model'; break }
+                'model/mmproj-f16.gguf' { 'mmproj'; break }
+                default { 'runtime' }
+            }
+            [ordered]@{
+                role = $role
+                path = $relative
+                sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+        }
+        $manifest = [ordered]@{
+            schema_version = 1
+            id = $captionPackId
+            revision = $captionRevision
+            provider = 'llama.cpp/qwen2.5-vl-3b-instruct'
+            license = 'Apache-2.0 / MIT'
+            runtime = 'native_cpu'
+            worker = 'bin/evidence-trt-caption-worker.exe'
+            worker_args = @(
+                'serve',
+                '--server', 'bin/llama-server.exe',
+                '--model', 'model/qwen2.5-vl-3b-instruct-q4_k_m.gguf',
+                '--mmproj', 'model/mmproj-f16.gguf',
+                '--runtime-dir', 'bin',
+                '--gpu-layers', '99',
+                '--ctx-size', '2048'
+            )
+            operations = @('caption_image')
+            estimated_vram_bytes = [UInt64]4509715660
+            artifacts = @($artifacts)
+        }
+        Write-GideonJson $manifest $selfPath 6
+    }
+    Write-CaptionPackManifest
+    $seenIds[$captionPackId] = $true
+
+    [IO.File]::WriteAllText((Join-Path $licensesDirectory 'VLM-Models-NOTICE.txt'), (
+        "Gideon uses llama.cpp (MIT) and Qwen2.5-VL-3B-Instruct quantized GGUF weights (Apache-2.0) " +
+        "for bounded visible-feature scene skim indexing.`r`n"), [Text.UTF8Encoding]::new($false))
+
+    if ($CaptionRuntime -eq 'download') {
+        $prebuiltCapLock = Join-Path $resolvedCaptionModelDir 'caption-runtime-lock.json'
+        if (Test-Path -LiteralPath $prebuiltCapLock -PathType Leaf) {
+            Remove-Item -LiteralPath (Join-Path $captionModelSubdir 'qwen2.5-vl-3b-instruct-q4_k_m.gguf') -Force
+            Remove-Item -LiteralPath (Join-Path $captionModelSubdir 'mmproj-f16.gguf') -Force
+            Write-CaptionPackManifest
+            Copy-Item -LiteralPath $prebuiltCapLock -Destination (Join-Path $OutputDirectory 'caption-runtime-lock.json') -Force
+        }
+    }
+} else {
+    Write-Host "Skipping vlm-scene pack (cache not found at $resolvedCaptionModelDir / $resolvedLlamaDir)."
 }
 
 if ($Flavor -eq 'nvidia') {

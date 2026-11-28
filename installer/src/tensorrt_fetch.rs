@@ -36,6 +36,10 @@ pub trait RangeSource {
 pub struct FetchProgress {
     /// The file being fetched.
     pub file: String,
+    /// One-based attempt for this file.
+    pub attempt: usize,
+    /// Whether the current attempt has received body bytes.
+    pub receiving: bool,
     /// Compressed bytes received so far, over all files.
     pub done_bytes: u64,
     /// Compressed bytes this fetch will receive in all.
@@ -355,11 +359,20 @@ pub fn fetch_runtime(
         let mut last_error = String::new();
         let start_bytes = done_bytes;
         for attempt in 1..=ATTEMPTS {
+            on_progress(&FetchProgress {
+                file: file.path.clone(),
+                attempt,
+                receiving: false,
+                done_bytes: start_bytes,
+                total_bytes,
+            });
             let mut received = 0u64;
             let mut on_bytes = |n: u64| {
                 received += n;
                 on_progress(&FetchProgress {
                     file: file.path.clone(),
+                    attempt,
+                    receiving: true,
                     done_bytes: start_bytes + received,
                     total_bytes,
                 });
@@ -462,7 +475,6 @@ mod http {
     //! The wheel over HTTPS, through Windows' TLS stack and proxy settings.
 
     use std::io::Read;
-    use std::time::Duration;
 
     use super::RangeSource;
 
@@ -477,20 +489,8 @@ mod http {
         /// (so an office's own root certificates are trusted, as in the
         /// browser) and the proxy from the environment or Windows' settings.
         pub fn new(url: &str) -> Self {
-            let tls = ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::NativeTls)
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                .build();
-            let agent: ureq::Agent = ureq::Agent::config_builder()
-                .tls_config(tls)
-                .proxy(ureq::Proxy::try_from_env())
-                .timeout_connect(Some(Duration::from_secs(30)))
-                .timeout_recv_response(Some(Duration::from_secs(60)))
-                .user_agent(concat!("gideon-installer/", env!("CARGO_PKG_VERSION")))
-                .build()
-                .into();
             Self {
-                agent,
+                agent: crate::download_agent(),
                 url: url.to_owned(),
             }
         }

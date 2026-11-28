@@ -35,6 +35,14 @@ path = "src/bin/evidence-trt-embed-worker.rs"
 name = "evidence-trt-diarize-worker"
 path = "src/bin/evidence-trt-diarize-worker.rs"
 
+[[bin]]
+name = "evidence-trt-acoustic-worker"
+path = "src/bin/evidence-trt-acoustic-worker.rs"
+
+[[bin]]
+name = "evidence-trt-caption-worker"
+path = "src/bin/evidence-trt-caption-worker.rs"
+
 [dependencies]
 clap = { version = "4.6.2", features = ["derive"] }
 interprocess = "2.2.3"

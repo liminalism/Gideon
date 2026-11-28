@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{
     AppearanceType, AssignmentRole, ContactKind, CustodyState, DeadlineOrigin, IdentityLinkState,
-    MatterStatus, OfferState, Sex,
+    MatterStatus, NoteKind, OfferState, Sex,
 };
 
 /// Somebody who can author office records.
@@ -200,6 +200,14 @@ pub struct ProposedNote {
     pub appearance_id: Option<String>,
     /// What the note says. Mentions are read out of this text.
     pub body: String,
+    /// What kind of log entry this is. Absent reads as a memo; on a revision,
+    /// absent keeps the kind the note already has.
+    #[serde(default)]
+    pub kind: Option<NoteKind>,
+    /// The day the thing happened, in `YYYY-MM-DD`, when that is not the day
+    /// it was written down. On a revision, absent keeps the date it has.
+    #[serde(default)]
+    pub occurred_on: Option<String>,
     /// The user writing it. Immutable once written.
     pub author_user_id: String,
 }

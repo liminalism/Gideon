@@ -135,6 +135,55 @@ record evidence-intake-project.inference.universal-tensorrt-integration/1 : mile
     }
 }
 
+record evidence-intake-project.office.client-sheet/1 : milestone {
+    title "Client sheet: the office layer reoriented around how a public defender keeps a file"
+    state active
+    scope [
+        path "docs/domain-rules.md",
+        path "office-core/**",
+        path "src/export_html.rs",
+        path "src/gui/**",
+        path "src/office.rs",
+        path "src/sheet.rs"
+    ]
+    intent """
+        A practicing PD's own file is one page per client: flags, a coverage note, a block per cause number with bond, credit, facts and discovery, and one dated case log. Gideon was matter-keyed, scattered one log line across four places, and had no home for most of those fields. Make that sheet the first tab of the workspace, every new field optional, with the evidence kernel reaching it only as cited passages, a derived discovery line and privileged issue flags.
+        """
+    acceptance {
+        check bridge-and-privilege {
+            statement """
+                A cited passage resolves to its exact locator or is reported broken, and nothing privileged the sheet shows reaches the docket, the matter view or the office database.
+                """
+            method command
+            command "cargo test --all-features --test office_bridge"
+        }
+        check office-sheet-store {
+            statement """
+                The office store holds bond, custody periods with actual-day credit, alerts, uncharged conduct, disposition, a coverage note and typed, dated log entries, and reads them back as one client log.
+                """
+            method command
+            command "cargo test -p office-core --test sheet"
+        }
+        check pd-example-end-to-end {
+            statement """
+                The PD's two-cause example is entered through the Workspace API and rendered as a printable sheet with 49 actual days of credit.
+                """
+            method command
+            command "cargo test --all-features --test daily_workflow the_pd_example"
+        }
+        check workspace-green {
+            statement """
+                Formatting, strict clippy and every test pass.
+                """
+            method command
+            command "cargo test --all-features"
+        }
+    }
+    after [ @evidence-intake-project.office.court-office-foundation ]
+    derived_from [ @evidence-intake-project.office.pd-reference-case-sheet ]
+    author "dk"
+}
+
 record evidence-intake-project.office.court-office-foundation/1 : milestone {
     title "Office layer foundation: clients, matters, calendar, and the Court/Office workspace"
     state completed

@@ -224,3 +224,60 @@ pub struct DiarizeCandidateRow {
     /// Number of transcript segments that already carry a diarization observation.
     pub diarized_count: u32,
 }
+
+/// Summary of one video's Tier 1 retained stills and full-frame scene-text OCR status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SceneOcrCandidateRow {
+    /// Original video source identifier.
+    pub video_source_id: String,
+    /// Owning production identifier.
+    pub production_id: String,
+    /// Owning production display label.
+    pub production_label: String,
+    /// Video filename / logical display name.
+    pub logical_name: String,
+    /// Total derived stills retained on disk for this video.
+    pub total_stills: u32,
+    /// Scene segments that already carry at least one `scene_ocr` observation.
+    pub scanned_stills: u32,
+    /// Scene stills still waiting for scene-text OCR.
+    pub pending_stills: u32,
+}
+
+/// Summary of one audio or video recording's non-speech acoustic event tagging status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AcousticEventCandidateRow {
+    /// Existing audio or video source identifier.
+    pub source_id: String,
+    /// Owning production identifier.
+    pub production_id: String,
+    /// Owning production display label.
+    pub production_label: String,
+    /// Display filename / logical name.
+    pub logical_name: String,
+    /// Broad modality (`"audio"` or `"video"`).
+    pub source_kind: String,
+    /// Number of `audio_events` observations already recorded on this source.
+    pub event_count: u32,
+    /// Whether this recording has already completed an `audio_events` job.
+    pub scanned: bool,
+}
+
+/// Summary of one video's Tier 1 retained stills and bounded VLM scene skim status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CaptionCandidateRow {
+    /// Original video source identifier.
+    pub video_source_id: String,
+    /// Owning production identifier.
+    pub production_id: String,
+    /// Owning production display label.
+    pub production_label: String,
+    /// Video filename / logical display name.
+    pub logical_name: String,
+    /// Total derived stills retained on disk for this video.
+    pub total_stills: u32,
+    /// Scene segments that already carry a `vlm_scene` skim observation.
+    pub captioned_stills: u32,
+    /// Scene stills still waiting for VLM scene skim captioning.
+    pub pending_stills: u32,
+}

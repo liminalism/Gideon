@@ -7,9 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
 
-use evidence_adapter_protocol::{
-    AdapterArtifact, AdapterEvent, AdapterJobRequest, AdapterResultManifest,
-};
+use evidence_adapter_protocol::{AdapterEvent, AdapterJobRequest, AdapterResultManifest};
 
 use crate::{
     BrokerSupervisor, DEFAULT_BROKER_ENDPOINT, Error, IntakeJob, Result, Store, default_data_dir,
@@ -175,13 +173,7 @@ fn execute_job(store: &mut Store, broker: &mut BrokerSupervisor, job: &IntakeJob
         )));
     }
     let result_path = job.artifact_dir.join("result.json");
-    let mut manifest: AdapterResultManifest =
-        serde_json::from_slice(&std::fs::read(&result_path)?)?;
-    manifest.artifacts.push(AdapterArtifact {
-        kind: "log".to_owned(),
-        path: log_path,
-        sha256: None,
-    });
+    let manifest: AdapterResultManifest = serde_json::from_slice(&std::fs::read(&result_path)?)?;
     store.mark_intake_importing(&job.id)?;
     store.commit_intake_result(&job.id, &manifest)
 }

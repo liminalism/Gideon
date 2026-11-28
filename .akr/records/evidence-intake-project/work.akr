@@ -992,6 +992,9 @@ record evidence-intake-project.inference.gui-intake-orchestration/3 : work {
     note """
         Protocol, persistence, adapters, broker bridge, GUI, tests, and release builds are implemented. The local Windows RTX 4060 host contains the native TurboOCR worker and pinned PP-OCR models; the committed Evidence broker built both TensorRT engines and passed real typed PageOcr inference. Final package/doctor evidence remains open because there is no assembled Lege OCR distributable directory with the expected lege-ocr.exe/tensorrt layout and no exported SigLIP, YOLO, Whisper, or Qwen TensorRT model packs; real document/audio/video package smoke and DPI review remain to be run.
         """
+    trace [
+        "Pre-commit read of the additive observation passes: a PTS-shifted soundtrack now keeps the shared locator format, and the acoustic scanned check matches a whole quoted source id."
+    ]
     acceptance {
         check brokered-document {
             statement """
@@ -1144,7 +1147,10 @@ record evidence-intake-project.inference.windows-package/1 : work {
         "The doctor logs used to land inside the package, so they were hashed into its manifest and would have shipped in the installer.",
         "run_windows_tensorrt.ps1 and run_windows_document.ps1 never worked under powershell -File on 5.1: $PSScriptRoot is empty as a param default.",
         "Verified on RTX 4060 (sm_89), TRT 11.5, CUDA 13.4, SDKs off PATH: both doctors pass and a synthetic scanned PDF OCRs all five lines verbatim.",
-        "Local NVIDIA package is 705 MB; runtime is nvinfer_11 (391 MB) plus the sm_89 builder (180 MB). Installer default adds 75/86/120 builders."
+        "Local NVIDIA package is 705 MB; runtime is nvinfer_11 (391 MB) plus the sm_89 builder (180 MB). Installer default adds 75/86/120 builders.",
+        "The model downloader omitted explicit native TLS, unlike the wheel client. Worker disconnection was ignored, so a transport panic could leave Setup displaying its last step indefinitely.",
+        "Header deadlines do not cover stalled response bodies. Share the Windows HTTPS configuration and expose verified module progress alongside the overall installation progress.",
+        "A clean release Setup run fetched and loaded all three CPU model packs. The live wheel member test confirmed the shared HTTPS configuration also preserves NVIDIA range retrieval."
     ]
     after [ @evidence-intake-project.inference.model-migrations ]
     part_of [ @evidence-intake-project.inference.universal-tensorrt-integration ]
@@ -1326,6 +1332,77 @@ record evidence-intake-project.office.calendar-and-docket/1 : work {
     depends_on [ @evidence-intake-project.office.office-core-crate ]
     implements [ @evidence-intake-project.decision.office-layer-around-the-kernel ]
     part_of [ @evidence-intake-project.office.court-office-foundation ]
+}
+
+record evidence-intake-project.office.client-sheet-bridge/1 : work {
+    title "ClientSheet read model and the evidence bridge: resolved citations, derived discovery line, privileged issue flags"
+    state proposed
+    scope [
+        path "src/gui/mod.rs",
+        path "src/office.rs",
+        path "src/sheet.rs",
+        path "tests/office_bridge.rs"
+    ]
+    intent """
+        The sheet is the one place a matter's facts meet its discovery. Assemble it where both databases are open, without adding kernel schema and without letting privileged kernel material reach the docket or the office database.
+        """
+    trace [
+        "The sheet is its own read model in src/sheet.rs, not a wider DocketRow: the existing privilege test forbids issue text in the docket and matter view.",
+        "Kernel gained one generic read, Store::located, and no schema: resolving a pointer needs source, locator and review state, which no existing public read returned together.",
+        "Discovery counts come from Store::overview rather than case_standing, which is far heavier and is recomputed every frame the tab is drawn.",
+        "Issue flags reuse advocacy items of kind legal_issue and motion_issue through issue_workspaces; only title and status cross, so analysis text stays in the kernel.",
+        "Workspace::cite_passage checks the kernel before writing, while OfficeStore::cite cannot: the office stores bare identifiers and a later-missing node reads as Broken.",
+        "The fixture case already carries two issues, so the bridge test asserts the flagged title is present rather than that it is the only one."
+    ]
+    after [ @evidence-intake-project.office.client-sheet-store ]
+    part_of [ @evidence-intake-project.office.client-sheet ]
+    author "dk"
+}
+
+record evidence-intake-project.office.client-sheet-gui/1 : work {
+    title "Client Sheet tab, one-line case log entry, in-place edits, and the printable sheet"
+    state proposed
+    scope [
+        path "src/export_html.rs",
+        path "src/gui/liminal/**",
+        path "tests/daily_workflow.rs"
+    ]
+    intent """
+        The PD works on one page with no required fields and logs in one terse line. Reshape the File & Notes tab into that page and print it as the coverage sheet.
+        """
+    trace [
+        "Every in-place edit goes through one EditField modal keyed by SheetField, because liminalkit list rows have fixed heights and no inline text field per row.",
+        "parse_log_line only honours a code that ends in a colon, so a line beginning 'Client called' is prose; the PD writes APT:, IH:, PTC: that way.",
+        "A bare M/D date that has not come yet this year is read as last year's, since a log records what already happened.",
+        "Adding the office subcommands overflowed the one-mebibyte Windows main-thread stack in debug builds, so the CLI now runs on a thread with an explicit stack.",
+        "liminalkit is software-rendered, so tests/sheet_render.rs paints the tab into a WindowBuffer; three layout defects were found by looking at that frame.",
+        "Prose wrap width is derived from the panel width instead of a fixed character count, after the first render wrapped at half the available width.",
+        "Status and switch controls on a cause header both read Open in the first render; they are now Status: Open and Switch or Current.",
+        "The multi-line composer was kept as a Long toggle beside the one-line entry rather than removed, and Ctrl+Enter submits only while it is showing."
+    ]
+    after [ @evidence-intake-project.office.client-sheet-bridge ]
+    part_of [ @evidence-intake-project.office.client-sheet ]
+    author "dk"
+}
+
+record evidence-intake-project.office.client-sheet-store/1 : work {
+    title "office-core schema v7: sheet fields, custody periods, alerts, citations, and the typed, dated case log"
+    state active
+    scope [ path "office-core/**", path "src/main.rs" ]
+    intent """
+        Give the office database a home for what the PD's page carries and Gideon lacked, additively, so an existing office.sqlite migrates in place and nothing becomes mandatory.
+        """
+    trace [
+        "Field edits are one setter per enum-named column rather than an edit struct: the GUI edits one field at a time and blank must mean clear.",
+        "A court outcome is a derived log line read off the setting, so the Log Outcome flow stays the single place it is typed.",
+        "Custody periods are a table, not two matter columns: a client re-arrested after bonding out has two stretches and credit is their sum.",
+        "Overlapping periods are refused because credit sums rows; an open period blocks later ones until closed.",
+        "Alias, contact and alert triggers now touch the client row so the search text has one definition instead of four copies drifting apart.",
+        "ProposedMatter was left alone; bond and facts are set after opening, which avoided touching every matter literal in fixtures and tests.",
+        "Credit renders ISO dates, not month names as first planned: every other date in the app is ISO and civil_date has no month vocabulary."
+    ]
+    part_of [ @evidence-intake-project.office.client-sheet ]
+    author "dk"
 }
 
 record evidence-intake-project.office.court-office-gui/1 : work {

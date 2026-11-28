@@ -141,11 +141,20 @@ pub fn fetch_speech_weights(
         let mut succeeded = false;
         for attempt in 1..=ATTEMPTS {
             let base = done_bytes;
+            on_progress(&FetchProgress {
+                file: file.path.clone(),
+                attempt,
+                receiving: false,
+                done_bytes: base,
+                total_bytes,
+            });
             let mut received = 0_u64;
             let outcome = fetch_one(source, file, target, &mut |n| {
                 received += n;
                 on_progress(&FetchProgress {
                     file: file.path.clone(),
+                    attempt,
+                    receiving: true,
                     done_bytes: base + received,
                     total_bytes,
                 });
@@ -289,7 +298,6 @@ pub use windows_http::HttpFileSource;
 #[cfg(windows)]
 mod windows_http {
     use std::io::Read;
-    use std::time::Duration;
 
     use super::FileSource;
 
@@ -301,13 +309,8 @@ mod windows_http {
     impl HttpFileSource {
         /// Creates a new HTTPS downloader.
         pub fn new() -> Self {
-            let config = ureq::Agent::config_builder()
-                .timeout_connect(Some(Duration::from_secs(30)))
-                .timeout_recv_response(Some(Duration::from_secs(60)))
-                .proxy(ureq::Proxy::try_from_env())
-                .build();
             Self {
-                agent: config.into(),
+                agent: crate::download_agent(),
             }
         }
     }
@@ -457,9 +460,21 @@ mod tests {
             (lock.files[1].url.clone(), b"dec".to_vec()),
         ]));
         let root = tempfile::tempdir().unwrap();
-        let err = fetch_speech_weights(&source, &lock, root.path(), &mut |_| {}, &mut |_| {})
-            .unwrap_err();
+        let mut attempts = Vec::new();
+        let err = fetch_speech_weights(
+            &source,
+            &lock,
+            root.path(),
+            &mut |progress| {
+                if !progress.receiving {
+                    attempts.push((progress.attempt, progress.done_bytes));
+                }
+            },
+            &mut |_| {},
+        )
+        .unwrap_err();
         assert!(err.contains("does not match"));
+        assert_eq!(attempts, [(1, 0), (2, 0), (3, 0)]);
         assert!(!root.path().join(&lock.files[0].path).exists());
         assert!(
             !root

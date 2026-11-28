@@ -23,13 +23,14 @@ use crate::authoring::{
 use crate::civil_date::{CivilDate, require_time};
 use crate::error::{Error, Result};
 use crate::model::{
-    AssignmentRole, ContactKind, CustodyState, IdentityLinkState, MatterStatus, MentionTag,
-    NoteScope, OfferState, Sex,
+    AssignmentRole, ClientField, ContactKind, CustodyState, IdentityLinkState, MatterField,
+    MatterStatus, MentionTag, NoteKind, NoteScope, OfferState, Sex,
 };
 use crate::views::{
-    AppearanceSummary, ClientContactRow, ClientProfile, DeadlineRow, DocketDay, DocketEntry,
-    DocketMatterLine, MatterAssignmentRow, MatterLinkRow, MatterProfile, MatterSummary, NoteEntry,
-    NoteHistory, OfficeSearchHit, PossiblePerson, UpcomingDeadlines,
+    AlertRow, AppearanceSummary, CitationRow, ClientContactRow, ClientProfile, CustodyPeriodRow,
+    DeadlineRow, DocketDay, DocketEntry, DocketMatterLine, LogEntry, MatterAssignmentRow,
+    MatterLinkRow, MatterProfile, MatterSummary, NoteEntry, NoteHistory, OfficeSearchHit,
+    PossiblePerson, UpcomingDeadlines,
 };
 
 /// Number of migrations applied by [`OfficeStore::migrate`].
@@ -39,7 +40,7 @@ use crate::views::{
 /// and re-runnable regardless: a database at any earlier version — including
 /// one written before this stamp existed, which reads as zero — runs all of
 /// them again.
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 /// Prepared statements held per connection.
 ///
@@ -102,6 +103,23 @@ impl OfficeStore {
         Self::add_column_if_missing(connection, "clients", "sex", "TEXT")?;
         Self::add_column_if_missing(connection, "clients", "preferred_language", "TEXT")?;
         connection.execute_batch(include_str!("../migrations/0006_client_demographics.sql"))?;
+        // The client sheet. Same retrofit, same reason: nullable columns whose
+        // shape 0007 enforces forward. Notes can never be updated, so a note
+        // written before these two columns existed keeps them empty for good.
+        for (table, column) in [
+            ("clients", "location"),
+            ("clients", "uncharged"),
+            ("clients", "history"),
+            ("matters", "bond"),
+            ("matters", "facts_summary"),
+            ("matters", "disposition"),
+            ("matters", "disposed_on"),
+            ("notes", "kind"),
+            ("notes", "occurred_on"),
+        ] {
+            Self::add_column_if_missing(connection, table, column, "TEXT")?;
+        }
+        connection.execute_batch(include_str!("../migrations/0007_client_sheet.sql"))?;
         Ok(())
     }
 
@@ -343,20 +361,29 @@ impl OfficeStore {
         let row = self
             .query_one(
                 "SELECT c.display_name, c.date_of_birth, c.sex, c.preferred_language, c.notes,
-                        u.display_name, c.created_at
+                        u.display_name, c.created_at, c.location, c.uncharged, c.history
                  FROM clients c JOIN users u ON u.id = c.author_user_id
                  WHERE c.id = ?1",
                 params![client_id],
                 |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                        row.get::<_, Option<String>>(4)?,
-                        row.get::<_, String>(5)?,
-                        row.get::<_, String>(6)?,
-                    ))
+                    Ok(ClientProfile {
+                        id: String::new(),
+                        display_name: row.get(0)?,
+                        date_of_birth: row.get(1)?,
+                        sex: row.get(2)?,
+                        preferred_language: row.get(3)?,
+                        notes: row.get(4)?,
+                        opened_by: row.get(5)?,
+                        created_at: row.get(6)?,
+                        location: row.get(7)?,
+                        uncharged: row.get(8)?,
+                        history: row.get(9)?,
+                        alerts: Vec::new(),
+                        aliases: Vec::new(),
+                        contacts: Vec::new(),
+                        matters: Vec::new(),
+                        next_setting: None,
+                    })
                 },
             )?
             .ok_or_else(|| Error::NotFound {
@@ -388,18 +415,108 @@ impl OfficeStore {
 
         Ok(ClientProfile {
             id: client_id.to_owned(),
-            display_name: row.0,
-            date_of_birth: row.1,
-            sex: row.2,
-            preferred_language: row.3,
-            notes: row.4,
+            alerts: self.alerts(client_id)?,
             aliases,
             contacts,
             matters,
             next_setting,
-            opened_by: row.5,
-            created_at: row.6,
+            ..row
         })
+    }
+
+    /// Corrects one field of a client record.
+    ///
+    /// A blank value clears the field, except the name, which a record cannot
+    /// be without. Who opened the record, and when, are not fields: the schema
+    /// refuses to change them.
+    pub fn set_client_field(&self, client_id: &str, field: ClientField, value: &str) -> Result<()> {
+        self.require_client(client_id)?;
+        let value = match field {
+            ClientField::DisplayName => Some(require_text(value, "a client must have a name")?),
+            ClientField::DateOfBirth => optional_date(Some(value))?,
+            ClientField::Location
+            | ClientField::Uncharged
+            | ClientField::History
+            | ClientField::Notes => optional(Some(value)),
+        };
+        self.connection
+            .prepare_cached(&format!(
+                "UPDATE clients SET {} = ?2 WHERE id = ?1",
+                field.as_str()
+            ))?
+            .execute(params![client_id, value])?;
+        Ok(())
+    }
+
+    // ----- alerts ----------------------------------------------------------
+
+    /// Raises an alert on a client, in the writer's own words.
+    ///
+    /// Not a vocabulary: [`ALERT_SUGGESTIONS`] fills in common ones, and
+    /// anything else a defender needs to see first is just as valid.
+    pub fn add_alert(&self, client_id: &str, text: &str, author_user_id: &str) -> Result<String> {
+        self.require_user(author_user_id)?;
+        self.require_client(client_id)?;
+        let text = require_text(text, "an alert must say something")?;
+        let id = Uuid::now_v7().to_string();
+        self.connection
+            .prepare_cached(
+                "INSERT INTO client_alerts (id, client_id, text, author_user_id)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?
+            .execute(params![id, client_id, text, author_user_id])?;
+        Ok(id)
+    }
+
+    /// Clears an alert that no longer applies.
+    ///
+    /// The row stays, with the name of whoever cleared it and the day they
+    /// did: a flag that once governed advice is part of the file.
+    pub fn clear_alert(&self, alert_id: &str, cleared_by_user_id: &str) -> Result<()> {
+        self.require_user(cleared_by_user_id)?;
+        let cleared: Option<Option<String>> = self.query_one(
+            "SELECT cleared_on FROM client_alerts WHERE id = ?1",
+            params![alert_id],
+            |row| row.get(0),
+        )?;
+        match cleared {
+            None => Err(Error::NotFound {
+                kind: "alert",
+                id: alert_id.to_owned(),
+            }),
+            Some(Some(on)) => Err(Error::InvalidRecord(format!(
+                "alert `{alert_id}` was already cleared on {on}"
+            ))),
+            Some(None) => {
+                let today = self.today()?;
+                self.connection
+                    .prepare_cached(
+                        "UPDATE client_alerts SET cleared_on = ?2, cleared_by_user_id = ?3
+                         WHERE id = ?1",
+                    )?
+                    .execute(params![alert_id, today, cleared_by_user_id])?;
+                Ok(())
+            }
+        }
+    }
+
+    /// A client's live alerts, oldest first.
+    pub fn alerts(&self, client_id: &str) -> Result<Vec<AlertRow>> {
+        self.collect(
+            "SELECT a.id, a.text, u.display_name, a.created_at
+             FROM client_alerts a JOIN users u ON u.id = a.author_user_id
+             WHERE a.client_id = ?1 AND a.cleared_on IS NULL
+             ORDER BY a.created_at, a.id",
+            params![client_id],
+            |row| {
+                Ok(AlertRow {
+                    id: row.get(0)?,
+                    text: row.get(1)?,
+                    raised_by: row.get(2)?,
+                    raised_at: row.get(3)?,
+                })
+            },
+        )
     }
 
     /// Languages the office already records, most common first, for a chooser.
@@ -519,6 +636,263 @@ impl OfficeStore {
         Ok(())
     }
 
+    /// Corrects one field of a matter.
+    ///
+    /// A blank value clears the field, except the caption, which a matter
+    /// cannot be without. Nothing here is required to be filled in: a matter
+    /// with no bond recorded is a matter nobody has written the bond on.
+    pub fn set_matter_field(&self, matter_id: &str, field: MatterField, value: &str) -> Result<()> {
+        self.matter_client(matter_id)?;
+        let value = match field {
+            MatterField::Caption => Some(require_text(value, "a matter must have a caption")?),
+            MatterField::DisposedOn => optional_date(Some(value))?,
+            MatterField::CourtNumber
+            | MatterField::ChargeSummary
+            | MatterField::Bond
+            | MatterField::FactsSummary
+            | MatterField::OfferSummary
+            | MatterField::Disposition => optional(Some(value)),
+        };
+        self.connection
+            .prepare_cached(&format!(
+                "UPDATE matters SET {} = ?2 WHERE id = ?1",
+                field.as_str()
+            ))?
+            .execute(params![matter_id, value])?;
+        Ok(())
+    }
+
+    // ----- custody periods and credit --------------------------------------
+
+    /// Records a stretch the client was held on a matter.
+    ///
+    /// `ended_on` absent means still held. Enforces real dates in order, one
+    /// open period per matter, and no overlap with a period already recorded —
+    /// an overlap would count the same day twice toward credit.
+    pub fn open_custody_period(
+        &self,
+        matter_id: &str,
+        began_on: &str,
+        ended_on: Option<&str>,
+        author_user_id: &str,
+    ) -> Result<String> {
+        self.require_user(author_user_id)?;
+        self.matter_client(matter_id)?;
+        let began = CivilDate::require(began_on.trim())?;
+        let ended = match optional_date(ended_on)? {
+            Some(text) => Some(CivilDate::require(&text)?),
+            None => None,
+        };
+        if ended.is_some_and(|end| began.days_until(end) < 0) {
+            return Err(Error::InvalidRecord(
+                "a custody period ends on or after the day it began".to_owned(),
+            ));
+        }
+        self.refuse_overlapping_custody(matter_id, began, ended, None)?;
+        let id = Uuid::now_v7().to_string();
+        self.connection
+            .prepare_cached(
+                "INSERT INTO custody_periods (id, matter_id, began_on, ended_on, author_user_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?
+            .execute(params![
+                id,
+                matter_id,
+                began.to_text(),
+                ended.map(CivilDate::to_text),
+                author_user_id
+            ])?;
+        Ok(id)
+    }
+
+    /// Records the last day of a custody period still open.
+    pub fn close_custody_period(&self, period_id: &str, ended_on: &str) -> Result<()> {
+        let (matter_id, began, already): (String, String, Option<String>) = self
+            .query_one(
+                "SELECT matter_id, began_on, ended_on FROM custody_periods WHERE id = ?1",
+                params![period_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?
+            .ok_or_else(|| Error::NotFound {
+                kind: "custody period",
+                id: period_id.to_owned(),
+            })?;
+        if let Some(on) = already {
+            return Err(Error::InvalidRecord(format!(
+                "custody period `{period_id}` already ended on {on}"
+            )));
+        }
+        let began = CivilDate::require(&began)?;
+        let ended = CivilDate::require(ended_on.trim())?;
+        if began.days_until(ended) < 0 {
+            return Err(Error::InvalidRecord(
+                "a custody period ends on or after the day it began".to_owned(),
+            ));
+        }
+        self.refuse_overlapping_custody(&matter_id, began, Some(ended), Some(period_id))?;
+        self.connection
+            .prepare_cached("UPDATE custody_periods SET ended_on = ?2 WHERE id = ?1")?
+            .execute(params![period_id, ended.to_text()])?;
+        Ok(())
+    }
+
+    /// Removes a custody period recorded by mistake.
+    ///
+    /// A period is arithmetic input, not testimony: a wrong date is corrected
+    /// by removing the row and recording the right one.
+    pub fn remove_custody_period(&self, period_id: &str) -> Result<()> {
+        let removed = self
+            .connection
+            .prepare_cached("DELETE FROM custody_periods WHERE id = ?1")?
+            .execute(params![period_id])?;
+        if removed == 0 {
+            return Err(Error::NotFound {
+                kind: "custody period",
+                id: period_id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    fn refuse_overlapping_custody(
+        &self,
+        matter_id: &str,
+        began: CivilDate,
+        ended: Option<CivilDate>,
+        except: Option<&str>,
+    ) -> Result<()> {
+        // An open period reaches forever for this purpose: nothing may begin
+        // after it until it is closed.
+        let last = ended.map_or_else(|| "9999-12-31".to_owned(), CivilDate::to_text);
+        let clash = self.exists(
+            "SELECT 1 FROM custody_periods
+             WHERE matter_id = ?1 AND id IS NOT ?4
+               AND began_on <= ?3 AND COALESCE(ended_on, '9999-12-31') >= ?2",
+            params![matter_id, began.to_text(), last, except],
+        )?;
+        if clash {
+            return Err(Error::InvalidRecord(
+                "that custody period overlaps one already recorded on this matter".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// A matter's custody periods, earliest first, each with its day count.
+    fn custody_periods(&self, matter_id: &str, today: &str) -> Result<Vec<CustodyPeriodRow>> {
+        let measuring = CivilDate::require(today)?;
+        self.collect(
+            "SELECT id, began_on, ended_on FROM custody_periods
+             WHERE matter_id = ?1 ORDER BY began_on, id",
+            params![matter_id],
+            |row| {
+                let began_on: String = row.get(1)?;
+                let ended_on: Option<String> = row.get(2)?;
+                Ok(CustodyPeriodRow {
+                    id: row.get(0)?,
+                    days: days_held(&began_on, ended_on.as_deref(), measuring),
+                    began_on,
+                    ended_on,
+                })
+            },
+        )
+    }
+
+    // ----- citations -------------------------------------------------------
+
+    /// Points a matter at a passage, or an original, in its linked case.
+    ///
+    /// The matter must already be linked to a case, and the citation is filed
+    /// under that case. The identifiers are stored as given and never resolved
+    /// here. Citing the same thing twice is the same citation.
+    pub fn cite(
+        &self,
+        matter_id: &str,
+        node_kind: &str,
+        node_id: &str,
+        author_user_id: &str,
+    ) -> Result<String> {
+        self.require_user(author_user_id)?;
+        self.matter_client(matter_id)?;
+        let node = require_text(node_id, "a citation must name what it cites")?;
+        if !matches!(node_kind, "content" | "source") {
+            return Err(Error::InvalidRecord(
+                "a matter cites a passage or an original, nothing else".to_owned(),
+            ));
+        }
+        let case: Option<String> = self
+            .query_one(
+                "SELECT evidence_case_id FROM matters WHERE id = ?1",
+                params![matter_id],
+                |row| row.get(0),
+            )?
+            .flatten();
+        let Some(case) = case else {
+            return Err(Error::InvalidRecord(
+                "a matter with no linked case has nothing to cite".to_owned(),
+            ));
+        };
+        if let Some(existing) = self.query_one(
+            "SELECT id FROM matter_citations
+             WHERE matter_id = ?1 AND evidence_case_id = ?2 AND node_kind = ?3 AND node_id = ?4",
+            params![matter_id, case, node_kind, node],
+            |row| row.get::<_, String>(0),
+        )? {
+            return Ok(existing);
+        }
+        let id = Uuid::now_v7().to_string();
+        self.connection
+            .prepare_cached(
+                "INSERT INTO matter_citations
+                   (id, matter_id, evidence_case_id, node_kind, node_id, author_user_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?
+            .execute(params![
+                id,
+                matter_id,
+                case,
+                node_kind,
+                node,
+                author_user_id
+            ])?;
+        Ok(id)
+    }
+
+    /// Removes a citation. It is a pointer, not a record of anything.
+    pub fn remove_citation(&self, citation_id: &str) -> Result<()> {
+        let removed = self
+            .connection
+            .prepare_cached("DELETE FROM matter_citations WHERE id = ?1")?
+            .execute(params![citation_id])?;
+        if removed == 0 {
+            return Err(Error::NotFound {
+                kind: "citation",
+                id: citation_id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    fn citations(&self, matter_id: &str) -> Result<Vec<CitationRow>> {
+        self.collect(
+            "SELECT c.id, c.evidence_case_id, c.node_kind, c.node_id, u.display_name, c.created_at
+             FROM matter_citations c JOIN users u ON u.id = c.author_user_id
+             WHERE c.matter_id = ?1
+             ORDER BY c.created_at, c.id",
+            params![matter_id],
+            |row| {
+                Ok(CitationRow {
+                    id: row.get(0)?,
+                    evidence_case_id: row.get(1)?,
+                    node_kind: row.get(2)?,
+                    node_id: row.get(3)?,
+                    cited_by: row.get(4)?,
+                    cited_at: row.get(5)?,
+                })
+            },
+        )
+    }
+
     /// Ties two matters of the same client together.
     ///
     /// Enforces that both belong to one person — related matters are the office
@@ -577,7 +951,7 @@ impl OfficeStore {
                 "SELECT m.client_id, c.display_name, m.caption, m.court_number, ct.name,
                         m.status, m.custody_state, m.offer_state, m.offer_summary,
                         m.charge_summary, m.opened_on, m.last_contact_on, m.evidence_case_id,
-                        u.display_name
+                        u.display_name, m.bond, m.facts_summary, m.disposition, m.disposed_on
                  FROM matters m
                  JOIN clients c ON c.id = m.client_id
                  JOIN users u ON u.id = m.author_user_id
@@ -601,6 +975,13 @@ impl OfficeStore {
                         last_contact_on: row.get(11)?,
                         evidence_case_id: row.get(12)?,
                         opened_by: row.get(13)?,
+                        bond: row.get(14)?,
+                        facts_summary: row.get(15)?,
+                        disposition: row.get(16)?,
+                        disposed_on: row.get(17)?,
+                        custody_periods: Vec::new(),
+                        credit_days: 0,
+                        citations: Vec::new(),
                         assignments: Vec::new(),
                         related: Vec::new(),
                         settings: Vec::new(),
@@ -661,9 +1042,13 @@ impl OfficeStore {
         let today = self.today()?;
         let deadlines = self.deadline_rows("d.matter_id = ?1", params![matter_id], &today, None)?;
         let notes = self.notes_for(NoteScope::Matter, matter_id)?;
+        let custody_periods = self.custody_periods(matter_id, &today)?;
 
         Ok(MatterProfile {
             id: matter_id.to_owned(),
+            credit_days: custody_periods.iter().map(|period| period.days).sum(),
+            custody_periods,
+            citations: self.citations(matter_id)?,
             assignments,
             related,
             settings,
@@ -692,8 +1077,9 @@ impl OfficeStore {
                           WHERE am.matter_id = m.id AND a.cancelled = 0),
                         (SELECT count(*) FROM deadlines d
                           WHERE d.matter_id = m.id AND d.satisfied = 0),
-                        m.evidence_case_id
+                        m.evidence_case_id, c.display_name
                  FROM matters m
+                 JOIN clients c ON c.id = m.client_id
                  LEFT JOIN courts ct ON ct.id = m.court_id
                  WHERE {predicate}
                  ORDER BY CASE m.status WHEN 'open' THEN 1 WHEN 'pending_appointment' THEN 2
@@ -714,6 +1100,7 @@ impl OfficeStore {
                     next_setting: row.get(8)?,
                     open_deadlines: row.get(9)?,
                     evidence_case_id: row.get(10)?,
+                    client: row.get(11)?,
                 })
             },
         )
@@ -1145,16 +1532,19 @@ impl OfficeStore {
                     open_deadlines: 0,
                     notes: 0,
                     outcome: row.get(9)?,
+                    alerts: Vec::new(),
                 })
             },
         )?;
 
+        let today = self.today()?;
         let mut lines = self.connection.prepare_cached(
             "SELECT m.id, m.caption, m.court_number, m.charge_summary, m.status,
                     m.custody_state, m.offer_state, m.offer_summary, am.override_note,
                     m.evidence_case_id, m.last_contact_on,
                     (SELECT count(*) FROM deadlines d
-                      WHERE d.matter_id = m.id AND d.satisfied = 0)
+                      WHERE d.matter_id = m.id AND d.satisfied = 0),
+                    m.bond
              FROM appearance_matters am
              JOIN matters m ON m.id = am.matter_id
              WHERE am.appearance_id = ?1
@@ -1191,9 +1581,23 @@ impl OfficeStore {
                         offer_summary: row.get(7)?,
                         override_note: row.get(8)?,
                         evidence_case_id: row.get(9)?,
+                        bond: row.get(12)?,
+                        credit_days: 0,
                     })
                 })?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
+            for line in &mut entry.matters {
+                line.credit_days = self
+                    .custody_periods(&line.id, &today)?
+                    .iter()
+                    .map(|period| period.days)
+                    .sum();
+            }
+            entry.alerts = self
+                .alerts(&entry.client_id)?
+                .into_iter()
+                .map(|alert| alert.text)
+                .collect();
             entry.last_contact = last_contact;
             entry.open_deadlines = open_deadlines;
             entry.notes = note_count.query_row(params![entry.id], |row| row.get(0))?;
@@ -1229,6 +1633,12 @@ impl OfficeStore {
         self.require_user(&proposal.author_user_id)?;
         let (scope, subject) = self.note_scope(proposal)?;
         let body = require_text(&proposal.body, "a note must say something")?;
+        let occurred_on = optional_date(proposal.occurred_on.as_deref())?;
+        if proposal.kind == Some(NoteKind::Coverage) && scope != NoteScope::Client {
+            return Err(Error::InvalidRecord(
+                "a coverage note is filed under the client".to_owned(),
+            ));
+        }
         let id = supplied_or_generated(proposal.id.as_deref());
         self.refuse_existing("note", "notes", &id)?;
         self.insert_note(&NoteVersion {
@@ -1239,6 +1649,8 @@ impl OfficeStore {
             version: 1,
             supersedes: None,
             author_user_id: &proposal.author_user_id,
+            kind: proposal.kind,
+            occurred_on: occurred_on.as_deref(),
         })?;
         self.note(&id)
     }
@@ -1266,6 +1678,18 @@ impl OfficeStore {
             Error::InvalidRecord(format!("note `{note_id}` has an unreadable scope"))
         })?;
         let body = require_text(&proposal.body, "a note must say something")?;
+        // A revision corrects the words. The kind and the day it happened come
+        // along unless the revision says otherwise.
+        let kind = proposal
+            .kind
+            .or_else(|| current.kind.as_deref().and_then(NoteKind::from_db));
+        let occurred_on =
+            optional_date(proposal.occurred_on.as_deref())?.or_else(|| current.occurred_on.clone());
+        if kind == Some(NoteKind::Coverage) && scope != NoteScope::Client {
+            return Err(Error::InvalidRecord(
+                "a coverage note is filed under the client".to_owned(),
+            ));
+        }
         let id = supplied_or_generated(proposal.id.as_deref());
         self.refuse_existing("note", "notes", &id)?;
         self.insert_note(&NoteVersion {
@@ -1276,11 +1700,14 @@ impl OfficeStore {
             version: current.version + 1,
             supersedes: Some(note_id),
             author_user_id: &proposal.author_user_id,
+            kind,
+            occurred_on: occurred_on.as_deref(),
         })?;
         self.note(&id)
     }
 
     fn insert_note(&mut self, version: &NoteVersion<'_>) -> Result<()> {
+        let today = self.today()?;
         let transaction = self.connection.transaction()?;
         let (client, matter, appearance) = match version.scope {
             NoteScope::Client => (Some(version.subject_id), None, None),
@@ -1290,8 +1717,8 @@ impl OfficeStore {
         transaction.execute(
             "INSERT INTO notes
                (id, client_id, matter_id, appearance_id, body, version, supersedes_note_id,
-                author_user_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                author_user_id, kind, occurred_on)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 version.id,
                 client,
@@ -1300,9 +1727,30 @@ impl OfficeStore {
                 version.body,
                 version.version,
                 version.supersedes,
-                version.author_user_id
+                version.author_user_id,
+                version.kind.map(NoteKind::as_str),
+                version.occurred_on
             ],
         )?;
+        if version.kind == Some(NoteKind::Client) {
+            // Talking to the client is contact, so the log line is the only
+            // thing a defender has to write. It raises the date and never
+            // lowers it: an old meeting logged late does not undo a newer one.
+            transaction.execute(
+                "UPDATE matters SET last_contact_on = ?4
+                 WHERE (last_contact_on IS NULL OR last_contact_on < ?4)
+                   AND (id = ?2
+                        OR (?1 IS NOT NULL AND client_id = ?1 AND status <> 'closed')
+                        OR id IN (SELECT matter_id FROM appearance_matters
+                                   WHERE appearance_id = ?3))",
+                params![
+                    client,
+                    matter,
+                    appearance,
+                    version.occurred_on.unwrap_or(&today)
+                ],
+            )?;
+        }
         for tag in mentions_in(version.body) {
             transaction.execute(
                 "INSERT OR IGNORE INTO note_mentions (id, note_id, tag) VALUES (?1, ?2, ?3)",
@@ -1356,7 +1804,8 @@ impl OfficeStore {
         let mut entry = self
             .query_one(
                 "SELECT n.id, n.client_id, n.matter_id, n.appearance_id, n.body, n.version,
-                        n.supersedes_note_id, u.display_name, n.created_at
+                        n.supersedes_note_id, u.display_name, n.created_at, n.kind,
+                        n.occurred_on
                  FROM notes n JOIN users u ON u.id = n.author_user_id
                  WHERE n.id = ?1",
                 params![note_id],
@@ -1380,7 +1829,8 @@ impl OfficeStore {
         let mut entries = self.collect(
             &format!(
                 "SELECT n.id, n.client_id, n.matter_id, n.appearance_id, n.body, n.version,
-                        n.supersedes_note_id, u.display_name, n.created_at
+                        n.supersedes_note_id, u.display_name, n.created_at, n.kind,
+                        n.occurred_on
                  FROM notes n JOIN users u ON u.id = n.author_user_id
                  WHERE n.{column} = ?1
                    AND NOT EXISTS (SELECT 1 FROM notes later
@@ -1437,7 +1887,7 @@ impl OfficeStore {
     pub fn notes_mentioning(&self, tag: MentionTag) -> Result<Vec<NoteEntry>> {
         let mut entries = self.collect(
             "SELECT n.id, n.client_id, n.matter_id, n.appearance_id, n.body, n.version,
-                    n.supersedes_note_id, u.display_name, n.created_at
+                    n.supersedes_note_id, u.display_name, n.created_at, n.kind, n.occurred_on
              FROM notes n
              JOIN users u ON u.id = n.author_user_id
              JOIN note_mentions t ON t.note_id = n.id
@@ -1451,6 +1901,168 @@ impl OfficeStore {
             entry.mentions = self.mentions_of(&entry.id)?;
         }
         Ok(entries)
+    }
+
+    // ----- the case log ----------------------------------------------------
+
+    /// One client's case log: every dated line across every matter they have.
+    ///
+    /// Newest first. A line is a current note filed under the client, one of
+    /// their matters, or one of their settings — or a setting with a recorded
+    /// outcome, which is derived here so that what happened in court is written
+    /// once, on the setting. A line is dated the day the thing happened when
+    /// somebody recorded that, the setting's day when it is filed under one,
+    /// and otherwise the local day it was written. Coverage notes are not log
+    /// lines; [`Self::coverage_note`] reads the current one.
+    pub fn client_log(&self, client_id: &str) -> Result<Vec<LogEntry>> {
+        self.require_client(client_id)?;
+        let mut entries = self.collect(
+            "SELECT n.id, n.client_id, n.matter_id, n.appearance_id, n.body, n.version,
+                    n.supersedes_note_id, u.display_name, n.created_at, n.kind, n.occurred_on,
+                    COALESCE(n.occurred_on, a.appearance_date, date(n.created_at, 'localtime')),
+                    a.appearance_type
+             FROM notes n
+             JOIN users u ON u.id = n.author_user_id
+             LEFT JOIN appearances a ON a.id = n.appearance_id
+             WHERE (n.client_id = ?1
+                    OR n.matter_id IN (SELECT id FROM matters WHERE client_id = ?1)
+                    OR n.appearance_id IN (SELECT id FROM appearances WHERE client_id = ?1))
+               AND COALESCE(n.kind, 'memo') <> 'coverage'
+               AND NOT EXISTS (SELECT 1 FROM notes later WHERE later.supersedes_note_id = n.id)",
+            params![client_id],
+            |row| {
+                let note = map_note(row)?;
+                let setting_type: Option<String> = row.get(12)?;
+                let kind = note.kind.as_deref().and_then(NoteKind::from_db);
+                // A note on a setting with no kind of its own is a court note.
+                let kind = kind.unwrap_or(if setting_type.is_some() {
+                    NoteKind::Court
+                } else {
+                    NoteKind::Memo
+                });
+                let label = match (&setting_type, kind) {
+                    (Some(setting), NoteKind::Court) => setting.to_uppercase(),
+                    _ => kind.code().to_owned(),
+                };
+                Ok(LogEntry {
+                    date: row.get(11)?,
+                    kind: kind.as_str().to_owned(),
+                    label,
+                    body: note.body.clone(),
+                    matters: Vec::new(),
+                    setting_id: (note.scope == "appearance").then(|| note.subject_id.clone()),
+                    note: Some(note),
+                })
+            },
+        )?;
+        for entry in &mut entries {
+            let Some(note) = entry.note.as_mut() else {
+                continue;
+            };
+            note.mentions = self.mentions_of(&note.id)?;
+            entry.matters = match note.scope.as_str() {
+                "matter" => self.matter_numbers("m.id = ?1", &note.subject_id)?,
+                "appearance" => self.matter_numbers(
+                    "m.id IN (SELECT matter_id FROM appearance_matters WHERE appearance_id = ?1)",
+                    &note.subject_id,
+                )?,
+                _ => Vec::new(),
+            };
+        }
+
+        let outcomes: Vec<(String, String, String, String)> = self.collect(
+            "SELECT a.id, a.appearance_date, a.appearance_type, a.outcome
+             FROM appearances a
+             WHERE a.client_id = ?1 AND a.cancelled = 0
+               AND a.outcome IS NOT NULL AND length(trim(a.outcome)) > 0",
+            params![client_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        for (setting_id, date, setting_type, outcome) in outcomes {
+            entries.push(LogEntry {
+                date,
+                kind: NoteKind::Court.as_str().to_owned(),
+                label: setting_type.to_uppercase(),
+                body: outcome,
+                matters: self.matter_numbers(
+                    "m.id IN (SELECT matter_id FROM appearance_matters WHERE appearance_id = ?1)",
+                    &setting_id,
+                )?,
+                setting_id: Some(setting_id),
+                note: None,
+            });
+        }
+
+        // Newest day first; within a day the setting's own outcome leads, then
+        // notes in the order they were written.
+        entries.sort_by(|left, right| {
+            let written = |entry: &LogEntry| {
+                entry
+                    .note
+                    .as_ref()
+                    .map(|note| (note.created_at.clone(), note.id.clone()))
+            };
+            right
+                .date
+                .cmp(&left.date)
+                .then_with(|| written(left).cmp(&written(right)))
+        });
+        Ok(entries)
+    }
+
+    /// Court numbers — or captions, where a matter has none — of some matters.
+    fn matter_numbers(&self, predicate: &str, subject_id: &str) -> Result<Vec<String>> {
+        self.collect(
+            &format!(
+                "SELECT COALESCE(m.court_number, m.caption) FROM matters m
+                 WHERE {predicate}
+                 ORDER BY COALESCE(m.court_number, ''), m.caption, m.id"
+            ),
+            params![subject_id],
+            |row| row.get(0),
+        )
+    }
+
+    /// The standing instruction for whoever covers this client's hearing.
+    pub fn coverage_note(&self, client_id: &str) -> Result<Option<NoteEntry>> {
+        self.query_one(
+            "SELECT n.id, n.client_id, n.matter_id, n.appearance_id, n.body, n.version,
+                    n.supersedes_note_id, u.display_name, n.created_at, n.kind, n.occurred_on
+             FROM notes n JOIN users u ON u.id = n.author_user_id
+             WHERE n.client_id = ?1 AND n.kind = 'coverage'
+               AND NOT EXISTS (SELECT 1 FROM notes later WHERE later.supersedes_note_id = n.id)
+             ORDER BY n.created_at DESC, n.id DESC
+             LIMIT 1",
+            params![client_id],
+            map_note,
+        )
+    }
+
+    /// Writes the coverage note, superseding the one already there.
+    ///
+    /// There is one current coverage note per client. It is revised the way
+    /// every note is — by a new version — so what a stand-in was told last
+    /// month is still in the history.
+    pub fn set_coverage_note(
+        &mut self,
+        client_id: &str,
+        body: &str,
+        author_user_id: &str,
+    ) -> Result<NoteEntry> {
+        let proposal = ProposedNote {
+            id: None,
+            client_id: Some(client_id.to_owned()),
+            matter_id: None,
+            appearance_id: None,
+            body: body.to_owned(),
+            kind: Some(NoteKind::Coverage),
+            occurred_on: None,
+            author_user_id: author_user_id.to_owned(),
+        };
+        match self.coverage_note(client_id)? {
+            Some(current) => self.revise_note(&current.id, &proposal),
+            None => self.write_note(&proposal),
+        }
     }
 
     // ----- search and conflicts --------------------------------------------
@@ -1711,6 +2323,8 @@ struct NoteVersion<'a> {
     version: u32,
     supersedes: Option<&'a str>,
     author_user_id: &'a str,
+    kind: Option<NoteKind>,
+    occurred_on: Option<&'a str>,
 }
 
 fn require_text(value: &str, complaint: &str) -> Result<String> {
@@ -1878,8 +2492,22 @@ fn map_note(row: &rusqlite::Row<'_>) -> rusqlite::Result<NoteEntry> {
         supersedes_note_id: row.get(6)?,
         author: row.get(7)?,
         created_at: row.get(8)?,
+        kind: row.get(9)?,
+        occurred_on: row.get(10)?,
         mentions: Vec::new(),
     })
+}
+
+/// Days held in one custody period, both ends counted.
+///
+/// A person booked and released the same day was held one day. An open period
+/// runs to the measuring date; one that has not begun yet counts nothing.
+fn days_held(began_on: &str, ended_on: Option<&str>, measuring: CivilDate) -> u32 {
+    let Some(began) = CivilDate::parse(began_on) else {
+        return 0;
+    };
+    let last = ended_on.and_then(CivilDate::parse).unwrap_or(measuring);
+    u32::try_from(began.days_until(last) + 1).unwrap_or(0)
 }
 
 /// Every assignment role, for a chooser.
@@ -1899,6 +2527,18 @@ pub const CONTACT_KINDS: [ContactKind; 5] = [
     ContactKind::Address,
     ContactKind::Emergency,
     ContactKind::Other,
+];
+
+/// Alerts a defender raises often enough to offer as one keystroke.
+///
+/// A starting list for a chooser, never a limit: an alert is free text.
+pub const ALERT_SUGGESTIONS: [&str; 6] = [
+    "Habitual eligible",
+    "Immigration",
+    "On probation/parole",
+    "Hold/detainer",
+    "Interpreter needed",
+    "Competency",
 ];
 
 /// Every role a user may hold, mirroring the `CHECK` in migration 0001.
@@ -2255,6 +2895,147 @@ mod schema {
         assert!(
             hits.iter().any(|hit| hit.title.contains("Rivera")),
             "a rebuilt index finds what was written before it: {hits:#?}"
+        );
+    }
+
+    #[test]
+    fn the_schema_refuses_a_log_entry_it_cannot_read_back() {
+        let store = seeded();
+        let insert = |kind: &str, occurred_on: &str, scope: &str| {
+            format!(
+                "INSERT INTO notes (id, {scope}, body, author_user_id, kind, occurred_on)
+                 SELECT 'note-raw', (SELECT id FROM {} LIMIT 1), 'Raw', id, {kind}, {occurred_on}
+                 FROM users LIMIT 1",
+                if scope == "client_id" {
+                    "clients"
+                } else {
+                    "matters"
+                }
+            )
+        };
+        refuses(
+            &store,
+            &insert("'hearing'", "NULL", "client_id"),
+            "court, client, prosecutor, contact, memo, or coverage",
+        );
+        refuses(
+            &store,
+            &insert("'client'", "'9/3/2026'", "client_id"),
+            "YYYY-MM-DD",
+        );
+        refuses(
+            &store,
+            &insert("'coverage'", "NULL", "matter_id"),
+            "filed under the client",
+        );
+        refuses(
+            &store,
+            "UPDATE matters SET disposed_on = 'October' WHERE id = 'matter-rivera-1'",
+            "YYYY-MM-DD",
+        );
+    }
+
+    #[test]
+    fn an_alert_cannot_be_deleted_or_reworded() {
+        let store = seeded();
+        let author = store.user_named("A. Reyes", "attorney").expect("user");
+        let alert = store
+            .add_alert("client-rivera", "Immigration", &author)
+            .expect("alert");
+        refuses(
+            &store,
+            &format!("DELETE FROM client_alerts WHERE id = '{alert}'"),
+            "cleared, never deleted",
+        );
+        refuses(
+            &store,
+            &format!("UPDATE client_alerts SET text = 'Nothing' WHERE id = '{alert}'"),
+            "only be cleared",
+        );
+        store.clear_alert(&alert, &author).expect("clear");
+        refuses(
+            &store,
+            &format!(
+                "UPDATE client_alerts SET cleared_on = NULL, cleared_by_user_id = NULL
+                 WHERE id = '{alert}'"
+            ),
+            "only be cleared",
+        );
+    }
+
+    #[test]
+    fn an_office_written_before_the_client_sheet_migrates_in_place() {
+        let file = tempfile::NamedTempFile::new().expect("temporary database");
+        let path = file.path().to_path_buf();
+        {
+            let mut store = OfficeStore::open(&path).expect("open");
+            OfficeFixture::MisdemeanorDocket
+                .seed_from(&mut store, ANCHOR)
+                .expect("seed");
+            // Rebuild the v6 shape: every object 0007 added or recreated goes
+            // before the columns can, because SQLite refuses to drop a column
+            // a trigger or index still names.
+            store
+                .connection
+                .execute_batch(
+                    "DROP TRIGGER notes_kind_vocabulary;
+                     DROP TRIGGER notes_occurred_on_shape;
+                     DROP TRIGGER notes_coverage_follows_the_client;
+                     DROP INDEX idx_notes_kind;
+                     DROP TRIGGER matters_disposed_on_shape_on_insert;
+                     DROP TRIGGER matters_disposed_on_shape_on_update;
+                     DROP TRIGGER search_documents_from_matter_update;
+                     DROP TRIGGER search_documents_from_client_update;
+                     DROP TRIGGER search_documents_from_alert_insert;
+                     DROP TRIGGER search_documents_from_alert_update;
+                     DROP TABLE client_alerts;
+                     DROP TABLE custody_periods;
+                     DROP TABLE matter_citations;
+                     ALTER TABLE notes DROP COLUMN kind;
+                     ALTER TABLE notes DROP COLUMN occurred_on;
+                     ALTER TABLE matters DROP COLUMN bond;
+                     ALTER TABLE matters DROP COLUMN facts_summary;
+                     ALTER TABLE matters DROP COLUMN disposition;
+                     ALTER TABLE matters DROP COLUMN disposed_on;
+                     ALTER TABLE clients DROP COLUMN location;
+                     ALTER TABLE clients DROP COLUMN uncharged;
+                     ALTER TABLE clients DROP COLUMN history;
+                     PRAGMA user_version = 6;",
+                )
+                .expect("rewind the schema to v6");
+        }
+
+        let store = OfficeStore::open(&path).expect("reopen migrates v6 to v7");
+        let matter = store
+            .matter_profile("matter-rivera-1")
+            .expect("a v6 matter");
+        assert_eq!(matter.bond, None, "nobody wrote it, so nothing is recorded");
+        assert_eq!(matter.credit_line(), None);
+        assert_eq!(matter.citations, Vec::new());
+
+        let note = store.note("note-rivera-client").expect("a v6 note");
+        assert_eq!(note.kind, None, "a note written before the log has no kind");
+        assert_eq!(note.occurred_on, None);
+        let log = store
+            .client_log("client-rivera")
+            .expect("the log of a v6 client");
+        assert!(
+            log.iter().any(|entry| {
+                entry.kind == "memo"
+                    && entry
+                        .note
+                        .as_ref()
+                        .is_some_and(|note| note.id == "note-rivera-client")
+            }),
+            "and it reads as a memo: {log:#?}"
+        );
+        assert!(
+            store
+                .search("Rivera", 10)
+                .expect("search")
+                .iter()
+                .any(|hit| hit.kind == "client"),
+            "the recomputed index still finds the client"
         );
     }
 }

@@ -4,6 +4,28 @@
 pub mod speech_fetch;
 pub mod tensorrt_fetch;
 
+#[cfg(windows)]
+fn download_agent() -> ureq::Agent {
+    use std::time::Duration;
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::NativeTls)
+        .root_certs(RootCerts::PlatformVerifier)
+        .build();
+    ureq::Agent::config_builder()
+        .tls_config(tls)
+        .proxy(ureq::Proxy::try_from_env())
+        .timeout_connect(Some(Duration::from_secs(30)))
+        .timeout_recv_response(Some(Duration::from_secs(60)))
+        // Allow long transfers while bounding each stalled network read.
+        .timeout_per_read(Some(Duration::from_secs(60)))
+        .timeout_per_write(Some(Duration::from_secs(60)))
+        .user_agent(concat!("gideon-installer/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into()
+}
+
 /// Shared marker filename proving a directory is a Gideon installation root.
 pub const INSTALL_MARKER: &str = ".gideon-install";
 

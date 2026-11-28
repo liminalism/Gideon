@@ -126,6 +126,23 @@ record evidence-intake-project.decision.audio-adapter-native-whisper-engine/1 : 
     }
 }
 
+record evidence-intake-project.decision.client-sheet-shape/1 : decision {
+    title "The case log extends notes, alerts are free text, the sheet replaces File & Notes, and the kernel reaches it by pointer"
+    state proposed
+    scope [ path "office-core/**", path "src/gui/**", path "src/sheet.rs" ]
+    decision """
+        Log entries are office notes with an optional kind and an optional happened-on date. Alerts are free-text lines with quick-picks, cleared rather than deleted. The first workspace tab becomes the client sheet covering every matter of the client. Passages are cited from the office as bare kernel identifiers resolved where both databases are open; issue flags stay kernel advocacy items and are only displayed on the sheet.
+        """
+    context """
+        Chosen with the user on 2026-11-28 after reviewing a PD's OneNote file. Rejected: a separate case_log table (two places to write), a fixed alert vocabulary (anything outside it has no home), a fifth tab (two overlapping tabs), and deferring passage links. A charge-level field was dropped because charge_summary already holds it; good-time credit is never computed because it is jurisdiction-specific.
+        """
+    consequences """
+        Notes written before schema v7 have no kind or date and cannot be backfilled, since notes are never updated. The sheet is a work-file surface: it may show issue titles, the docket and matter view may not.
+        """
+    supported_by [ @evidence-intake-project.office.pd-reference-case-sheet ]
+    author "dk"
+}
+
 record evidence-intake-project.decision.gideon-builds-turboocr-against-recorded-sdks/1 : decision {
     title "Gideon builds TurboOCR itself against SDKs a setup script prepares and records, and ships whatever its import table needs"
     state proposed
@@ -288,7 +305,7 @@ record evidence-intake-project.decision.office-layer-around-the-kernel/1 : decis
 
 record evidence-intake-project.decision.overnight-video-scope/1 : decision {
     title "Scope overnight video processing to modular multi-camera sync, SigLIP2-384 visual finder, and anonymous speaker diarization"
-    state proposed
+    state superseded
     scope [
         path "adapters/audio/**",
         path "adapters/protocol/**",
@@ -322,6 +339,42 @@ record evidence-intake-project.decision.overnight-video-scope/1 : decision {
         @evidence-intake-project.decision.video-intake-points-never-asserts/1
     ]
     resolves [ @evidence-intake-project.video.anonymous-tracking-question/1 ]
+    author "dk"
+}
+
+record evidence-intake-project.decision.overnight-video-scope/2 : decision {
+    title "Expand overnight video scope to 6 modular semantic/audio passes (excluding bounding-box detection)"
+    state proposed
+    scope [
+        path "adapters/audio/**",
+        path "adapters/protocol/**",
+        path "adapters/video/**",
+        path "installer/**",
+        path "runtime/tensorrt/**",
+        path "scripts/**",
+        path "src/gui/**",
+        path "src/intake_drop.rs",
+        path "src/runtime_setup.rs",
+        path "src/store.rs"
+    ]
+    decision """
+        Overnight video processing is scoped to six modular, additive passes with a one-click "Run All Overnight Passes" trigger in the desktop UI, while explicitly excluding bounding-box object detection in favor of semantic recognition:
+        1. Multi-Camera Audio Sync: pure-Rust full-overlap FFT cross-correlation proposing `temporally_overlaps` edges.
+        2. Visual Finder: `siglip2-base-patch16-384` int8 ONNX broker pack indexing Tier 1 stills into case-local `keyframe_embeddings` for unscored chronological text-to-frame search.
+        3. Anonymous Speaker Diarization: `speaker-turns` (`sherpa-onnx` PyAnnote 3.0 + WeSpeaker) aligning anonymous `SPEAKER_nn` turns onto transcripts without modifying reviewed edits.
+        4. Full-Frame Scene-Text OCR: reuses the installed `turbo-ocr` pack over Tier 1 stills to index street signs, cruiser numbers, storefronts, and readable plates into FTS as suggested `scene_ocr` observations.
+        5. Non-Speech Acoustic Event Tagger: `acoustic-events` (CED-Small AudioSet int8 ONNX on CPU via `evidence-trt-acoustic-worker`) flagging sirens, gunshots/bangs, shouting, glass breaking, alarms, crying, and dog barking as suggested `audio_events` observations.
+        6. Bounded VLM Scene Skim Captioner: `vlm-scene` (`Qwen2.5-VL-3B-Instruct` Q4_K_M GGUF + `mmproj` via persistent loopback `llama-server` supervised by `evidence-trt-caption-worker`, GPU-accelerated with CPU fallback) producing conservative visible-feature navigation sentences sanitized against role/verdict assertions as suggested `vlm_scene` observations.
+
+        All optional model packs are exposed as checkboxes in the Windows installer, selected by default, and verified by SHA-256 lockfiles.
+        """
+    context """
+        Tier 1 + Slices A-C (Sync, SigLIP2, Diarization) shipped first, but defenders reviewing long silent or chaotic bodycam/CCTV footage still benefit from a browsable scene skim index, readable scene-text OCR, and non-speech acoustic event flags. Bounding-box object detection (YOLO/Grounding-DINO) remains excluded because semantic recognition (SigLIP2 + bounded VLM) fits defense triage better without box clutter or forensic over-claiming. Download sizes up to ~20 GB are acceptable for local workstations.
+        """
+    consequences """
+        Every overnight pass remains additive, non-destructive, and strictly `review_state = 'suggested'` (`machine_generated = 1`) anchored to the untouched original file and millisecond interval. Live bounding-box detection and person re-identification/facial recognition stay out of scope.
+        """
+    supersedes [ @evidence-intake-project.decision.overnight-video-scope/1 ]
     author "dk"
 }
 

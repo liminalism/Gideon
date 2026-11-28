@@ -445,6 +445,18 @@ record evidence-intake-project.papercut.the-lean-linux-turboocr-tensorrt-build-f
     created_at 2026-08-21
 }
 
+record evidence-intake-project.papercut.the-mcp-papercut-call-was-rejected-by-the/1 : papercut {
+    title "The MCP papercut call was rejected by the approval policy. The CLI…"
+    state verified
+    statement """
+        The MCP papercut call was rejected by the approval policy. The CLI reports the same friction without requiring a tool approval.
+        """
+    observed_at git:78ecf8dca03f57d84a8011fddffe1424f1c0ca59
+    about "Codex AKR integration"
+    author "codex"
+    created_at 2026-11-26
+}
+
 record evidence-intake-project.papercut.the-nine-akr-r022-errors-on-collation-document/1 : papercut {
     title "The nine AKR-R022 errors on collation.document-integration-pass and…"
     state verified
@@ -454,6 +466,18 @@ record evidence-intake-project.papercut.the-nine-akr-r022-errors-on-collation-do
     observed_at git:79831cba7da47284b0ecbdaf4e795bb77b667285
     author "claude"
     created_at 2026-10-22
+}
+
+record evidence-intake-project.papercut.the-python-executable-on-path-resolved-to-an/1 : papercut {
+    title "The Python executable on PATH resolved to an unusable WindowsApps…"
+    state verified
+    statement """
+        The Python executable on PATH resolved to an unusable WindowsApps alias, and the Windows command-line limit blocked a full-file PowerShell command. Scoped patch hunks worked.
+        """
+    observed_at git:78ecf8dca03f57d84a8011fddffe1424f1c0ca59
+    about "Windows shell"
+    author "codex"
+    created_at 2026-11-26
 }
 
 record evidence-intake-project.papercut.the-readme-s-demo-view-commands-fail-against/1 : papercut {

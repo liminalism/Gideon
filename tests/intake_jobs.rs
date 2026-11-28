@@ -3,9 +3,10 @@
 #![allow(missing_docs)]
 
 use evidence_adapter_protocol::{
-    ADAPTER_PROTOCOL_VERSION, AdapterArtifact, AdapterJobRequest, AdapterProfile,
-    AdapterResultManifest, AdapterSourceLocation, DEFAULT_DIARIZATION_MODEL, DEFAULT_EMBED_MODEL,
-    DEFAULT_SPEECH_MODEL, EmbedStillCandidate, ModelRef, TemporalRelationArg, VideoTier,
+    ADAPTER_PROTOCOL_VERSION, AcousticTarget, AdapterArtifact, AdapterJobRequest, AdapterProfile,
+    AdapterResultManifest, AdapterSourceLocation, DEFAULT_ACOUSTIC_MODEL, DEFAULT_CAPTION_MODEL,
+    DEFAULT_DIARIZATION_MODEL, DEFAULT_EMBED_MODEL, DEFAULT_SPEECH_MODEL, EmbedStillCandidate,
+    ModelRef, StillObservationTarget, TemporalRelationArg, VideoTier,
 };
 use gideon::{
     CaseId, ContentKind, EdgeKind, ExtractionProvenance, IndexedKeyframe, IntakeJobState,
@@ -1225,4 +1226,489 @@ fn audio_diarize_job_appends_observations_without_touching_reviewed_statements()
             .len(),
         0
     );
+}
+
+#[test]
+fn commit_intake_result_allows_artifacts_already_registered_before_commit() {
+    let temp = tempfile::tempdir().expect("temp");
+    let database = temp.path().join("case.sqlite");
+    let mut store = Store::open(&database).expect("store");
+    let (_, production) = open_case(&mut store);
+    let request = request(temp.path(), &production, "job-preregistered-log");
+    enqueue(&mut store, &request);
+    assert_eq!(
+        store
+            .claim_next_intake_job()
+            .expect("claim")
+            .expect("job")
+            .state,
+        IntakeJobState::Running
+    );
+    std::fs::create_dir_all(&request.artifacts_dir).expect("artifact directory");
+    let log_path = request.artifacts_dir.join("adapter.log");
+    std::fs::write(&log_path, b"").expect("write log");
+    // Mirrors the coordinator registering adapter.log right after child exit
+    // before committing the result manifest.
+    store
+        .register_intake_artifact(&request.job_id, "log", &log_path, None)
+        .expect("pre-register log artifact");
+
+    let batch_path = request.artifacts_dir.join("normalized-batch.json");
+    std::fs::write(
+        &batch_path,
+        serde_json::to_vec_pretty(&batch(&request)).expect("batch JSON"),
+    )
+    .expect("write batch");
+    let manifest = AdapterResultManifest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: request.job_id.clone(),
+        batch_path: batch_path.clone(),
+        keyframe_index_path: None,
+        source_locations: vec![AdapterSourceLocation {
+            source_id: request.source_id.clone(),
+            path: request.original_path.clone(),
+            sha256: request.original_sha256.clone(),
+            byte_length: request.original_byte_length,
+        }],
+        artifacts: vec![
+            AdapterArtifact {
+                kind: "normalized_batch".to_owned(),
+                path: batch_path,
+                sha256: None,
+            },
+            AdapterArtifact {
+                kind: "log".to_owned(),
+                path: log_path.clone(),
+                sha256: None,
+            },
+        ],
+    };
+    store
+        .mark_intake_importing(&request.job_id)
+        .expect("importing");
+    store
+        .commit_intake_result(&request.job_id, &manifest)
+        .expect("commit succeeds when log artifact was already registered");
+
+    assert_eq!(
+        store.intake_job(&request.job_id).expect("job").state,
+        IntakeJobState::Completed
+    );
+    let artifacts = store
+        .intake_artifacts(&request.job_id)
+        .expect("intake artifacts");
+    assert_eq!(
+        artifacts
+            .iter()
+            .filter(|artifact| artifact.kind == "log" && artifact.path == log_path)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn additive_overnight_observations_commit_scene_ocr_acoustic_events_and_vlm_caption() {
+    let temp = tempfile::tempdir().expect("temp");
+    let database = temp.path().join("case.sqlite");
+    let mut store = Store::open(&database).expect("store");
+    let (case_id, production) = open_case(&mut store);
+
+    let video_path = temp.path().join("bwc-01.mp4");
+    std::fs::write(&video_path, b"synthetic bwc mp4 bytes").expect("write video");
+    let video_bytes = std::fs::read(&video_path).expect("read video");
+    let video_sha = format!("{:x}", Sha256::digest(&video_bytes));
+
+    let still_path = temp.path().join("scene-0001.jpg");
+    std::fs::write(&still_path, b"synthetic jpeg bytes").expect("write still");
+    let still_bytes = std::fs::read(&still_path).expect("read still");
+    let still_sha = format!("{:x}", Sha256::digest(&still_bytes));
+
+    // Seed an imported video source + derived still + scene segment.
+    let seed_batch = NormalizedBatch {
+        case_id: case_id.clone(),
+        sources: vec![
+            NormalizedSource {
+                id: "vid-1".to_owned(),
+                production_id: production.clone(),
+                logical_name: "bwc-01.mp4".to_owned(),
+                media_type: "video/mp4".to_owned(),
+                source_kind: SourceKind::Video,
+                temporal_relation: TemporalRelation::Contemporaneous,
+                sha256: video_sha.clone(),
+                byte_length: video_bytes.len() as u64,
+                segments: vec![NormalizedSegment {
+                    id: "vid-1-scene-0001".to_owned(),
+                    locator: "00:00.000 - 00:05.000".to_owned(),
+                    page: None,
+                    start_ms: Some(0),
+                    end_ms: Some(5_000),
+                    bounding_box: None,
+                    content: Vec::new(),
+                }],
+            },
+            NormalizedSource {
+                id: "vid-1-still-0001".to_owned(),
+                production_id: production.clone(),
+                logical_name: "scene-0001.jpg".to_owned(),
+                media_type: "image/jpeg".to_owned(),
+                source_kind: SourceKind::Other,
+                temporal_relation: TemporalRelation::Contemporaneous,
+                sha256: still_sha.clone(),
+                byte_length: still_bytes.len() as u64,
+                segments: vec![NormalizedSegment {
+                    id: "vid-1-still-0001-seg".to_owned(),
+                    locator: "00:00.000 - 00:05.000".to_owned(),
+                    page: None,
+                    start_ms: Some(0),
+                    end_ms: Some(5_000),
+                    bounding_box: None,
+                    content: Vec::new(),
+                }],
+            },
+        ],
+        edges: vec![NormalizedEdge {
+            id: "edge-der-1".to_owned(),
+            from_kind: NodeKind::Source,
+            from_id: "vid-1-still-0001".to_owned(),
+            relation: EdgeKind::DerivedFrom,
+            to_kind: NodeKind::Source,
+            to_id: "vid-1".to_owned(),
+            rationale: "Derived scene keyframe".to_owned(),
+            extraction: ExtractionProvenance {
+                extractor: "video_scene".to_owned(),
+                version: "v1".to_owned(),
+                machine_generated: true,
+                confidence: None,
+                review_state: ReviewState::Suggested,
+            },
+        }],
+    };
+    store.import_normalized(&seed_batch).expect("seed video");
+    store
+        .relink_source("vid-1", &video_path)
+        .expect("relink video");
+    store
+        .relink_source("vid-1-still-0001", &still_path)
+        .expect("relink still");
+
+    let still_target = StillObservationTarget {
+        still_source_id: "vid-1-still-0001".to_owned(),
+        video_source_id: "vid-1".to_owned(),
+        production_id: production.clone(),
+        segment_id: "vid-1-scene-0001".to_owned(),
+        locator: "00:00.000 - 00:05.000".to_owned(),
+        start_ms: 0,
+        end_ms: 5_000,
+        path: still_path.clone(),
+        sha256: still_sha.clone(),
+        byte_length: still_bytes.len() as u64,
+    };
+
+    // 1. Scene-Text OCR pass
+    let socr_dir = temp.path().join("job-socr");
+    std::fs::create_dir_all(&socr_dir).expect("dir");
+    let socr_req = AdapterJobRequest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: "job-socr".to_owned(),
+        case_id: case_id.0.clone(),
+        production_id: production.clone(),
+        source_id: "vid-1-still-0001".to_owned(),
+        original_path: still_path.clone(),
+        original_sha256: still_sha.clone(),
+        original_byte_length: still_bytes.len() as u64,
+        logical_name: "Scene-text OCR".to_owned(),
+        temporal_relation: TemporalRelationArg::Unknown,
+        artifacts_dir: socr_dir.clone(),
+        profile: AdapterProfile::VideoSceneOcr {
+            broker_endpoint: "evidence-trt".to_owned(),
+            ocr: ModelRef {
+                id: "turbo-ocr".to_owned(),
+                revision: "rev-1".to_owned(),
+            },
+            language: "en".to_owned(),
+            stills: vec![still_target.clone()],
+        },
+    };
+    enqueue(&mut store, &socr_req);
+    let _ = store.claim_next_intake_job().expect("claim socr");
+    store.mark_intake_importing("job-socr").expect("importing");
+    let socr_batch_path = socr_dir.join("normalized-batch.json");
+    let socr_batch = NormalizedBatch {
+        case_id: case_id.clone(),
+        sources: vec![NormalizedSource {
+            id: "vid-1".to_owned(),
+            production_id: production.clone(),
+            logical_name: "bwc-01.mp4".to_owned(),
+            media_type: "video/mp4".to_owned(),
+            source_kind: SourceKind::Video,
+            temporal_relation: TemporalRelation::Unknown,
+            sha256: video_sha.clone(),
+            byte_length: video_bytes.len() as u64,
+            segments: vec![NormalizedSegment {
+                id: "vid-1-scene-0001".to_owned(),
+                locator: "00:00.000 - 00:05.000".to_owned(),
+                page: None,
+                start_ms: Some(0),
+                end_ms: Some(5_000),
+                bounding_box: None,
+                content: vec![NormalizedContent {
+                    id: "vid-1-scene-0001-ocr".to_owned(),
+                    kind: ContentKind::Observation,
+                    text: "Scene text: OAK ST 1420".to_owned(),
+                    speaker_entity_id: None,
+                    attributed_to_entity_id: None,
+                    parent_content_id: None,
+                    raw_time: None,
+                    content_created_at: None,
+                    asserted_time: None,
+                    normalized_start: None,
+                    normalized_end: None,
+                    time_basis: None,
+                    location_text: None,
+                    extraction: ExtractionProvenance {
+                        extractor: "scene_ocr".to_owned(),
+                        version: "turbo-ocr@rev-1".to_owned(),
+                        machine_generated: true,
+                        confidence: None,
+                        review_state: ReviewState::Suggested,
+                    },
+                }],
+            }],
+        }],
+        edges: Vec::new(),
+    };
+    std::fs::write(
+        &socr_batch_path,
+        serde_json::to_vec(&socr_batch).expect("json"),
+    )
+    .expect("write");
+    store
+        .commit_intake_result(
+            "job-socr",
+            &AdapterResultManifest {
+                schema_version: ADAPTER_PROTOCOL_VERSION,
+                job_id: "job-socr".to_owned(),
+                batch_path: socr_batch_path,
+                keyframe_index_path: None,
+                source_locations: Vec::new(),
+                artifacts: Vec::new(),
+            },
+        )
+        .expect("commit scene_ocr");
+
+    // 2. Acoustic Events pass (creates a new timeline segment on vid-1)
+    let ac_dir = temp.path().join("job-acoustic");
+    std::fs::create_dir_all(&ac_dir).expect("dir");
+    let ac_req = AdapterJobRequest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: "job-acoustic".to_owned(),
+        case_id: case_id.0.clone(),
+        production_id: production.clone(),
+        source_id: "vid-1".to_owned(),
+        original_path: video_path.clone(),
+        original_sha256: video_sha.clone(),
+        original_byte_length: video_bytes.len() as u64,
+        logical_name: "Acoustic events".to_owned(),
+        temporal_relation: TemporalRelationArg::Unknown,
+        artifacts_dir: ac_dir.clone(),
+        profile: AdapterProfile::AudioEvents {
+            broker_endpoint: "evidence-trt".to_owned(),
+            acoustic: ModelRef {
+                id: DEFAULT_ACOUSTIC_MODEL.to_owned(),
+                revision: "rev-1".to_owned(),
+            },
+            targets: vec![AcousticTarget {
+                source_id: "vid-1".to_owned(),
+                production_id: production.clone(),
+                path: video_path.clone(),
+                sha256: video_sha.clone(),
+                byte_length: video_bytes.len() as u64,
+                logical_name: "bwc-01.mp4".to_owned(),
+                source_kind: "video".to_owned(),
+            }],
+            min_confidence: 0.35,
+        },
+    };
+    enqueue(&mut store, &ac_req);
+    let _ = store.claim_next_intake_job().expect("claim acoustic");
+    store
+        .mark_intake_importing("job-acoustic")
+        .expect("importing");
+    let ac_batch_path = ac_dir.join("normalized-batch.json");
+    let ac_batch = NormalizedBatch {
+        case_id: case_id.clone(),
+        sources: vec![NormalizedSource {
+            id: "vid-1".to_owned(),
+            production_id: production.clone(),
+            logical_name: "bwc-01.mp4".to_owned(),
+            media_type: "video/mp4".to_owned(),
+            source_kind: SourceKind::Video,
+            temporal_relation: TemporalRelation::Unknown,
+            sha256: video_sha.clone(),
+            byte_length: video_bytes.len() as u64,
+            segments: vec![NormalizedSegment {
+                id: "vid-1-acoustic-0001-1000-3000".to_owned(),
+                locator: "00:01.000 - 00:03.000".to_owned(),
+                page: None,
+                start_ms: Some(1_000),
+                end_ms: Some(3_000),
+                bounding_box: None,
+                content: vec![NormalizedContent {
+                    id: "vid-1-acoustic-0001-obs".to_owned(),
+                    kind: ContentKind::Observation,
+                    text: "Acoustic event: siren".to_owned(),
+                    speaker_entity_id: None,
+                    attributed_to_entity_id: None,
+                    parent_content_id: None,
+                    raw_time: None,
+                    content_created_at: None,
+                    asserted_time: None,
+                    normalized_start: None,
+                    normalized_end: None,
+                    time_basis: None,
+                    location_text: None,
+                    extraction: ExtractionProvenance {
+                        extractor: "audio_events".to_owned(),
+                        version: "audio_events@acoustic-events/rev-1".to_owned(),
+                        machine_generated: true,
+                        confidence: Some(0.85),
+                        review_state: ReviewState::Suggested,
+                    },
+                }],
+            }],
+        }],
+        edges: Vec::new(),
+    };
+    std::fs::write(&ac_batch_path, serde_json::to_vec(&ac_batch).expect("json")).expect("write");
+    store
+        .commit_intake_result(
+            "job-acoustic",
+            &AdapterResultManifest {
+                schema_version: ADAPTER_PROTOCOL_VERSION,
+                job_id: "job-acoustic".to_owned(),
+                batch_path: ac_batch_path,
+                keyframe_index_path: None,
+                source_locations: Vec::new(),
+                artifacts: Vec::new(),
+            },
+        )
+        .expect("commit audio_events");
+
+    // 3. Bounded VLM Scene Skim pass
+    let cap_dir = temp.path().join("job-vlm");
+    std::fs::create_dir_all(&cap_dir).expect("dir");
+    let cap_req = AdapterJobRequest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: "job-vlm".to_owned(),
+        case_id: case_id.0.clone(),
+        production_id: production.clone(),
+        source_id: "vid-1-still-0001".to_owned(),
+        original_path: still_path,
+        original_sha256: still_sha,
+        original_byte_length: still_bytes.len() as u64,
+        logical_name: "VLM scene skim".to_owned(),
+        temporal_relation: TemporalRelationArg::Unknown,
+        artifacts_dir: cap_dir.clone(),
+        profile: AdapterProfile::VideoCaption {
+            broker_endpoint: "evidence-trt".to_owned(),
+            caption: ModelRef {
+                id: DEFAULT_CAPTION_MODEL.to_owned(),
+                revision: "rev-1".to_owned(),
+            },
+            prompt: "Describe visible features only.".to_owned(),
+            stills: vec![still_target],
+        },
+    };
+    enqueue(&mut store, &cap_req);
+    let _ = store.claim_next_intake_job().expect("claim vlm");
+    store.mark_intake_importing("job-vlm").expect("importing");
+    let cap_batch_path = cap_dir.join("normalized-batch.json");
+    let cap_batch = NormalizedBatch {
+        case_id: case_id.clone(),
+        sources: vec![NormalizedSource {
+            id: "vid-1".to_owned(),
+            production_id: production,
+            logical_name: "bwc-01.mp4".to_owned(),
+            media_type: "video/mp4".to_owned(),
+            source_kind: SourceKind::Video,
+            temporal_relation: TemporalRelation::Unknown,
+            sha256: video_sha,
+            byte_length: video_bytes.len() as u64,
+            segments: vec![NormalizedSegment {
+                id: "vid-1-scene-0001".to_owned(),
+                locator: "00:00.000 - 00:05.000".to_owned(),
+                page: None,
+                start_ms: Some(0),
+                end_ms: Some(5_000),
+                bounding_box: None,
+                content: vec![NormalizedContent {
+                    id: "vid-1-scene-0001-vlm".to_owned(),
+                    kind: ContentKind::Observation,
+                    text: "Outdoors at night near a dark sedan and paved roadway.".to_owned(),
+                    speaker_entity_id: None,
+                    attributed_to_entity_id: None,
+                    parent_content_id: None,
+                    raw_time: None,
+                    content_created_at: None,
+                    asserted_time: None,
+                    normalized_start: None,
+                    normalized_end: None,
+                    time_basis: None,
+                    location_text: None,
+                    extraction: ExtractionProvenance {
+                        extractor: "vlm_scene".to_owned(),
+                        version: "vlm-scene@rev-1".to_owned(),
+                        machine_generated: true,
+                        confidence: None,
+                        review_state: ReviewState::Suggested,
+                    },
+                }],
+            }],
+        }],
+        edges: Vec::new(),
+    };
+    std::fs::write(
+        &cap_batch_path,
+        serde_json::to_vec(&cap_batch).expect("json"),
+    )
+    .expect("write");
+    store
+        .commit_intake_result(
+            "job-vlm",
+            &AdapterResultManifest {
+                schema_version: ADAPTER_PROTOCOL_VERSION,
+                job_id: "job-vlm".to_owned(),
+                batch_path: cap_batch_path,
+                keyframe_index_path: None,
+                source_locations: Vec::new(),
+                artifacts: Vec::new(),
+            },
+        )
+        .expect("commit vlm_scene");
+
+    // Verify all three passes are searchable via FTS and candidate queries show 0 pending.
+    for word in ["OAK", "siren", "sedan"] {
+        let hits = store.search(&case_id, word, 10).expect("search");
+        assert_ne!(hits.len(), 0, "nothing found for {word}");
+    }
+    assert_eq!(
+        store
+            .pending_still_observation_targets(&case_id, "scene_ocr", &[])
+            .expect("pending socr")
+            .len(),
+        0
+    );
+    assert_eq!(
+        store
+            .pending_still_observation_targets(&case_id, "vlm_scene", &[])
+            .expect("pending vlm")
+            .len(),
+        0
+    );
+    let ac_rows = store
+        .acoustic_event_candidates(&case_id, None)
+        .expect("ac rows");
+    assert_eq!(ac_rows.len(), 1);
+    assert!(ac_rows[0].scanned);
+    assert_eq!(ac_rows[0].event_count, 1);
 }

@@ -17,8 +17,9 @@ pub use client::Client;
 pub use error::{Error, Result};
 pub use manifest::{Artifact, ModelManifest, RuntimeKind};
 pub use protocol::{
-    Detection, Health, InputMetadata, ModelSummary, OcrLine, Operation, Request, RequestEnvelope,
-    Response, ResponseEnvelope, ResultBody, SpeakerTurn, TranscriptSegment, TranscriptWord,
+    AcousticEvent, Detection, Health, InputMetadata, ModelSummary, OcrLine, Operation, Request,
+    RequestEnvelope, Response, ResponseEnvelope, ResultBody, SpeakerTurn, TranscriptSegment,
+    TranscriptWord,
 };
 
 mod error;

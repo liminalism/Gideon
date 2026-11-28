@@ -133,15 +133,106 @@ pub fn soundtrack_batch(
     options: SoundtrackOptions,
 ) -> Result<Option<NormalizedBatch>> {
     let intake = soundtrack_request(request, options);
-    match input {
-        SoundtrackInput::None => Ok(None),
+    let mut batch = match input {
+        SoundtrackInput::None => return Ok(None),
         SoundtrackInput::Json { path, version } => {
-            Ok(Some(evidence_audio::map_json_file(&intake, path, version)?))
+            evidence_audio::map_json_file(&intake, path, version)?
         }
-        SoundtrackInput::Live(backend) => Ok(Some(evidence_audio::transcribe(&intake, backend)?)),
-        SoundtrackInput::LiveDiarized { speech, diarize } => Ok(Some(
-            evidence_audio::transcribe_with_diarization(&intake, speech, Some(diarize))?,
-        )),
+        SoundtrackInput::Live(backend) => evidence_audio::transcribe(&intake, backend)?,
+        SoundtrackInput::LiveDiarized { speech, diarize } => {
+            evidence_audio::transcribe_with_diarization(&intake, speech, Some(diarize))?
+        }
+    };
+    if let Some(offset_ms) = probe_audio_pts_offset_ms(&request.path)
+        && offset_ms != 0
+    {
+        shift_soundtrack_timestamps(&mut batch, &request.source_id, offset_ms);
+    }
+    Ok(Some(batch))
+}
+
+/// Probes `ffprobe` for the audio-vs-video stream `start_time` delta in
+/// milliseconds (`audio_start_ms - video_start_ms`).
+///
+/// Returns `None` when `ffprobe` is unavailable, either stream lacks a finite
+/// `start_time`, or the container has no video/audio pair.
+#[must_use]
+pub fn probe_audio_pts_offset_ms(path: &Path) -> Option<i64> {
+    let output = std::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,start_time",
+            "-of",
+            "json",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let streams = parsed.get("streams")?.as_array()?;
+    let mut video_start: Option<f64> = None;
+    let mut audio_start: Option<f64> = None;
+    for stream in streams {
+        let codec_type = stream
+            .get("codec_type")
+            .and_then(serde_json::Value::as_str)?;
+        let start_secs = stream
+            .get("start_time")
+            .and_then(|value| {
+                value
+                    .as_str()
+                    .and_then(|text| text.parse::<f64>().ok())
+                    .or_else(|| value.as_f64())
+            })
+            .filter(|value| value.is_finite());
+        match codec_type {
+            "video" if video_start.is_none() => video_start = start_secs,
+            "audio" if audio_start.is_none() => audio_start = start_secs,
+            _ => {}
+        }
+    }
+    let delta_secs = audio_start? - video_start?;
+    if !delta_secs.is_finite() {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let delta_ms = (delta_secs * 1000.0).round() as i64;
+    Some(delta_ms)
+}
+
+/// Shifts soundtrack segment `start_ms`, `end_ms`, and timeline locators on
+/// `source_id` by `offset_ms` (clamped at 0) so audio timestamps align to the
+/// video stream's zero reference.
+pub fn shift_soundtrack_timestamps(batch: &mut NormalizedBatch, source_id: &str, offset_ms: i64) {
+    if offset_ms == 0 {
+        return;
+    }
+    for source in &mut batch.sources {
+        if source.id != source_id {
+            continue;
+        }
+        for segment in &mut source.segments {
+            if let (Some(start), Some(end)) = (segment.start_ms, segment.end_ms) {
+                let shifted_start = shift_u64_ms(start, offset_ms);
+                let shifted_end = shift_u64_ms(end, offset_ms).max(shifted_start);
+                segment.start_ms = Some(shifted_start);
+                segment.end_ms = Some(shifted_end);
+                segment.locator = evidence_audio::format_locator(shifted_start, shifted_end);
+            }
+        }
+    }
+}
+
+fn shift_u64_ms(value: u64, offset_ms: i64) -> u64 {
+    if offset_ms >= 0 {
+        value.saturating_add(offset_ms.unsigned_abs())
+    } else {
+        value.saturating_sub(offset_ms.unsigned_abs())
     }
 }
 

@@ -436,6 +436,8 @@ impl OfficeFixture {
             matter_id: Some("matter-rivera-1".to_owned()),
             appearance_id: None,
             body: "Client says he was at work. Ask @investigator for the timesheet.".to_owned(),
+            kind: None,
+            occurred_on: None,
             author_user_id: defender.clone(),
         })?;
         store.revise_note(
@@ -449,6 +451,8 @@ impl OfficeFixture {
                        @investigator to confirm the supervisor will testify. \
                        @supervisor flagged for a second chair."
                     .to_owned(),
+                kind: None,
+                occurred_on: None,
                 author_user_id: defender.clone(),
             },
         )?;
@@ -458,6 +462,8 @@ impl OfficeFixture {
             matter_id: None,
             appearance_id: None,
             body: "Follows the person, not the case: reachable after 14:00 only.".to_owned(),
+            kind: None,
+            occurred_on: None,
             author_user_id: paralegal.clone(),
         })?;
         store.write_note(&ProposedNote {
@@ -466,6 +472,8 @@ impl OfficeFixture {
             matter_id: None,
             appearance_id: Some(rivera_setting.clone()),
             body: "Three cases called together; confirm the FTA is passed.".to_owned(),
+            kind: None,
+            occurred_on: None,
             author_user_id: paralegal.clone(),
         })?;
 

@@ -62,6 +62,8 @@ pub struct DocketEntry {
     pub notes: u32,
     /// What was recorded as having happened, once the setting is past.
     pub outcome: Option<String>,
+    /// The client's live alerts, in the words of whoever raised them.
+    pub alerts: Vec<String>,
 }
 
 /// One matter inside a setting.
@@ -85,6 +87,10 @@ pub struct DocketMatterLine {
     pub offer_summary: Option<String>,
     /// How this matter is being handled differently inside a shared setting.
     pub override_note: Option<String>,
+    /// Bond as the defender wrote it.
+    pub bond: Option<String>,
+    /// Days actually spent held on this matter, both ends counted.
+    pub credit_days: u32,
     /// The kernel case holding this matter's discovery, when one exists.
     ///
     /// A bare identifier: this crate never resolves it, and holds nothing else
@@ -145,6 +151,14 @@ pub struct ClientProfile {
     pub preferred_language: Option<String>,
     /// Anything recorded about the person rather than a case.
     pub notes: Option<String>,
+    /// Where the person is, when recorded.
+    pub location: Option<String>,
+    /// Conduct known to the office that has not been charged.
+    pub uncharged: Option<String>,
+    /// Prior record, in the defender's words.
+    pub history: Option<String>,
+    /// Live alerts, oldest first. A cleared alert is not here.
+    pub alerts: Vec<AlertRow>,
     /// Other names the person goes by.
     pub aliases: Vec<String>,
     /// How to reach them.
@@ -179,6 +193,8 @@ pub struct ClientContactRow {
 pub struct MatterSummary {
     /// Matter identifier.
     pub id: String,
+    /// Whose matter it is.
+    pub client: String,
     /// How the matter is captioned.
     pub caption: String,
     /// The court's own number for it.
@@ -226,6 +242,20 @@ pub struct MatterProfile {
     pub offer_summary: Option<String>,
     /// The charges, summarized.
     pub charge_summary: Option<String>,
+    /// Bond as the defender wrote it.
+    pub bond: Option<String>,
+    /// The short account of what is alleged.
+    pub facts_summary: Option<String>,
+    /// How it ended, in the defender's words.
+    pub disposition: Option<String>,
+    /// When it ended.
+    pub disposed_on: Option<String>,
+    /// Every stretch the client was held on this matter, earliest first.
+    pub custody_periods: Vec<CustodyPeriodRow>,
+    /// Days actually spent held, both ends counted, across every period.
+    pub credit_days: u32,
+    /// Passages of the linked case cited under the facts, oldest first.
+    pub citations: Vec<CitationRow>,
     /// When the office took it.
     pub opened_on: Option<String>,
     /// When the client was last spoken to.
@@ -314,6 +344,10 @@ pub struct NoteEntry {
     pub author: String,
     /// When this version was written. Immutable.
     pub created_at: String,
+    /// What kind of log entry it is; absent on a note written before the log.
+    pub kind: Option<String>,
+    /// The day the thing happened, when that was recorded separately.
+    pub occurred_on: Option<String>,
     /// Roles the note calls on, read out of its own text.
     pub mentions: Vec<String>,
 }
@@ -358,4 +392,98 @@ pub struct NoteHistory {
     pub current_id: String,
     /// Every version, oldest first, so an edit is visible rather than silent.
     pub versions: Vec<NoteEntry>,
+}
+
+/// A flag on a person, in the words of whoever raised it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AlertRow {
+    /// Alert identifier.
+    pub id: String,
+    /// What it says.
+    pub text: String,
+    /// Who raised it.
+    pub raised_by: String,
+    /// When it was raised.
+    pub raised_at: String,
+}
+
+/// One stretch a client was held on a matter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CustodyPeriodRow {
+    /// Period identifier.
+    pub id: String,
+    /// The first day held.
+    pub began_on: String,
+    /// The last day held; absent while the client is still in.
+    pub ended_on: Option<String>,
+    /// Days in the period, both ends counted; an open one runs to today.
+    pub days: u32,
+}
+
+/// A pointer from a matter to a passage in its discovery.
+///
+/// Both identifiers are bare. This crate stores them and never resolves them;
+/// the excerpt and locator are read by whoever holds the evidence open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CitationRow {
+    /// Citation identifier.
+    pub id: String,
+    /// The kernel case the passage belongs to.
+    pub evidence_case_id: String,
+    /// `content` or `source`.
+    pub node_kind: String,
+    /// The kernel's identifier for the passage or original.
+    pub node_id: String,
+    /// Who cited it.
+    pub cited_by: String,
+    /// When.
+    pub cited_at: String,
+}
+
+/// One line of a client's case log.
+///
+/// The log is one dated list across every matter the person has. A line is
+/// either something somebody wrote, or a court setting with a recorded outcome
+/// — which is derived, so what happened in court is never typed twice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LogEntry {
+    /// The day it happened, in `YYYY-MM-DD`.
+    pub date: String,
+    /// `court`, `client`, `prosecutor`, `contact`, or `memo`.
+    pub kind: String,
+    /// The short code the line leads with: `PRETRIAL`, `CLIENT`, `STATE`.
+    pub label: String,
+    /// What it says.
+    pub body: String,
+    /// Court numbers of the matters it concerns; empty means all of them.
+    pub matters: Vec<String>,
+    /// The setting behind a derived line, or the one a note is filed under.
+    pub setting_id: Option<String>,
+    /// The note behind a written line; absent on a derived one.
+    pub note: Option<NoteEntry>,
+}
+
+impl MatterProfile {
+    /// Credit as one line: each period, then the days actually served.
+    ///
+    /// `None` when nobody recorded a period, which is not the same as zero
+    /// days. Actual days only — earned credit is a lawyer's calculation.
+    pub fn credit_line(&self) -> Option<String> {
+        if self.custody_periods.is_empty() {
+            return None;
+        }
+        let spans: Vec<String> = self
+            .custody_periods
+            .iter()
+            .map(|period| match &period.ended_on {
+                Some(end) => format!("{} to {end}", period.began_on),
+                None => format!("{} to today", period.began_on),
+            })
+            .collect();
+        Some(format!(
+            "{} [{} actual]",
+            spans.join("; "),
+            self.credit_days
+        ))
+    }
 }

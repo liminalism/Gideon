@@ -8,18 +8,20 @@ use liminalkit::prelude::*;
 use liminalkit::text::TextStyle;
 use liminalkit::ui::Overlay;
 use office_core::{
-    AppearanceType, CustodyState, DeadlineOrigin, MatterStatus, NoteScope, OfferState,
-    PossiblePerson, ProposedClientContact, USER_ROLES,
+    ALERT_SUGGESTIONS, AppearanceType, CustodyState, DeadlineOrigin, MatterStatus, NoteScope,
+    OfferState, PossiblePerson, ProposedClientContact, USER_ROLES,
 };
 
 use crate::gui::{
     ClientDraft, CourtDetailView, CourtOutcomeDraft, DeadlineDraft, EvidenceLink,
-    GlobalSearchResults, MatterDraft, NoteDraft, SettingDraft, Workspace,
+    GlobalSearchResults, MatterDraft, NoteDraft, SettingDraft, SheetField, Workspace,
 };
 use crate::{
-    AdvocacyKind, CaseId, ChargePosture, DiarizationReadiness, DiarizeCandidateRow,
+    AcousticEventCandidateRow, AcousticReadiness, AdvocacyKind, CaptionCandidateRow,
+    CaptionReadiness, CaseId, ChargePosture, DiarizationReadiness, DiarizeCandidateRow,
     DiscoveryDropPlan, EdgeKind, HardwareStatus, NodeKind, NodeRef, OcrReadiness, ProposedCharge,
-    ProposedElement, SpeechReadiness, SyncCandidateRow, VisualIndexCandidate, VisualReadiness,
+    ProposedElement, SceneOcrCandidateRow, SpeechReadiness, SyncCandidateRow, VisualIndexCandidate,
+    VisualReadiness,
 };
 
 use super::theme::{self, BadgeTone, MONO_FONT, UI_FONT, palette};
@@ -235,6 +237,25 @@ enum ActiveModal {
         note_id: String,
         body: TextAreaState,
     },
+    /// One field of the client sheet, edited in place.
+    EditField {
+        target: SheetField,
+        line: TextFieldState,
+        prose: TextAreaState,
+    },
+    /// A new alert on a client, typed or picked.
+    AddAlert {
+        client_id: String,
+        text: TextFieldState,
+    },
+    /// A custody period: a new one, or the release date of the open one.
+    CustodyPeriod {
+        matter_id: String,
+        /// `(period id, first day held)` when the matter has a period still open.
+        open_period: Option<(String, String)>,
+        began: TextFieldState,
+        ended: TextFieldState,
+    },
     DeepAnalysis {
         /// `(Option<production_id>, label)` filter options (`None` = All productions).
         productions: Vec<(Option<String>, String)>,
@@ -249,6 +270,18 @@ enum ActiveModal {
         diarize_candidates: Vec<DiarizeCandidateRow>,
         /// Readiness of the local anonymous speaker diarization pack.
         diarization_readiness: DiarizationReadiness,
+        /// Full-frame scene-text OCR status rows (`turbo-ocr`).
+        scene_ocr_candidates: Vec<SceneOcrCandidateRow>,
+        /// Readiness of the local GPU OCR pack (used for scene-text OCR).
+        ocr_readiness: OcrReadiness,
+        /// Non-speech acoustic event tagging status rows (`acoustic-events`).
+        acoustic_candidates: Vec<AcousticEventCandidateRow>,
+        /// Readiness of the local acoustic event pack.
+        acoustic_readiness: AcousticReadiness,
+        /// Bounded VLM scene skim status rows (`vlm-scene`).
+        caption_candidates: Vec<CaptionCandidateRow>,
+        /// Readiness of the local VLM scene skim pack.
+        caption_readiness: CaptionReadiness,
         scroll: ScrollState,
     },
 }
@@ -681,6 +714,63 @@ impl ModalHost {
         self.overlay.open_dialog((520, 340));
     }
 
+    /// Opens the in-place editor for one field of the client sheet.
+    ///
+    /// Prose fields get a text area and everything else a single line, so the
+    /// common edit — a bond, a location — is type, Enter, done.
+    pub fn open_edit_field(&mut self, target: SheetField, current: String) {
+        let size = if target.is_prose() {
+            (560, 320)
+        } else {
+            (520, 170)
+        };
+        self.active = Some(ActiveModal::EditField {
+            target,
+            line: TextFieldState::with_text(current.clone()),
+            prose: TextAreaState::with_text(current),
+        });
+        self.error = None;
+        self.focused_once = false;
+        self.overlay.open_dialog(size);
+    }
+
+    /// Opens the Add Alert dialog for a client.
+    pub fn open_add_alert(&mut self, client_id: String) {
+        self.active = Some(ActiveModal::AddAlert {
+            client_id,
+            text: TextFieldState::new(),
+        });
+        self.error = None;
+        self.focused_once = false;
+        self.overlay.open_dialog((520, 250));
+    }
+
+    /// Opens the custody-period dialog for a matter.
+    ///
+    /// With a period still open it asks only for the release date; otherwise
+    /// it records a new period, whose end may be left blank while the client
+    /// is still held.
+    pub fn open_custody_period(
+        &mut self,
+        matter_id: String,
+        open_period: Option<(String, String)>,
+    ) {
+        let began = if open_period.is_some() {
+            String::new()
+        } else {
+            theme::today_date()
+        };
+        self.active = Some(ActiveModal::CustodyPeriod {
+            matter_id,
+            open_period,
+            began: TextFieldState::with_text(began),
+            ended: TextFieldState::new(),
+        });
+        self.error = None;
+        self.focused_once = false;
+        self.overlay.open_dialog((460, 230));
+    }
+
     /// Opens the modular Deep Analysis / Overnight modal for the active case.
     pub fn open_deep_analysis(&mut self, workspace: &Workspace) {
         let mut productions = vec![(None, "All productions".to_owned())];
@@ -697,6 +787,11 @@ impl ModalHost {
             .collect();
         let visual_candidates = workspace.visual_index_candidates(None).unwrap_or_default();
         let diarize_candidates = workspace.diarize_candidates(None).unwrap_or_default();
+        let scene_ocr_candidates = workspace.scene_ocr_candidates(None).unwrap_or_default();
+        let acoustic_candidates = workspace
+            .acoustic_event_candidates(None)
+            .unwrap_or_default();
+        let caption_candidates = workspace.caption_candidates(None).unwrap_or_default();
         let hw = workspace.hardware_status();
         self.active = Some(ActiveModal::DeepAnalysis {
             productions,
@@ -706,11 +801,17 @@ impl ModalHost {
             visual_readiness: hw.visual_readiness,
             diarize_candidates,
             diarization_readiness: hw.diarization_readiness,
+            scene_ocr_candidates,
+            ocr_readiness: hw.readiness,
+            acoustic_candidates,
+            acoustic_readiness: hw.acoustic_readiness,
+            caption_candidates,
+            caption_readiness: hw.caption_readiness,
             scroll: ScrollState::default(),
         });
         self.error = None;
         self.focused_once = false;
-        self.overlay.open_dialog((660, 595));
+        self.overlay.open_dialog((700, 720));
     }
 
     /// Draws the active modal overlay (if any) and executes submitted actions.
@@ -744,6 +845,13 @@ impl ModalHost {
             Some(ActiveModal::NewIssue { .. }) => "Privileged Issue",
             Some(ActiveModal::AddContact { .. }) => "Add Contact",
             Some(ActiveModal::ReviseNote { .. }) => "Revise Note",
+            Some(ActiveModal::EditField { target, .. }) => target.label(),
+            Some(ActiveModal::AddAlert { .. }) => "Add Alert",
+            Some(ActiveModal::CustodyPeriod {
+                open_period: Some(_),
+                ..
+            }) => "Release Date",
+            Some(ActiveModal::CustodyPeriod { .. }) => "Custody Period",
             Some(ActiveModal::DeepAnalysis { .. }) => "Deep Analysis & Overnight Passes",
             None => "",
         };
@@ -2404,6 +2512,179 @@ impl ModalHost {
                     }
                 }
 
+                ActiveModal::EditField {
+                    target,
+                    line,
+                    prose,
+                } => {
+                    let is_prose = target.is_prose();
+                    let rows = vstack(
+                        inner,
+                        gap,
+                        &[
+                            Length::FILL,
+                            Length::Px(ui.px(20)),
+                            Length::Px(ui.px(20)),
+                            Length::Px(ui.px(32)),
+                        ],
+                    );
+                    claim_initial_focus(ui, rows[0]);
+                    // Enter saves a one-line field. In prose it is a line
+                    // break, so prose saves on Ctrl+Enter like every note.
+                    let enter = ui.input.keys().contains(&KeyInput::Enter);
+                    let submit_key = if is_prose {
+                        enter && ui.input.modifiers().control
+                    } else {
+                        enter
+                    };
+                    if is_prose {
+                        ui.text_area(prose, rows[0], target.label(), false);
+                    } else {
+                        let field = vstack(rows[0], 0, &[Length::Px(ui.px(28)), Length::FILL])[0];
+                        ui.text_field(line, field, target.label(), false, false);
+                    }
+                    ui.label(
+                        rows[1],
+                        "Leave it blank to clear the field.",
+                        palette::MUTED,
+                        Align::Left,
+                    );
+                    if let Some(err) = &error_out {
+                        ui.label(rows[2], err, palette::DANGER_TEXT, Align::Left);
+                    }
+                    let btns = hstack(
+                        rows[3],
+                        gap,
+                        &[Length::FILL, Length::Px(ui.px(96)), Length::Px(ui.px(96))],
+                    );
+                    if theme::btn(ui, btns[1], "Cancel", body_style, neutral) {
+                        close_now = true;
+                    }
+                    if submit_key || theme::btn(ui, btns[2], "Save", body_style, primary) {
+                        let value = if is_prose { prose.text() } else { line.text() };
+                        match workspace.edit_sheet_field(target, value.trim()) {
+                            Ok(()) => {
+                                action = ModalAction::Toast(format!("{} saved.", target.label()));
+                                close_now = true;
+                            }
+                            Err(err) => error_out = Some(err.to_string()),
+                        }
+                    }
+                }
+
+                ActiveModal::AddAlert { client_id, text } => {
+                    let mut flow = Flow::down(inner, ui.px(8));
+                    let field = flow.take(ui.px(28));
+                    claim_initial_focus(ui, field);
+                    let enter = ui.input.keys().contains(&KeyInput::Enter);
+                    ui.text_field(text, field, "What should be seen first?", false, false);
+                    // Quick-picks fill the field; they are a starting list,
+                    // and anything typed is just as much an alert.
+                    for chunk in ALERT_SUGGESTIONS.chunks(3) {
+                        let cols = hstack(
+                            flow.take(ui.px(28)),
+                            gap,
+                            &[Length::Flex(1.0), Length::Flex(1.0), Length::Flex(1.0)],
+                        );
+                        for (slot, suggestion) in chunk.iter().enumerate() {
+                            if theme::btn(ui, cols[slot], suggestion, body_style, neutral) {
+                                text.set_text(*suggestion);
+                            }
+                        }
+                    }
+                    if let Some(err) = &error_out {
+                        ui.label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
+                    }
+                    let btns = hstack(
+                        flow.take(ui.px(32)),
+                        gap,
+                        &[Length::FILL, Length::Px(ui.px(96)), Length::Px(ui.px(110))],
+                    );
+                    if theme::btn(ui, btns[1], "Cancel", body_style, neutral) {
+                        close_now = true;
+                    }
+                    if enter || theme::btn(ui, btns[2], "Add Alert", body_style, primary) {
+                        match workspace.add_alert(client_id, text.text()) {
+                            Ok(_) => {
+                                action = ModalAction::Toast("Alert added.".to_owned());
+                                close_now = true;
+                            }
+                            Err(err) => error_out = Some(err.to_string()),
+                        }
+                    }
+                }
+
+                ActiveModal::CustodyPeriod {
+                    matter_id,
+                    open_period,
+                    began,
+                    ended,
+                } => {
+                    let mut flow = Flow::down(inner, ui.px(8));
+                    let enter = ui.input.keys().contains(&KeyInput::Enter);
+                    if let Some((_, since)) = open_period {
+                        ui.label(
+                            flow.take(ui.px(20)),
+                            &format!("Held since {since}."),
+                            palette::INK,
+                            Align::Left,
+                        );
+                    } else {
+                        let cols = hstack(
+                            flow.take(ui.px(28)),
+                            gap,
+                            &[Length::Px(ui.px(110)), Length::FILL],
+                        );
+                        ui.label(cols[0], "First day held", palette::MUTED, Align::Left);
+                        claim_initial_focus(ui, cols[1]);
+                        ui.text_field(began, cols[1], "YYYY-MM-DD", false, false);
+                    }
+                    let cols = hstack(
+                        flow.take(ui.px(28)),
+                        gap,
+                        &[Length::Px(ui.px(110)), Length::FILL],
+                    );
+                    ui.label(cols[0], "Last day held", palette::MUTED, Align::Left);
+                    if open_period.is_some() {
+                        claim_initial_focus(ui, cols[1]);
+                    }
+                    ui.text_field(ended, cols[1], "YYYY-MM-DD, or blank if still in", false, false);
+                    ui.label(
+                        flow.take(ui.px(20)),
+                        "Credit counts the days actually held, both ends included.",
+                        palette::MUTED,
+                        Align::Left,
+                    );
+                    if let Some(err) = &error_out {
+                        ui.label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
+                    }
+                    let btns = hstack(
+                        flow.take(ui.px(32)),
+                        gap,
+                        &[Length::FILL, Length::Px(ui.px(96)), Length::Px(ui.px(96))],
+                    );
+                    if theme::btn(ui, btns[1], "Cancel", body_style, neutral) {
+                        close_now = true;
+                    }
+                    if enter || theme::btn(ui, btns[2], "Save", body_style, primary) {
+                        let saved = match open_period {
+                            Some((period_id, _)) => {
+                                workspace.close_custody_period(period_id, ended.text())
+                            }
+                            None => workspace
+                                .open_custody_period(matter_id, began.text(), opt(ended.text()).as_deref())
+                                .map(|_| ()),
+                        };
+                        match saved {
+                            Ok(()) => {
+                                action = ModalAction::Toast("Custody period saved.".to_owned());
+                                close_now = true;
+                            }
+                            Err(err) => error_out = Some(err.to_string()),
+                        }
+                    }
+                }
+
                 ActiveModal::DeepAnalysis {
                     productions,
                     production_idx,
@@ -2412,25 +2693,70 @@ impl ModalHost {
                     visual_readiness,
                     diarize_candidates,
                     diarization_readiness,
+                    scene_ocr_candidates,
+                    ocr_readiness,
+                    acoustic_candidates,
+                    acoustic_readiness,
+                    caption_candidates,
+                    caption_readiness,
                     scroll,
                 } => {
                     let rows = vstack(
                         inner,
                         gap,
                         &[
-                            Length::Px(ui.px(24)), // Section 1 header
+                            Length::Px(ui.px(36)), // Top one-click Run All Overnight bar
+                            Length::Px(ui.px(24)), // Section 1 header (Audio Sync)
                             Length::Px(ui.px(28)), // Production cycle + All/None buttons
                             Length::FILL,          // Candidate checklist
-                            Length::Px(ui.px(32)), // Run Audio Sync row
-                            Length::Px(ui.px(74)), // Section 2: Visual Finder indexing
-                            Length::Px(ui.px(74)), // Section 3: Anonymous Speaker Diarization
-                            Length::Px(ui.px(20)), // Error line
+                            Length::Px(ui.px(30)), // Run Audio Sync row
+                            Length::Px(ui.px(62)), // Section 2: Visual Finder indexing
+                            Length::Px(ui.px(62)), // Section 3: Anonymous Speaker Diarization
+                            Length::Px(ui.px(62)), // Section 4: Scene-Text OCR
+                            Length::Px(ui.px(62)), // Section 5: Acoustic Events
+                            Length::Px(ui.px(62)), // Section 6: VLM Scene Skim
+                            Length::Px(ui.px(18)), // Error line
                             Length::Px(ui.px(32)), // Footer
                         ],
                     );
 
+                    // Top bar: One-Click Run All Overnight Passes
+                    let all_bar = hstack(rows[0], gap, &[Length::FILL, Length::Px(ui.px(210))]);
+                    ui.label(
+                        all_bar[0],
+                        "Queue all ready overnight passes in sequence for the selected scope:",
+                        palette::MUTED,
+                        Align::Left,
+                    );
+                    if theme::btn(
+                        ui,
+                        all_bar[1],
+                        "Run All Overnight Passes",
+                        body_style,
+                        primary,
+                    ) {
+                        let filter_id = productions
+                            .get(*production_idx)
+                            .and_then(|(id, _)| id.as_deref());
+                        let sync_ids: Vec<String> = candidates
+                            .iter()
+                            .filter(|(_, checked)| *checked)
+                            .map(|(row, _)| row.source_id.clone())
+                            .collect();
+                        match workspace.enqueue_overnight_suite(filter_id, &sync_ids) {
+                            Ok(passes) => {
+                                action = ModalAction::WakeWithToast(format!(
+                                    "Queued overnight passes: {}",
+                                    passes.join(", ")
+                                ));
+                                close_now = true;
+                            }
+                            Err(err) => error_out = Some(err.to_string()),
+                        }
+                    }
+
                     // Section 1: Multi-Camera Audio Sync (Zero Models)
-                    let hdr = hstack(rows[0], gap, &[Length::Px(ui.px(110)), Length::FILL]);
+                    let hdr = hstack(rows[1], gap, &[Length::Px(ui.px(110)), Length::FILL]);
                     theme::status_badge(ui, hdr[0], "READY (CPU)", BadgeTone::Ok);
                     ui.label(
                         hdr[1],
@@ -2443,7 +2769,7 @@ impl ModalHost {
                         .get(*production_idx)
                         .map_or("All productions", |(_, label)| label.as_str());
                     let controls = hstack(
-                        rows[1],
+                        rows[2],
                         ui.px(6),
                         &[
                             Length::FILL,
@@ -2473,6 +2799,15 @@ impl ModalHost {
                         *diarize_candidates = workspace
                             .diarize_candidates(filter_id)
                             .unwrap_or_default();
+                        *scene_ocr_candidates = workspace
+                            .scene_ocr_candidates(filter_id)
+                            .unwrap_or_default();
+                        *acoustic_candidates = workspace
+                            .acoustic_event_candidates(filter_id)
+                            .unwrap_or_default();
+                        *caption_candidates = workspace
+                            .caption_candidates(filter_id)
+                            .unwrap_or_default();
                         error_out = None;
                     }
                     if theme::btn(ui, controls[1], "Select All", body_style, neutral) {
@@ -2486,7 +2821,7 @@ impl ModalHost {
                         }
                     }
 
-                    let list_panel = ui.flat_panel(rows[2], palette::PANEL, palette::EDGE, false);
+                    let list_panel = ui.flat_panel(rows[3], palette::PANEL, palette::EDGE, false);
                     if candidates.is_empty() {
                         ui.label(
                             list_panel.inset(ui.px(10)),
@@ -2555,7 +2890,7 @@ impl ModalHost {
                         .collect();
                     let pair_count = selected_ids.len().saturating_mul(selected_ids.len().saturating_sub(1)) / 2;
                     let sync_bar = hstack(
-                        rows[3],
+                        rows[4],
                         gap,
                         &[Length::FILL, Length::Px(ui.px(164))],
                     );
@@ -2586,7 +2921,7 @@ impl ModalHost {
                     }
 
                     // Section 2: Visual Finder Indexing (SigLIP 2 base 384)
-                    let vf_panel = ui.flat_panel(rows[4], palette::PANEL, palette::EDGE, false);
+                    let vf_panel = ui.flat_panel(rows[5], palette::PANEL, palette::EDGE, false);
                     let vf_rows = vstack(
                         vf_panel.inset(ui.px(6)),
                         ui.px(4),
@@ -2670,7 +3005,7 @@ impl ModalHost {
                     }
 
                     // Section 3: Anonymous Speaker Diarization (speaker-turns)
-                    let spk_panel = ui.flat_panel(rows[5], palette::PANEL, palette::EDGE, false);
+                    let spk_panel = ui.flat_panel(rows[6], palette::PANEL, palette::EDGE, false);
                     let spk_rows = vstack(
                         spk_panel.inset(ui.px(6)),
                         ui.px(4),
@@ -2749,10 +3084,206 @@ impl ModalHost {
                         }
                     }
 
-                    if let Some(err) = &error_out {
-                        ui.label(rows[6], err, palette::DANGER_TEXT, Align::Left);
+                    // Section 4: Full-Frame Scene-Text OCR (reuses turbo-ocr)
+                    let socr_panel = ui.flat_panel(rows[7], palette::PANEL, palette::EDGE, false);
+                    let socr_rows = vstack(
+                        socr_panel.inset(ui.px(5)),
+                        ui.px(3),
+                        &[Length::Px(ui.px(20)), Length::Px(ui.px(28))],
+                    );
+                    let (socr_badge, socr_tone, socr_ready) = match ocr_readiness {
+                        OcrReadiness::Ready { .. } => ("READY (GPU)", BadgeTone::Ok, true),
+                        OcrReadiness::NeedsCompile { .. }
+                        | OcrReadiness::NeedsRuntime { .. } => ("SETUP NEEDED", BadgeTone::Warn, false),
+                        _ => ("GPU OCR ONLY", BadgeTone::Neutral, false),
+                    };
+                    let socr_hdr = hstack(socr_rows[0], gap, &[Length::Px(ui.px(110)), Length::FILL]);
+                    theme::status_badge(ui, socr_hdr[0], socr_badge, socr_tone);
+                    ui.label(
+                        socr_hdr[1],
+                        "Scene-Text OCR (street signs, plates, cruiser numbers — reuses turbo-ocr)",
+                        palette::INK,
+                        Align::Left,
+                    );
+                    let pending_socr_stills: u32 =
+                        scene_ocr_candidates.iter().map(|r| r.pending_stills).sum();
+                    let socr_summary = if !socr_ready {
+                        "Requires GPU OCR (turbo-ocr); check Tools -> Setup & Hardware.".to_owned()
+                    } else if pending_socr_stills == 0 {
+                        "No pending keyframes for scene-text OCR in this scope.".to_owned()
+                    } else {
+                        format!(
+                            "{pending_socr_stills} keyframe(s) ready across {} video(s).",
+                            scene_ocr_candidates.len()
+                        )
+                    };
+                    let socr_bar = hstack(socr_rows[1], gap, &[Length::FILL, Length::Px(ui.px(164))]);
+                    ui.label_styled(
+                        socr_bar[0],
+                        &theme::truncate_chars(&socr_summary, 74),
+                        mono,
+                        palette::MUTED,
+                        Align::Left,
+                    );
+                    let socr_btn_style = if socr_ready && pending_socr_stills > 0 {
+                        primary
+                    } else {
+                        neutral
+                    };
+                    if theme::btn(ui, socr_bar[1], "Scan Scene Text", body_style, socr_btn_style) {
+                        let video_ids: Vec<String> = scene_ocr_candidates
+                            .iter()
+                            .filter(|r| r.pending_stills > 0)
+                            .map(|r| r.video_source_id.clone())
+                            .collect();
+                        match workspace.enqueue_scene_ocr(&video_ids) {
+                            Ok(_) => {
+                                action = ModalAction::WakeWithToast(format!(
+                                    "Queued scene-text OCR for {pending_socr_stills} keyframe(s)."
+                                ));
+                                close_now = true;
+                            }
+                            Err(err) => error_out = Some(err.to_string()),
+                        }
                     }
-                    let footer = hstack(rows[7], gap, &[Length::FILL, Length::Px(ui.px(96))]);
+
+                    // Section 5: Non-Speech Acoustic Events (acoustic-events)
+                    let ac_panel = ui.flat_panel(rows[8], palette::PANEL, palette::EDGE, false);
+                    let ac_rows = vstack(
+                        ac_panel.inset(ui.px(5)),
+                        ui.px(3),
+                        &[Length::Px(ui.px(20)), Length::Px(ui.px(28))],
+                    );
+                    let (ac_badge, ac_tone, ac_ready) = match acoustic_readiness {
+                        AcousticReadiness::Ready { .. } => ("READY (CPU)", BadgeTone::Ok, true),
+                        AcousticReadiness::NeedsRuntime { .. } => ("NEEDS MODEL", BadgeTone::Warn, false),
+                        AcousticReadiness::NotInstalled => ("NOT INSTALLED", BadgeTone::Neutral, false),
+                    };
+                    let ac_hdr = hstack(ac_rows[0], gap, &[Length::Px(ui.px(110)), Length::FILL]);
+                    theme::status_badge(ui, ac_hdr[0], ac_badge, ac_tone);
+                    ui.label(
+                        ac_hdr[1],
+                        "Acoustic Events (sirens, gunshots, shouting, glass breaking — CPU ONNX)",
+                        palette::INK,
+                        Align::Left,
+                    );
+                    let pending_acoustic: Vec<String> = acoustic_candidates
+                        .iter()
+                        .filter(|r| !r.scanned)
+                        .map(|r| r.source_id.clone())
+                        .collect();
+                    let ac_summary = if !ac_ready {
+                        match acoustic_readiness {
+                            AcousticReadiness::NeedsRuntime { reason, .. } => reason.clone(),
+                            _ => "Install acoustic-events pack via Gideon Setup to enable audio event tagging.".to_owned(),
+                        }
+                    } else if pending_acoustic.is_empty() {
+                        format!(
+                            "All {} recording(s) scanned for acoustic events.",
+                            acoustic_candidates.len()
+                        )
+                    } else {
+                        format!(
+                            "{} of {} recording(s) ready for acoustic event tagging.",
+                            pending_acoustic.len(),
+                            acoustic_candidates.len()
+                        )
+                    };
+                    let ac_bar = hstack(ac_rows[1], gap, &[Length::FILL, Length::Px(ui.px(164))]);
+                    ui.label_styled(
+                        ac_bar[0],
+                        &theme::truncate_chars(&ac_summary, 74),
+                        mono,
+                        palette::MUTED,
+                        Align::Left,
+                    );
+                    let ac_btn_style = if ac_ready && !pending_acoustic.is_empty() {
+                        primary
+                    } else {
+                        neutral
+                    };
+                    if theme::btn(ui, ac_bar[1], "Tag Audio Events", body_style, ac_btn_style) {
+                        let count = pending_acoustic.len();
+                        match workspace.enqueue_acoustic_events(&pending_acoustic) {
+                            Ok(_) => {
+                                action = ModalAction::WakeWithToast(format!(
+                                    "Queued acoustic event tagging for {count} recording(s)."
+                                ));
+                                close_now = true;
+                            }
+                            Err(err) => error_out = Some(err.to_string()),
+                        }
+                    }
+
+                    // Section 6: Bounded VLM Scene Skim (vlm-scene)
+                    let cap_panel = ui.flat_panel(rows[9], palette::PANEL, palette::EDGE, false);
+                    let cap_rows = vstack(
+                        cap_panel.inset(ui.px(5)),
+                        ui.px(3),
+                        &[Length::Px(ui.px(20)), Length::Px(ui.px(28))],
+                    );
+                    let (cap_badge, cap_tone, cap_ready) = match caption_readiness {
+                        CaptionReadiness::Ready { .. } => ("READY (VLM)", BadgeTone::Ok, true),
+                        CaptionReadiness::NeedsRuntime { .. } => ("NEEDS MODEL", BadgeTone::Warn, false),
+                        CaptionReadiness::NotInstalled => ("NOT INSTALLED", BadgeTone::Neutral, false),
+                    };
+                    let cap_hdr = hstack(cap_rows[0], gap, &[Length::Px(ui.px(110)), Length::FILL]);
+                    theme::status_badge(ui, cap_hdr[0], cap_badge, cap_tone);
+                    ui.label(
+                        cap_hdr[1],
+                        "Bounded VLM Scene Skim (Qwen2.5-VL-3B — visible-feature navigation notes)",
+                        palette::INK,
+                        Align::Left,
+                    );
+                    let pending_cap_stills: u32 =
+                        caption_candidates.iter().map(|r| r.pending_stills).sum();
+                    let cap_summary = if !cap_ready {
+                        match caption_readiness {
+                            CaptionReadiness::NeedsRuntime { reason, .. } => reason.clone(),
+                            _ => "Install vlm-scene pack via Gideon Setup to enable scene skim captions.".to_owned(),
+                        }
+                    } else if pending_cap_stills == 0 {
+                        "No pending keyframes for VLM scene skim in this scope.".to_owned()
+                    } else {
+                        format!(
+                            "{pending_cap_stills} keyframe(s) ready across {} video(s).",
+                            caption_candidates.len()
+                        )
+                    };
+                    let cap_bar = hstack(cap_rows[1], gap, &[Length::FILL, Length::Px(ui.px(164))]);
+                    ui.label_styled(
+                        cap_bar[0],
+                        &theme::truncate_chars(&cap_summary, 74),
+                        mono,
+                        palette::MUTED,
+                        Align::Left,
+                    );
+                    let cap_btn_style = if cap_ready && pending_cap_stills > 0 {
+                        primary
+                    } else {
+                        neutral
+                    };
+                    if theme::btn(ui, cap_bar[1], "Skim Scenes (VLM)", body_style, cap_btn_style) {
+                        let video_ids: Vec<String> = caption_candidates
+                            .iter()
+                            .filter(|r| r.pending_stills > 0)
+                            .map(|r| r.video_source_id.clone())
+                            .collect();
+                        match workspace.enqueue_video_caption(&video_ids) {
+                            Ok(_) => {
+                                action = ModalAction::WakeWithToast(format!(
+                                    "Queued VLM scene skim for {pending_cap_stills} keyframe(s)."
+                                ));
+                                close_now = true;
+                            }
+                            Err(err) => error_out = Some(err.to_string()),
+                        }
+                    }
+
+                    if let Some(err) = &error_out {
+                        ui.label(rows[10], err, palette::DANGER_TEXT, Align::Left);
+                    }
+                    let footer = hstack(rows[11], gap, &[Length::FILL, Length::Px(ui.px(96))]);
                     if theme::btn(ui, footer[1], "Close", body_style, neutral) {
                         close_now = true;
                     }

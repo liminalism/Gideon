@@ -63,12 +63,15 @@ pub use civil_date::{CivilDate, Weekday};
 pub use error::{Error, Result};
 pub use fixture::OfficeFixture;
 pub use model::{
-    AppearanceType, AssignmentRole, ContactKind, CustodyState, DeadlineOrigin, IdentityLinkState,
-    MatterStatus, MentionTag, NoteScope, OfferState, Sex,
+    AppearanceType, AssignmentRole, ClientField, ContactKind, CustodyState, DeadlineOrigin,
+    IdentityLinkState, MatterField, MatterStatus, MentionTag, NoteKind, NoteScope, OfferState, Sex,
 };
-pub use store::{ASSIGNMENT_ROLES, COMMON_LANGUAGES, CONTACT_KINDS, OfficeStore, USER_ROLES};
+pub use store::{
+    ALERT_SUGGESTIONS, ASSIGNMENT_ROLES, COMMON_LANGUAGES, CONTACT_KINDS, OfficeStore, USER_ROLES,
+};
 pub use views::{
-    AppearanceSummary, ClientContactRow, ClientProfile, DeadlineRow, DocketDay, DocketEntry,
-    DocketMatterLine, MatterAssignmentRow, MatterLinkRow, MatterProfile, MatterSummary, NoteEntry,
-    NoteHistory, OfficeSearchHit, PossiblePerson, UpcomingDeadlines,
+    AlertRow, AppearanceSummary, CitationRow, ClientContactRow, ClientProfile, CustodyPeriodRow,
+    DeadlineRow, DocketDay, DocketEntry, DocketMatterLine, LogEntry, MatterAssignmentRow,
+    MatterLinkRow, MatterProfile, MatterSummary, NoteEntry, NoteHistory, OfficeSearchHit,
+    PossiblePerson, UpcomingDeadlines,
 };

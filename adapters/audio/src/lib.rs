@@ -12,6 +12,7 @@
 //! analysis in this crate, and a diarization observation appears only when an
 //! installed pack actually produces anonymous `SPEAKER_nn` labels.
 
+mod acoustic;
 mod backend;
 mod channel;
 mod clean;
@@ -22,6 +23,11 @@ mod map;
 mod media;
 mod trt;
 mod whisperx;
+
+pub use acoustic::{
+    AcousticEventHit, EXTRACTOR_ACOUSTIC_EVENTS, TrtAcousticBackend,
+    build_additive_acoustic_events_batch,
+};
 
 pub use backend::{JsonFileBackend, TranscriptBackend};
 pub use channel::{

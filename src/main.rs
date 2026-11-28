@@ -13,10 +13,11 @@ use gideon::{
     ProposedProposition, Result, ReviewDecision, ReviewState, ReviewTarget, Store, SuggestionKind,
 };
 use office_core::{
-    AppearanceType, AssignmentRole, ContactKind, CustodyState, DeadlineOrigin, IdentityLinkState,
-    MatterStatus, MentionTag, NoteScope, OfferState, OfficeFixture, ProposedAppearance,
-    ProposedAssignment, ProposedClient, ProposedClientContact, ProposedCourt, ProposedDeadline,
-    ProposedIdentityLinkDecision, ProposedMatter, ProposedNote, ProposedUser, Sex,
+    AppearanceType, AssignmentRole, ClientField, ContactKind, CustodyState, DeadlineOrigin,
+    IdentityLinkState, MatterField, MatterStatus, MentionTag, NoteKind, NoteScope, OfferState,
+    OfficeFixture, ProposedAppearance, ProposedAssignment, ProposedClient, ProposedClientContact,
+    ProposedCourt, ProposedDeadline, ProposedIdentityLinkDecision, ProposedMatter, ProposedNote,
+    ProposedUser, Sex,
 };
 use serde::Serialize;
 
@@ -802,6 +803,21 @@ enum OfficeAction {
         #[arg(long, default_value_t = 14)]
         within: u32,
     },
+    /// One client's case log: every dated line across every matter, newest
+    /// first. Reads the office database only.
+    Log {
+        /// Stable client identifier.
+        client_id: String,
+    },
+    /// One client's whole sheet: flags, every matter with its discovery
+    /// counted and its citations resolved, and the log. Work product.
+    Sheet {
+        /// Stable client identifier.
+        client_id: String,
+        /// Print the one-page HTML sheet instead of JSON.
+        #[arg(long)]
+        html: bool,
+    },
 }
 
 /// Office users, who are the authors every office write names.
@@ -886,6 +902,37 @@ enum ClientAction {
         /// A client to leave out, when checking an existing record.
         #[arg(long)]
         exclude: Option<String>,
+    },
+    /// Correct one field of a client record. A blank value clears it.
+    Edit {
+        /// Stable client identifier.
+        client_id: String,
+        /// `display_name`, `date_of_birth`, `location`, `uncharged`,
+        /// `history`, or `notes`.
+        #[arg(long)]
+        field: String,
+        /// What the field now says.
+        #[arg(long)]
+        value: String,
+    },
+    /// Raise an alert on a client, in your own words.
+    Alert {
+        /// Stable client identifier.
+        client_id: String,
+        /// What the alert says.
+        #[arg(long)]
+        text: String,
+        /// The user raising it.
+        #[arg(long)]
+        by: String,
+    },
+    /// Clear an alert that no longer applies. It is kept, with who cleared it.
+    ClearAlert {
+        /// The alert being cleared.
+        alert_id: String,
+        /// The user clearing it.
+        #[arg(long)]
+        by: String,
     },
 }
 
@@ -998,6 +1045,48 @@ enum MatterAction {
         /// How they stand to one another, in the office's own words.
         #[arg(long, default_value = "related")]
         relation: String,
+    },
+    /// Correct one field of a matter. A blank value clears it.
+    Edit {
+        /// Stable matter identifier.
+        matter_id: String,
+        /// `caption`, `court_number`, `charge_summary`, `bond`,
+        /// `facts_summary`, `offer_summary`, `disposition`, or `disposed_on`.
+        #[arg(long)]
+        field: String,
+        /// What the field now says.
+        #[arg(long)]
+        value: String,
+    },
+    /// Record a stretch the client was held on a matter. Credit counts the
+    /// days actually held, both ends included.
+    CustodyPeriod {
+        /// Stable matter identifier.
+        matter_id: String,
+        /// The first day held, in `YYYY-MM-DD`.
+        #[arg(long)]
+        began: String,
+        /// The last day held; omit while the client is still in.
+        #[arg(long)]
+        ended: Option<String>,
+        /// The user recording it.
+        #[arg(long)]
+        by: String,
+    },
+    /// Cite a passage or an original of the matter's linked case under its
+    /// facts. Stored as a pointer; `office sheet` resolves it.
+    Cite {
+        /// Stable matter identifier.
+        matter_id: String,
+        /// `content` for a passage, `source` for an original.
+        #[arg(long, default_value = "content")]
+        kind: String,
+        /// The kernel's identifier for what is cited.
+        #[arg(long)]
+        node: String,
+        /// The user citing it.
+        #[arg(long)]
+        by: String,
     },
 }
 
@@ -1159,6 +1248,13 @@ enum NoteAction {
         /// What the note says. Mentions are read out of this text.
         #[arg(long)]
         body: String,
+        /// What kind of log entry it is: `court`, `client`, `prosecutor`,
+        /// `contact`, `memo`, or `coverage`.
+        #[arg(long)]
+        kind: Option<String>,
+        /// The day it happened, in `YYYY-MM-DD`, when that is not today.
+        #[arg(long = "on")]
+        occurred_on: Option<String>,
         /// The user writing it. Immutable once written.
         #[arg(long)]
         author: String,
@@ -1589,8 +1685,39 @@ fn run_office(
             let as_of = office_date(&desk, as_of)?;
             print_json(&desk.upcoming_deadlines(&as_of, *within)?)?;
         }
+        OfficeAction::Log { client_id } => {
+            print_json(&desk.store().client_log(client_id)?)?;
+        }
+        OfficeAction::Sheet { client_id, html } => {
+            let evidence = Store::open(evidence_database)?;
+            let sheet = desk.client_sheet(&evidence, client_id)?;
+            if *html {
+                println!(
+                    "{}",
+                    gideon::render_client_sheet_html(&sheet, &desk.today()?)
+                );
+            } else {
+                print_json(&sheet)?;
+            }
+        }
     }
     Ok(())
+}
+
+/// Reads a field name off the command line, listing the ones there are.
+fn named_field<T: Copy>(
+    given: &str,
+    parse: fn(&str) -> Option<T>,
+    all: &[T],
+    name: fn(T) -> &'static str,
+) -> Result<T> {
+    parse(given).ok_or_else(|| {
+        let known: Vec<&str> = all.iter().map(|field| name(*field)).collect();
+        gideon::Error::Office(format!(
+            "`{given}` is not a field; choose one of {}",
+            known.join(", ")
+        ))
+    })
 }
 
 /// Resolves the literal `today` against the office's one local clock.
@@ -1701,6 +1828,29 @@ fn run_office_client(desk: &mut OfficeDesk, action: &ClientAction) -> Result<()>
                     .possible_client_duplicates(name, contacts, exclude.as_deref())?;
             print_json(&candidates)?;
         }
+        ClientAction::Edit {
+            client_id,
+            field,
+            value,
+        } => {
+            let field = named_field(
+                field,
+                ClientField::from_db,
+                &ClientField::ALL,
+                ClientField::as_str,
+            )?;
+            desk.store().set_client_field(client_id, field, value)?;
+        }
+        ClientAction::Alert {
+            client_id,
+            text,
+            by,
+        } => {
+            println!("{}", desk.store().add_alert(client_id, text, by)?);
+        }
+        ClientAction::ClearAlert { alert_id, by } => {
+            desk.store().clear_alert(alert_id, by)?;
+        }
     }
     Ok(())
 }
@@ -1796,6 +1946,38 @@ fn run_office_matter(
         } => {
             let id = desk.store().link_matters(matter_id, related, relation)?;
             println!("{id}");
+        }
+        MatterAction::Edit {
+            matter_id,
+            field,
+            value,
+        } => {
+            let field = named_field(
+                field,
+                MatterField::from_db,
+                &MatterField::ALL,
+                MatterField::as_str,
+            )?;
+            desk.store().set_matter_field(matter_id, field, value)?;
+        }
+        MatterAction::CustodyPeriod {
+            matter_id,
+            began,
+            ended,
+            by,
+        } => {
+            let id = desk
+                .store()
+                .open_custody_period(matter_id, began, ended.as_deref(), by)?;
+            println!("{id}");
+        }
+        MatterAction::Cite {
+            matter_id,
+            kind,
+            node,
+            by,
+        } => {
+            println!("{}", desk.store().cite(matter_id, kind, node, by)?);
         }
     }
     Ok(())
@@ -1933,15 +2115,28 @@ fn run_office_note(desk: &mut OfficeDesk, action: &NoteAction) -> Result<()> {
             matter,
             appearance,
             body,
+            kind,
+            occurred_on,
             author,
             id,
         } => {
+            let kind = match kind.as_deref() {
+                Some(given) => Some(named_field(
+                    given,
+                    NoteKind::from_db,
+                    &NoteKind::ALL,
+                    NoteKind::as_str,
+                )?),
+                None => None,
+            };
             let written = desk.store_mut().write_note(&ProposedNote {
                 id: id.clone(),
                 client_id: client.clone(),
                 matter_id: matter.clone(),
                 appearance_id: appearance.clone(),
                 body: body.clone(),
+                kind,
+                occurred_on: occurred_on.clone(),
                 author_user_id: author.clone(),
             })?;
             print_json(&written)?;
@@ -1959,6 +2154,8 @@ fn run_office_note(desk: &mut OfficeDesk, action: &NoteAction) -> Result<()> {
                     matter_id: None,
                     appearance_id: None,
                     body: body.clone(),
+                    kind: None,
+                    occurred_on: None,
                     author_user_id: author.clone(),
                 },
             )?;
@@ -1977,8 +2174,31 @@ fn run_office_note(desk: &mut OfficeDesk, action: &NoteAction) -> Result<()> {
     Ok(())
 }
 
+/// Stack for the thread the command line runs on.
+///
+/// The command tree is large, and an unoptimized build parses it with frames
+/// big enough to exhaust the one mebibyte Windows gives a main thread: adding
+/// the client-sheet commands was enough to make `--help` overflow. Running on
+/// a thread with an explicit stack makes the depth of the grammar a non-issue
+/// on every platform rather than something the next subcommand trips over.
+const CLI_STACK_BYTES: usize = 8 * 1024 * 1024;
+
 fn main() {
-    if let Err(error) = run() {
+    let outcome = std::thread::Builder::new()
+        .name("cli".to_owned())
+        .stack_size(CLI_STACK_BYTES)
+        .spawn(run)
+        .map(std::thread::JoinHandle::join);
+    let result = match outcome {
+        Ok(Ok(result)) => result,
+        // The command panicked; its message is already on stderr.
+        Ok(Err(_)) => std::process::exit(101),
+        Err(error) => {
+            eprintln!("error: could not start the command thread: {error}");
+            std::process::exit(1);
+        }
+    };
+    if let Err(error) = result {
         // `evidence export … | head` closes the pipe partway through, which is
         // a reader that has seen enough rather than a failure to report.
         if reader_stopped_listening(&error) {

@@ -93,6 +93,19 @@ record evidence-intake-project.inference.linux-tensorrt-ocr-build/3 : observatio
     verified_by [ @evidence-intake-project.evidence.linux-tensorrt-ocr-real-cuda/2 ]
 }
 
+record evidence-intake-project.office.pd-reference-case-sheet/1 : observation {
+    title "A working PD's self-made case file is one page per client: flags, per-cause blocks, and a single dated case log; evidence gets two lines"
+    state verified
+    scope [ path "office-core/**", path "src/gui/**" ]
+    statement """
+        PD-reference/ (untracked; a OneNote template, a screenshot of it, and a fictional filled example exported to PDF) shows how a practicing public defender organizes case work without case software. One page per client, titled 'Last, First: cause numbers', covering every open cause. Four blocks in order: (1) a red band stamped Attorney Work Product with Uncharged conduct, Contact, Location, Alerts (example: habitual eligible) and Other (example: immigration); (2) Disposition/Coverage Notes, written for whoever stands in; (3) one block per cause: short cause number plus charge and level, Bond amount, Credit as a date range with actual days, a 3-5 sentence probable-cause narrative led by the offense date, and HX/Discovery (priors, discovery); (4) one Date | Case Log table shared by all causes, each entry led by a type code (IH, COURT, PTC, APT for client meetings, emails to the prosecutor) and recording what was asked, what the court did, the next date, advisements given and the client's decisions on the offer. The example resolves by plea in seven weeks with no evidence analysis recorded; evidence appears only as the narrative and one HX/Discovery line, though the narrative flags issues inline ('inventory search', 'FLOCK alert'). Against office-core schema v6: client-to-many-matters, settings spanning matters, custody and offer states, last contact and append-only notes already match. Missing: bond amount, custody dates and computed credit days, charge level, alerts, uncharged conduct, a disposition, a coverage note, a note kind, and an event date on notes distinct from created_at (the PD backdates entries). The template has no calendar or deadline section; next dates live inside log entries. Sample size is one attorney and one fictional example, so field frequency is unknown.
+        """
+    observed_at git:78ecf8dca03f57d84a8011fddffe1424f1c0ca59
+    method manual
+    confidence medium
+    author "dk"
+}
+
 record evidence-intake-project.video.cuda-local-vlm-captioning-fit/1 : observation {
     title "cuda-local-vlm-video-captioning is a useful benchmark reference, not a drop-in adapter"
     state superseded
