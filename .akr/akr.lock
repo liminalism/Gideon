@@ -5,7 +5,7 @@ build {
     tool "akr 0.8.0"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:9292a6c7562a28c9982aab343358019578786133278d9f8b69f97d548acbae23"
+    source_graph "sha256:9fb37e595da835ce45f3220e5d088f7b52b061c50494235cd6ea9733ff350261"
 }
 
 source ".akr/project.akr" {
@@ -34,7 +34,7 @@ source ".akr/records/evidence-intake-project/evidence.akr" {
 }
 
 source ".akr/records/evidence-intake-project/milestones.akr" {
-    hash "sha256:4f5cb1bb872888b978a24a38debee2e0319e3880be7ac6c2209cf9e3af2e2162"
+    hash "sha256:7ec413623d91116aa93a8247f29caaf834596a9ee9f774b96eb5ef78ee3ca780"
     records 5
 }
 
@@ -54,7 +54,7 @@ source ".akr/records/evidence-intake-project/questions.akr" {
 }
 
 source ".akr/records/evidence-intake-project/work.akr" {
-    hash "sha256:b6bb8818837ada26934807a30b5b65883ae432d83658b96348c5d3dd402ea693"
+    hash "sha256:a6a22280d85b0c4afb245b0fb5d74994690e8da28232b5bb55c8ae7a82d2f747"
     records 59
 }
 
@@ -421,31 +421,31 @@ resolution @evidence-intake-project.office.client-sheet/1 {
 resolution @evidence-intake-project.office.client-sheet-bridge/1 {
     slot after
     to @evidence-intake-project.office.client-sheet-store/1
-    hash "sha256:c452630618dabee79fba12bd15db8af7f1d154784f1f18e20d41ef5c4316ad29"
+    hash "sha256:ae35712af5d1c2a5171ab2f33079fa4e32456a91e03f4e38c0f88870d6bc3c4a"
 }
 
 resolution @evidence-intake-project.office.client-sheet-bridge/1 {
     slot part_of
     to @evidence-intake-project.office.client-sheet/1
-    hash "sha256:702e90b782c7caac0dfda8e500504283c24286d5250bca669929f556c5ef7275"
+    hash "sha256:d052130f68481007b8b1819e6a33ded08abf303a160af56b80e94ab9217222bb"
 }
 
 resolution @evidence-intake-project.office.client-sheet-gui/1 {
     slot after
     to @evidence-intake-project.office.client-sheet-bridge/1
-    hash "sha256:b72f998955ddb544d33829fd956567631c20a0f8d62474901ab1b67bc5c56ee4"
+    hash "sha256:579aedd7df5f3d0893f23b6be8fbf38a9c645c6371ad223f78836c6642aef700"
 }
 
 resolution @evidence-intake-project.office.client-sheet-gui/1 {
     slot part_of
     to @evidence-intake-project.office.client-sheet/1
-    hash "sha256:702e90b782c7caac0dfda8e500504283c24286d5250bca669929f556c5ef7275"
+    hash "sha256:d052130f68481007b8b1819e6a33ded08abf303a160af56b80e94ab9217222bb"
 }
 
 resolution @evidence-intake-project.office.client-sheet-store/1 {
     slot part_of
     to @evidence-intake-project.office.client-sheet/1
-    hash "sha256:702e90b782c7caac0dfda8e500504283c24286d5250bca669929f556c5ef7275"
+    hash "sha256:d052130f68481007b8b1819e6a33ded08abf303a160af56b80e94ab9217222bb"
 }
 
 resolution @evidence-intake-project.office.court-office-foundation/1 {
@@ -1461,13 +1461,23 @@ seal @evidence-intake-project.office.calendar-and-docket/1 {
 }
 
 seal @evidence-intake-project.office.client-sheet/1 {
-    state active
-    hash "sha256:702e90b782c7caac0dfda8e500504283c24286d5250bca669929f556c5ef7275"
+    state completed
+    hash "sha256:d052130f68481007b8b1819e6a33ded08abf303a160af56b80e94ab9217222bb"
+}
+
+seal @evidence-intake-project.office.client-sheet-bridge/1 {
+    state completed
+    hash "sha256:579aedd7df5f3d0893f23b6be8fbf38a9c645c6371ad223f78836c6642aef700"
+}
+
+seal @evidence-intake-project.office.client-sheet-gui/1 {
+    state completed
+    hash "sha256:439c06ec2eae133b4aa1b7dcf1fecb4116727f7904650842c4564e6e1d4e093d"
 }
 
 seal @evidence-intake-project.office.client-sheet-store/1 {
-    state active
-    hash "sha256:c452630618dabee79fba12bd15db8af7f1d154784f1f18e20d41ef5c4316ad29"
+    state completed
+    hash "sha256:ae35712af5d1c2a5171ab2f33079fa4e32456a91e03f4e38c0f88870d6bc3c4a"
 }
 
 seal @evidence-intake-project.office.court-office-foundation/1 {

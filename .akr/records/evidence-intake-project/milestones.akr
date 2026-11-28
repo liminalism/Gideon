@@ -137,7 +137,7 @@ record evidence-intake-project.inference.universal-tensorrt-integration/1 : mile
 
 record evidence-intake-project.office.client-sheet/1 : milestone {
     title "Client sheet: the office layer reoriented around how a public defender keeps a file"
-    state active
+    state completed
     scope [
         path "docs/domain-rules.md",
         path "office-core/**",
@@ -156,6 +156,7 @@ record evidence-intake-project.office.client-sheet/1 : milestone {
                 """
             method command
             command "cargo test --all-features --test office_bridge"
+            passed_at git:a2091483fa5c016b046ded81108a5ec4d5fbcb76
         }
         check office-sheet-store {
             statement """
@@ -163,6 +164,7 @@ record evidence-intake-project.office.client-sheet/1 : milestone {
                 """
             method command
             command "cargo test -p office-core --test sheet"
+            passed_at git:a2091483fa5c016b046ded81108a5ec4d5fbcb76
         }
         check pd-example-end-to-end {
             statement """
@@ -170,6 +172,7 @@ record evidence-intake-project.office.client-sheet/1 : milestone {
                 """
             method command
             command "cargo test --all-features --test daily_workflow the_pd_example"
+            passed_at git:a2091483fa5c016b046ded81108a5ec4d5fbcb76
         }
         check workspace-green {
             statement """
@@ -177,6 +180,7 @@ record evidence-intake-project.office.client-sheet/1 : milestone {
                 """
             method command
             command "cargo test --all-features"
+            passed_at git:a2091483fa5c016b046ded81108a5ec4d5fbcb76
         }
     }
     after [ @evidence-intake-project.office.court-office-foundation ]

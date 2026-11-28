@@ -1336,7 +1336,7 @@ record evidence-intake-project.office.calendar-and-docket/1 : work {
 
 record evidence-intake-project.office.client-sheet-bridge/1 : work {
     title "ClientSheet read model and the evidence bridge: resolved citations, derived discovery line, privileged issue flags"
-    state proposed
+    state completed
     scope [
         path "src/gui/mod.rs",
         path "src/office.rs",
@@ -1361,7 +1361,7 @@ record evidence-intake-project.office.client-sheet-bridge/1 : work {
 
 record evidence-intake-project.office.client-sheet-gui/1 : work {
     title "Client Sheet tab, one-line case log entry, in-place edits, and the printable sheet"
-    state proposed
+    state completed
     scope [
         path "src/export_html.rs",
         path "src/gui/liminal/**",
@@ -1387,7 +1387,7 @@ record evidence-intake-project.office.client-sheet-gui/1 : work {
 
 record evidence-intake-project.office.client-sheet-store/1 : work {
     title "office-core schema v7: sheet fields, custody periods, alerts, citations, and the typed, dated case log"
-    state active
+    state completed
     scope [ path "office-core/**", path "src/main.rs" ]
     intent """
         Give the office database a home for what the PD's page carries and Gideon lacked, additively, so an existing office.sqlite migrates in place and nothing becomes mandatory.
