@@ -192,3 +192,9 @@ These rules are invariants for the kernel and future UI.
     sheet reads from the kernel is written into the office database, and
     none of it reaches a docket row or a matter view. There is no disclosable
     form of the sheet.
+50. Examined is not observed. A visual pass that looks at a still and finds
+    nothing writes no content — rule 8 forbids turning silence into an
+    observation — but the pass itself is recorded in `still_passes`, in the
+    same transaction as the job's result, so the still is not sent to the
+    same model again. That record is a work index, not evidence: it carries
+    no review state, no export reads it, and a failed job records nothing.

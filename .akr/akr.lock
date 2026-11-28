@@ -5,7 +5,7 @@ build {
     tool "akr 0.8.0"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:9fb37e595da835ce45f3220e5d088f7b52b061c50494235cd6ea9733ff350261"
+    source_graph "sha256:9e8df9621b2b74c3dda3fd95bf3bee4cdc5101066f5fc1756cfa9dbcd9840efc"
 }
 
 source ".akr/project.akr" {
@@ -54,7 +54,7 @@ source ".akr/records/evidence-intake-project/questions.akr" {
 }
 
 source ".akr/records/evidence-intake-project/work.akr" {
-    hash "sha256:a6a22280d85b0c4afb245b0fb5d74994690e8da28232b5bb55c8ae7a82d2f747"
+    hash "sha256:4c44d23d564c00cc7d3c1d13232b16fc3c5212b580b4c89b34534c465788eca0"
     records 59
 }
 
@@ -1402,7 +1402,7 @@ seal @evidence-intake-project.inference.gui-intake-orchestration/2 {
 
 seal @evidence-intake-project.inference.gui-intake-orchestration/3 {
     state active
-    hash "sha256:6e9206c1d5dce15213344c967e52fd7c9f3a1628be541b0fe80669d82f5c721f"
+    hash "sha256:1a531166e1da3475aac536465be1511b6fb3e1cd71e3fd9b1dc283d2af62f82a"
 }
 
 seal @evidence-intake-project.inference.installer-fetches-tensorrt-runtime/1 {

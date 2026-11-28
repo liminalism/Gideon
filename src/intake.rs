@@ -238,9 +238,9 @@ pub struct SceneOcrCandidateRow {
     pub logical_name: String,
     /// Total derived stills retained on disk for this video.
     pub total_stills: u32,
-    /// Scene segments that already carry at least one `scene_ocr` observation.
+    /// Stills a scene-text OCR pass has examined, whether or not it found text.
     pub scanned_stills: u32,
-    /// Scene stills still waiting for scene-text OCR.
+    /// Stills no scene-text OCR pass has examined yet.
     pub pending_stills: u32,
 }
 
@@ -276,8 +276,8 @@ pub struct CaptionCandidateRow {
     pub logical_name: String,
     /// Total derived stills retained on disk for this video.
     pub total_stills: u32,
-    /// Scene segments that already carry a `vlm_scene` skim observation.
+    /// Stills a VLM scene skim pass has examined, whether or not it kept a caption.
     pub captioned_stills: u32,
-    /// Scene stills still waiting for VLM scene skim captioning.
+    /// Stills no VLM scene skim pass has examined yet.
     pub pending_stills: u32,
 }

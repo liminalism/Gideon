@@ -1712,3 +1712,324 @@ fn additive_overnight_observations_commit_scene_ocr_acoustic_events_and_vlm_capt
     assert!(ac_rows[0].scanned);
     assert_eq!(ac_rows[0].event_count, 1);
 }
+
+/// A video with `count` five-second scenes and one retained still per scene.
+fn seed_video_with_stills(
+    store: &mut Store,
+    root: &std::path::Path,
+    case_id: &CaseId,
+    production: &str,
+    count: u64,
+) -> Vec<StillObservationTarget> {
+    let video_path = root.join("bwc-02.mp4");
+    std::fs::write(&video_path, b"synthetic bwc mp4 bytes").expect("write video");
+    let video_bytes = std::fs::read(&video_path).expect("read video");
+    let provenance = ExtractionProvenance {
+        extractor: "video_scene".to_owned(),
+        version: "v1".to_owned(),
+        machine_generated: true,
+        confidence: None,
+        review_state: ReviewState::Suggested,
+    };
+    let scene = |id: String, index: u64| NormalizedSegment {
+        id,
+        locator: format!("scene {index}"),
+        page: None,
+        start_ms: Some(index * 5_000),
+        end_ms: Some((index + 1) * 5_000),
+        bounding_box: None,
+        content: Vec::new(),
+    };
+
+    let mut sources = vec![NormalizedSource {
+        id: "vid-2".to_owned(),
+        production_id: production.to_owned(),
+        logical_name: "bwc-02.mp4".to_owned(),
+        media_type: "video/mp4".to_owned(),
+        source_kind: SourceKind::Video,
+        temporal_relation: TemporalRelation::Contemporaneous,
+        sha256: format!("{:x}", Sha256::digest(&video_bytes)),
+        byte_length: video_bytes.len() as u64,
+        segments: (0..count)
+            .map(|index| scene(format!("vid-2-scene-{index}"), index))
+            .collect(),
+    }];
+    let mut edges = Vec::new();
+    let mut targets = Vec::new();
+    for index in 0..count {
+        let still_id = format!("vid-2-still-{index}");
+        let path = root.join(format!("{still_id}.jpg"));
+        std::fs::write(&path, format!("synthetic jpeg {index}")).expect("write still");
+        let bytes = std::fs::read(&path).expect("read still");
+        let sha256 = format!("{:x}", Sha256::digest(&bytes));
+        sources.push(NormalizedSource {
+            id: still_id.clone(),
+            production_id: production.to_owned(),
+            logical_name: format!("{still_id}.jpg"),
+            media_type: "image/jpeg".to_owned(),
+            source_kind: SourceKind::Other,
+            temporal_relation: TemporalRelation::Contemporaneous,
+            sha256: sha256.clone(),
+            byte_length: bytes.len() as u64,
+            segments: vec![scene(format!("{still_id}-seg"), index)],
+        });
+        edges.push(NormalizedEdge {
+            id: format!("edge-der-2-{index}"),
+            from_kind: NodeKind::Source,
+            from_id: still_id.clone(),
+            relation: EdgeKind::DerivedFrom,
+            to_kind: NodeKind::Source,
+            to_id: "vid-2".to_owned(),
+            rationale: "Derived scene keyframe".to_owned(),
+            extraction: provenance.clone(),
+        });
+        targets.push(StillObservationTarget {
+            still_source_id: still_id,
+            video_source_id: "vid-2".to_owned(),
+            production_id: production.to_owned(),
+            segment_id: format!("vid-2-scene-{index}"),
+            locator: format!("scene {index}"),
+            start_ms: index * 5_000,
+            end_ms: (index + 1) * 5_000,
+            path,
+            sha256,
+            byte_length: bytes.len() as u64,
+        });
+    }
+    store
+        .import_normalized(&NormalizedBatch {
+            case_id: case_id.clone(),
+            sources,
+            edges,
+        })
+        .expect("seed video and stills");
+    store
+        .relink_source("vid-2", &video_path)
+        .expect("relink video");
+    for target in &targets {
+        store
+            .relink_source(&target.still_source_id, &target.path)
+            .expect("relink still");
+    }
+    targets
+}
+
+/// Queues a visual pass over `stills` and claims it, as the coordinator would.
+fn start_still_pass(
+    store: &mut Store,
+    root: &std::path::Path,
+    job: &str,
+    stills: &[StillObservationTarget],
+    captioning: bool,
+) -> AdapterJobRequest {
+    let anchor = &stills[0];
+    let model = |id: &str| ModelRef {
+        id: id.to_owned(),
+        revision: "rev-1".to_owned(),
+    };
+    let profile = if captioning {
+        AdapterProfile::VideoCaption {
+            broker_endpoint: "evidence-trt".to_owned(),
+            caption: model(DEFAULT_CAPTION_MODEL),
+            prompt: "Describe what is visible.".to_owned(),
+            stills: stills.to_vec(),
+        }
+    } else {
+        AdapterProfile::VideoSceneOcr {
+            broker_endpoint: "evidence-trt".to_owned(),
+            ocr: model("turbo-ocr"),
+            language: "en".to_owned(),
+            stills: stills.to_vec(),
+        }
+    };
+    let artifacts_dir = root.join(job);
+    std::fs::create_dir_all(&artifacts_dir).expect("job dir");
+    let request = AdapterJobRequest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: job.to_owned(),
+        case_id: "case-intake".to_owned(),
+        production_id: anchor.production_id.clone(),
+        source_id: anchor.still_source_id.clone(),
+        original_path: anchor.path.clone(),
+        original_sha256: anchor.sha256.clone(),
+        original_byte_length: anchor.byte_length,
+        logical_name: job.to_owned(),
+        temporal_relation: TemporalRelationArg::Unknown,
+        artifacts_dir,
+        profile,
+    };
+    enqueue(store, &request);
+    let _ = store.claim_next_intake_job().expect("claim");
+    request
+}
+
+/// Commits what a visual pass found: one observation per `(still, text)`, and
+/// nothing at all for every other still it was handed.
+fn finish_still_pass(
+    store: &mut Store,
+    request: &AdapterJobRequest,
+    extractor: &str,
+    found: &[(&StillObservationTarget, &str)],
+) {
+    let segments = found
+        .iter()
+        .map(|(still, text)| NormalizedSegment {
+            id: still.segment_id.clone(),
+            locator: still.locator.clone(),
+            page: None,
+            start_ms: Some(still.start_ms),
+            end_ms: Some(still.end_ms),
+            bounding_box: None,
+            content: vec![NormalizedContent {
+                id: format!("{}-{extractor}", still.segment_id),
+                kind: ContentKind::Observation,
+                text: (*text).to_owned(),
+                speaker_entity_id: None,
+                attributed_to_entity_id: None,
+                parent_content_id: None,
+                raw_time: None,
+                content_created_at: None,
+                asserted_time: None,
+                normalized_start: None,
+                normalized_end: None,
+                time_basis: None,
+                location_text: None,
+                extraction: ExtractionProvenance {
+                    extractor: extractor.to_owned(),
+                    version: "rev-1".to_owned(),
+                    machine_generated: true,
+                    confidence: None,
+                    review_state: ReviewState::Suggested,
+                },
+            }],
+        })
+        .collect::<Vec<_>>();
+    let sources = if segments.is_empty() {
+        Vec::new()
+    } else {
+        vec![NormalizedSource {
+            id: "vid-2".to_owned(),
+            production_id: request.production_id.clone(),
+            logical_name: "bwc-02.mp4".to_owned(),
+            media_type: "video/mp4".to_owned(),
+            source_kind: SourceKind::Video,
+            temporal_relation: TemporalRelation::Unknown,
+            sha256: request.original_sha256.clone(),
+            byte_length: request.original_byte_length,
+            segments,
+        }]
+    };
+    let batch_path = request.artifacts_dir.join("normalized-batch.json");
+    let batch = NormalizedBatch {
+        case_id: CaseId(request.case_id.clone()),
+        sources,
+        edges: Vec::new(),
+    };
+    std::fs::write(&batch_path, serde_json::to_vec(&batch).expect("json")).expect("write batch");
+    store
+        .mark_intake_importing(&request.job_id)
+        .expect("importing");
+    store
+        .commit_intake_result(
+            &request.job_id,
+            &AdapterResultManifest {
+                schema_version: ADAPTER_PROTOCOL_VERSION,
+                job_id: request.job_id.clone(),
+                batch_path,
+                keyframe_index_path: None,
+                source_locations: Vec::new(),
+                artifacts: Vec::new(),
+            },
+        )
+        .expect("commit visual pass");
+}
+
+fn pending_stills(store: &Store, case_id: &CaseId, extractor: &str) -> usize {
+    store
+        .pending_still_observation_targets(case_id, extractor, &[])
+        .expect("pending stills")
+        .len()
+}
+
+#[test]
+fn a_still_examined_without_a_finding_is_not_offered_again() {
+    let temp = tempfile::tempdir().expect("temp");
+    let mut store = Store::open(temp.path().join("case.sqlite")).expect("store");
+    let (case_id, production) = open_case(&mut store);
+    let stills = seed_video_with_stills(&mut store, temp.path(), &case_id, &production, 3);
+    assert_eq!(pending_stills(&store, &case_id, "scene_ocr"), 3);
+
+    // Only the first still holds readable text; the other two are examined
+    // and yield nothing.
+    let request = start_still_pass(&mut store, temp.path(), "job-socr-2", &stills, false);
+    finish_still_pass(
+        &mut store,
+        &request,
+        "scene_ocr",
+        &[(&stills[0], "Scene text: ELM AVE")],
+    );
+
+    assert_eq!(pending_stills(&store, &case_id, "scene_ocr"), 0);
+    let row = &store
+        .scene_ocr_candidates(&case_id, None)
+        .expect("candidates")[0];
+    assert_eq!(
+        (row.total_stills, row.scanned_stills, row.pending_stills),
+        (3, 3, 0)
+    );
+    // Examining a still wrote nothing about it: one observation, not three.
+    assert_eq!(store.search(&case_id, "ELM", 10).expect("search").len(), 1);
+    assert_eq!(
+        store.search(&case_id, "scene", 10).expect("search").len(),
+        1,
+        "a still with no text must not gain an observation saying so"
+    );
+
+    // One pass says nothing about another: the captioner has seen none of them.
+    assert_eq!(pending_stills(&store, &case_id, "vlm_scene"), 3);
+    let request = start_still_pass(&mut store, temp.path(), "job-vlm-2", &stills, true);
+    finish_still_pass(&mut store, &request, "vlm_scene", &[]);
+    assert_eq!(pending_stills(&store, &case_id, "vlm_scene"), 0);
+    let row = &store.caption_candidates(&case_id, None).expect("captions")[0];
+    assert_eq!((row.captioned_stills, row.pending_stills), (3, 0));
+}
+
+#[test]
+fn a_pass_that_failed_leaves_its_stills_pending() {
+    let temp = tempfile::tempdir().expect("temp");
+    let mut store = Store::open(temp.path().join("case.sqlite")).expect("store");
+    let (case_id, production) = open_case(&mut store);
+    let stills = seed_video_with_stills(&mut store, temp.path(), &case_id, &production, 2);
+
+    let request = start_still_pass(&mut store, temp.path(), "job-socr-fail", &stills, false);
+    store
+        .fail_intake_job(&request.job_id, "broker went away")
+        .expect("fail job");
+
+    assert_eq!(pending_stills(&store, &case_id, "scene_ocr"), 2);
+}
+
+#[test]
+fn passes_finished_before_the_examined_record_existed_are_read_back_from_their_jobs() {
+    let temp = tempfile::tempdir().expect("temp");
+    let database = temp.path().join("case.sqlite");
+    let case_id = {
+        let mut store = Store::open(&database).expect("store");
+        let (case_id, production) = open_case(&mut store);
+        let stills = seed_video_with_stills(&mut store, temp.path(), &case_id, &production, 2);
+        let request = start_still_pass(&mut store, temp.path(), "job-vlm-old", &stills, true);
+        finish_still_pass(&mut store, &request, "vlm_scene", &[]);
+        case_id
+    };
+    // A database from before the migration: the finished job is there, the
+    // record of what it examined is not.
+    {
+        let conn = rusqlite::Connection::open(&database).expect("raw sqlite");
+        conn.execute_batch("DROP TABLE still_passes; PRAGMA user_version = 13;")
+            .expect("rewind");
+    }
+
+    let store = Store::open(&database).expect("reopen");
+    assert_eq!(pending_stills(&store, &case_id, "vlm_scene"), 0);
+    assert_eq!(pending_stills(&store, &case_id, "scene_ocr"), 2);
+}

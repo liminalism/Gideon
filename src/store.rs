@@ -44,7 +44,7 @@ mod packet;
 /// migrations stay additive and re-runnable regardless: a database at any
 /// earlier version — including one written before this stamp existed, which
 /// reads as zero — runs all of them again.
-const SCHEMA_VERSION: i64 = 13;
+const SCHEMA_VERSION: i64 = 14;
 
 /// Distinct prepared statements kept compiled per connection.
 ///
@@ -148,6 +148,9 @@ impl Store {
         connection.execute_batch(include_str!("../migrations/0011_interpretation.sql"))?;
         connection.execute_batch(include_str!("../migrations/0012_edge_vocabulary.sql"))?;
         Self::migrate_modular_intake_jobs(connection)?;
+        // After the rebuild above: this one reads finished jobs back out of
+        // `intake_jobs` to learn which stills they examined.
+        connection.execute_batch(include_str!("../migrations/0013_still_passes.sql"))?;
         Ok(())
     }
 
@@ -1026,28 +1029,60 @@ impl Store {
     }
 
     /// Summarizes every video source in the case (optionally filtered to one
-    /// production) along with its retained Tier 1 still count and how many
-    /// scene segments already carry a `scene_ocr` observation.
+    /// production) along with its retained Tier 1 still count and how many of
+    /// them a scene-text OCR pass has examined, whether or not it found text.
     pub fn scene_ocr_candidates(
         &self,
         case_id: &CaseId,
         production_id: Option<&str>,
     ) -> Result<Vec<SceneOcrCandidateRow>> {
+        let counts = self.still_pass_counts(case_id, production_id, "scene_ocr")?;
+        Ok(counts
+            .into_iter()
+            .map(|count| SceneOcrCandidateRow {
+                pending_stills: count.pending(),
+                video_source_id: count.video_source_id,
+                production_id: count.production_id,
+                production_label: count.production_label,
+                logical_name: count.logical_name,
+                total_stills: count.total,
+                scanned_stills: count.examined,
+            })
+            .collect())
+    }
+
+    /// Per video: the stills retained on disk, and how many a pass by
+    /// `extractor` has examined.
+    ///
+    /// Examined means a finished pass named the still, not that it left an
+    /// observation — most stills hold no readable text and a careful model
+    /// abstains often. A still that carries an observation from a pass older
+    /// than `still_passes` counts as examined too.
+    fn still_pass_counts(
+        &self,
+        case_id: &CaseId,
+        production_id: Option<&str>,
+        extractor: &str,
+    ) -> Result<Vec<StillPassCount>> {
         self.require_case(case_id)?;
         let mut statement = self.connection.prepare_cached(
             "SELECT v.id, v.production_id, p.label, v.logical_name,
                     COUNT(DISTINCT sl.source_id) AS total_stills,
                     COUNT(DISTINCT CASE
                         WHEN EXISTS (
+                            SELECT 1 FROM still_passes pass
+                            WHERE pass.still_source_id = sl.source_id
+                              AND pass.extractor = ?3
+                        ) OR EXISTS (
                             SELECT 1 FROM content c
                             JOIN source_segments vseg ON vseg.id = c.segment_id
                             WHERE c.case_id = v.case_id
                               AND vseg.source_id = v.id
                               AND vseg.start_ms = sseg.start_ms
                               AND vseg.end_ms = sseg.end_ms
-                              AND c.extractor = 'scene_ocr'
+                              AND c.extractor = ?3
                         ) THEN sl.source_id
-                    END) AS scanned_stills
+                    END) AS examined_stills
              FROM sources v
              JOIN productions p ON p.id = v.production_id
              LEFT JOIN edges der
@@ -1068,17 +1103,14 @@ impl Store {
              GROUP BY v.id, v.production_id, p.label, v.logical_name
              ORDER BY p.label, v.logical_name, v.id",
         )?;
-        let rows = statement.query_map(params![case_id.0, production_id], |row| {
-            let total = u32::try_from(row.get::<_, i64>(4)?).unwrap_or_default();
-            let scanned = u32::try_from(row.get::<_, i64>(5)?).unwrap_or_default();
-            Ok(SceneOcrCandidateRow {
+        let rows = statement.query_map(params![case_id.0, production_id, extractor], |row| {
+            Ok(StillPassCount {
                 video_source_id: row.get(0)?,
                 production_id: row.get(1)?,
                 production_label: row.get(2)?,
                 logical_name: row.get(3)?,
-                total_stills: total,
-                scanned_stills: scanned,
-                pending_stills: total.saturating_sub(scanned),
+                total: u32::try_from(row.get::<_, i64>(4)?).unwrap_or_default(),
+                examined: u32::try_from(row.get::<_, i64>(5)?).unwrap_or_default(),
             })
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -1086,7 +1118,10 @@ impl Store {
     }
 
     /// Returns retained derived stills for `video_source_ids` (or all videos in
-    /// the case when empty) that do not yet carry any observation from `extractor`.
+    /// the case when empty) that no finished pass by `extractor` has examined.
+    ///
+    /// A still a pass looked at and found nothing in is not pending: sending
+    /// it to the same model again would return the same nothing.
     pub fn pending_still_observation_targets(
         &self,
         case_id: &CaseId,
@@ -1122,6 +1157,11 @@ impl Store {
                    WHERE c.case_id = der.case_id
                      AND c.segment_id = COALESCE(vseg.id, sseg.id)
                      AND c.extractor = ?2
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM still_passes pass
+                   WHERE pass.still_source_id = still.id
+                     AND pass.extractor = ?2
                )
              GROUP BY still.id
              ORDER BY v.id, start_ms, still.id",
@@ -1244,63 +1284,26 @@ impl Store {
     }
 
     /// Summarizes every video source in the case (optionally filtered to one
-    /// production) along with its retained Tier 1 still count and how many
-    /// scene segments already carry a `vlm_scene` skim observation.
+    /// production) along with its retained Tier 1 still count and how many of
+    /// them a VLM scene skim pass has examined, whether or not it kept a caption.
     pub fn caption_candidates(
         &self,
         case_id: &CaseId,
         production_id: Option<&str>,
     ) -> Result<Vec<CaptionCandidateRow>> {
-        self.require_case(case_id)?;
-        let mut statement = self.connection.prepare_cached(
-            "SELECT v.id, v.production_id, p.label, v.logical_name,
-                    COUNT(DISTINCT sl.source_id) AS total_stills,
-                    COUNT(DISTINCT CASE
-                        WHEN EXISTS (
-                            SELECT 1 FROM content c
-                            JOIN source_segments vseg ON vseg.id = c.segment_id
-                            WHERE c.case_id = v.case_id
-                              AND vseg.source_id = v.id
-                              AND vseg.start_ms = sseg.start_ms
-                              AND vseg.end_ms = sseg.end_ms
-                              AND c.extractor = 'vlm_scene'
-                        ) THEN sl.source_id
-                    END) AS captioned_stills
-             FROM sources v
-             JOIN productions p ON p.id = v.production_id
-             LEFT JOIN edges der
-               ON der.case_id = v.case_id
-              AND der.relation = 'derived_from'
-              AND der.source_kind = 'source'
-              AND der.target_kind = 'source'
-              AND der.target_id = v.id
-              AND der.review_state <> 'rejected'
-             LEFT JOIN source_locations sl
-               ON sl.source_id = der.source_id
-              AND sl.case_id = v.case_id
-             LEFT JOIN source_segments sseg
-               ON sseg.source_id = sl.source_id
-             WHERE v.case_id = ?1
-               AND v.source_kind = 'video'
-               AND (?2 IS NULL OR v.production_id = ?2)
-             GROUP BY v.id, v.production_id, p.label, v.logical_name
-             ORDER BY p.label, v.logical_name, v.id",
-        )?;
-        let rows = statement.query_map(params![case_id.0, production_id], |row| {
-            let total = u32::try_from(row.get::<_, i64>(4)?).unwrap_or_default();
-            let captioned = u32::try_from(row.get::<_, i64>(5)?).unwrap_or_default();
-            Ok(CaptionCandidateRow {
-                video_source_id: row.get(0)?,
-                production_id: row.get(1)?,
-                production_label: row.get(2)?,
-                logical_name: row.get(3)?,
-                total_stills: total,
-                captioned_stills: captioned,
-                pending_stills: total.saturating_sub(captioned),
+        let counts = self.still_pass_counts(case_id, production_id, "vlm_scene")?;
+        Ok(counts
+            .into_iter()
+            .map(|count| CaptionCandidateRow {
+                pending_stills: count.pending(),
+                video_source_id: count.video_source_id,
+                production_id: count.production_id,
+                production_label: count.production_label,
+                logical_name: count.logical_name,
+                total_stills: count.total,
+                captioned_stills: count.examined,
             })
-        })?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(Into::into)
+            .collect())
     }
 
     /// Returns a map of `statement_content_id -> "SPEAKER_nn"` for non-rejected
@@ -1754,6 +1757,7 @@ impl Store {
             Self::import_additive_diarization_tx(&transaction, &batch)?;
         } else if request.profile.is_additive_observations() {
             Self::import_additive_observations_tx(&transaction, &batch)?;
+            Self::record_still_passes_tx(&transaction, &request, job_id)?;
         } else if !request.profile.is_index_only() {
             Self::import_normalized_tx(&transaction, &batch)?;
         }
@@ -2382,6 +2386,48 @@ impl Store {
                     ])?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Records every still a visual pass was handed as examined, inside the
+    /// import transaction, so the record and the job's terminal state cannot
+    /// disagree.
+    ///
+    /// The adapter fails the whole job when one still cannot be read, so a
+    /// result that reaches import means each still in the request was looked
+    /// at. Profiles that examine no stills write nothing.
+    fn record_still_passes_tx(
+        transaction: &rusqlite::Transaction<'_>,
+        request: &AdapterJobRequest,
+        job_id: &str,
+    ) -> Result<()> {
+        let (extractor, model, stills) = match &request.profile {
+            AdapterProfile::VideoSceneOcr { ocr, stills, .. } => ("scene_ocr", ocr, stills),
+            AdapterProfile::VideoCaption {
+                caption, stills, ..
+            } => ("vlm_scene", caption, stills),
+            _ => return Ok(()),
+        };
+        let mut record = transaction.prepare_cached(
+            "INSERT INTO still_passes
+               (still_source_id, extractor, case_id, model_id, model_revision, job_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(still_source_id, extractor) DO UPDATE SET
+                 model_id = excluded.model_id,
+                 model_revision = excluded.model_revision,
+                 job_id = excluded.job_id,
+                 examined_at = CURRENT_TIMESTAMP",
+        )?;
+        for still in stills {
+            record.execute(params![
+                still.still_source_id,
+                extractor,
+                request.case_id,
+                model.id,
+                model.revision,
+                job_id,
+            ])?;
         }
         Ok(())
     }
@@ -6336,6 +6382,22 @@ fn verify_file_identity(path: &Path, expected_hash: &str, expected_length: u64) 
         )));
     }
     Ok(())
+}
+
+/// One video's retained stills and how many a visual pass has examined.
+struct StillPassCount {
+    video_source_id: String,
+    production_id: String,
+    production_label: String,
+    logical_name: String,
+    total: u32,
+    examined: u32,
+}
+
+impl StillPassCount {
+    fn pending(&self) -> u32 {
+        self.total.saturating_sub(self.examined)
+    }
 }
 
 fn intake_profile_labels(profile: &AdapterProfile) -> (&'static str, &'static str) {

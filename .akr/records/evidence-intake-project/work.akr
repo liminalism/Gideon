@@ -993,7 +993,8 @@ record evidence-intake-project.inference.gui-intake-orchestration/3 : work {
         Protocol, persistence, adapters, broker bridge, GUI, tests, and release builds are implemented. The local Windows RTX 4060 host contains the native TurboOCR worker and pinned PP-OCR models; the committed Evidence broker built both TensorRT engines and passed real typed PageOcr inference. Final package/doctor evidence remains open because there is no assembled Lege OCR distributable directory with the expected lege-ocr.exe/tensorrt layout and no exported SigLIP, YOLO, Whisper, or Qwen TensorRT model packs; real document/audio/video package smoke and DPI review remain to be run.
         """
     trace [
-        "Pre-commit read of the additive observation passes: a PTS-shifted soundtrack now keeps the shared locator format, and the acoustic scanned check matches a whole quoted source id."
+        "Pre-commit read of the additive observation passes: a PTS-shifted soundtrack now keeps the shared locator format, and the acoustic scanned check matches a whole quoted source id.",
+        "Stills with no text or an abstained caption stayed pending forever because pending meant has-an-observation; examined stills are now recorded per pass in still_passes."
     ]
     acceptance {
         check brokered-document {
