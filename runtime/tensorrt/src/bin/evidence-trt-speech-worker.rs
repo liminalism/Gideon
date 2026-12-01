@@ -861,7 +861,7 @@ fn pack(request: &PackRequest) -> Result<(), Box<dyn std::error::Error>> {
         artifacts.push(art);
     }
 
-    let revision = format!("{:x}", Sha256::digest(model_hashes.join(":").as_bytes()));
+    let revision = hex::encode(Sha256::digest(model_hashes.join(":").as_bytes()));
     let mut worker_args = vec![
         "serve".to_owned(),
         "--engine".to_owned(),
@@ -913,7 +913,7 @@ fn artifact(
     Ok(Artifact {
         role: role.to_owned(),
         path: PathBuf::from(slash(relative)),
-        sha256: format!("{:x}", Sha256::digest(bytes)),
+        sha256: hex::encode(Sha256::digest(bytes)),
     })
 }
 

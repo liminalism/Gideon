@@ -7,8 +7,9 @@ use std::sync::OnceLock;
 
 use liminalkit::prelude::*;
 use liminalkit::shell::Clipboard;
+use liminalkit::text::typeset::TextPaint;
 use liminalkit::text::{Face, FaceId, FontSet, TextStyle};
-use liminalkit::ui::ButtonStyle;
+use liminalkit::ui::{ButtonStyle, TextRole};
 
 /// Primary proportional UI face index in [`desktop_fonts`].
 pub const UI_FONT: FaceId = FaceId(0);
@@ -72,6 +73,24 @@ pub fn desktop_theme() -> Theme {
         padding: 8,
         corner_radius: 4,
         ..Theme::default()
+    }
+}
+
+pub(super) trait DesktopLabels {
+    /// Draws a fitted label with the toolkit's default desktop typography.
+    fn desktop_label(&mut self, area: Rect, value: &str, colour: u32, align: Align);
+}
+
+impl DesktopLabels for Ui<'_> {
+    fn desktop_label(&mut self, area: Rect, value: &str, colour: u32, align: Align) {
+        self.text_painted(
+            area,
+            TextRole::Body,
+            value,
+            &TextPaint::solid(colour),
+            align,
+            None,
+        );
     }
 }
 

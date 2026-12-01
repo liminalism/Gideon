@@ -844,6 +844,18 @@ record evidence-intake-project.evidence.keyframe-workspace-gate/1 : evidence {
     author "GitHub Uploader"
 }
 
+record evidence-intake-project.evidence.liminal-typography-resize-windows/1 : evidence {
+    title "Gideon desktop typesetting and four resize quadrants on Windows"
+    state verified
+    result pass
+    method manual
+    observed_at git:a73f185f4ea23032fd5283bb45f48e0cd5873100
+    summary """
+        On the rebuilt Windows desktop with a disposable evidence database, the Today view displayed its labels and flat buttons. Drags from each of the four client-band quadrants changed both dimensions, from 1282 by 846 to 1042 by 710 over four drags.
+        """
+    author "dk"
+}
+
 record evidence-intake-project.evidence.linux-tensorrt-ocr-real-cuda/1 : evidence {
     title "Linux built the lean TurboOCR CUDA/TensorRT text worker from source, passed its native runtime probe, compiled detector and recognizer engines on the RTX 4060, and passed the real Evidence broker OCR integration test in 99.17 seconds."
     state superseded
@@ -1253,6 +1265,18 @@ record evidence-intake-project.evidence.windows-broker-ocr-real-cuda-20260822/1 
         On the Windows RTX 4060 host, the committed Evidence broker built and cached the PP-OCR detector and recognizer TensorRT engines, loaded both native engines and the dictionary, passed the CUDA inference probe, and returned typed PageOcr output in 657.85 seconds.
         """
     author "GitHub Uploader"
+}
+
+record evidence-intake-project.evidence.windows-dev-install-and-video-redrop-20261201/1 : evidence {
+    title "Windows dev install, duplicate re-drop tests, and live clip video intake passed"
+    state verified
+    result pass
+    method observation
+    observed_at git:a73f185f4ea23032fd5283bb45f48e0cd5873100
+    summary """
+        41 unit tests, 13 daily_workflow tests (including redropping_existing_video_skips_active_and_requeues_failed_without_orphan_production), 14 intake_jobs tests, and strict clippy on default and gui-liminal,dev features passed. scripts/install_dev.ps1 staged Gideon 0.3.0 (nvidia, 4 probed packs) into .dev-install with automatic .gideon-dev data isolation (evidence schema 14, office schema 7) and passing TensorRT and Lege brokered OCR doctors. Live dev-installed evidence-trt-broker, evidence-video (turbo-ocr + parakeet-tdt-0.6b-v3), and gideon ingest succeeded on a clip of evidence-examples/jaf69w.mp4 (4 sources, 9 segments, 11 content rows, 3 edges).
+        """
+    author "dk"
 }
 
 record evidence-intake-project.evidence.windows-installer-live-model-downloads-20261126/1 : evidence {

@@ -268,7 +268,7 @@ fn channel_split_and_diarization_observations_coexist() {
         source_id: "src-911".to_owned(),
         production_id: "prod-1".to_owned(),
         path: wav_path,
-        sha256: format!("{:x}", Sha256::digest(&bytes)),
+        sha256: hex::encode(Sha256::digest(&bytes)),
         byte_length: bytes.len() as u64,
         logical_name: "stereo_911.wav".to_owned(),
         source_kind: "audio".to_owned(),

@@ -1937,6 +1937,87 @@ impl Store {
         Ok((row.0, row.1, kind, row.3, byte_length))
     }
 
+    /// Looks up whether a case already holds an original with `sha256`, along
+    /// with its extracted segment count and primary intake job state.
+    pub fn source_by_sha256(
+        &self,
+        case_id: &CaseId,
+        sha256: &str,
+    ) -> Result<Option<crate::ExistingSourceByHash>> {
+        self.require_case(case_id)?;
+        let row = self
+            .connection
+            .query_row(
+                "SELECT s.id, COALESCE(s.production_id, ''), COALESCE(p.label, ''),
+                        s.logical_name, s.source_kind, s.byte_length,
+                        (SELECT COUNT(*) FROM source_segments seg WHERE seg.source_id = s.id),
+                        EXISTS(
+                            SELECT 1 FROM intake_jobs j
+                            WHERE j.case_id = s.case_id AND j.source_id = s.id
+                              AND j.profile IN ('search', 'transcript', 'tier1', 'overnight')
+                              AND j.state IN ('queued', 'running', 'importing')
+                        ),
+                        EXISTS(
+                            SELECT 1 FROM intake_jobs j
+                            WHERE j.case_id = s.case_id AND j.source_id = s.id
+                              AND j.profile IN ('search', 'transcript', 'tier1', 'overnight')
+                              AND j.state = 'completed'
+                        )
+                 FROM sources s
+                 LEFT JOIN productions p ON p.id = s.production_id
+                 WHERE s.case_id = ?1 AND lower(s.sha256) = lower(?2)
+                 LIMIT 1",
+                params![case_id.0, sha256],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, i64>(5)?,
+                        row.get::<_, i64>(6)?,
+                        row.get::<_, bool>(7)?,
+                        row.get::<_, bool>(8)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            source_id,
+            production_id,
+            production_label,
+            logical_name,
+            source_kind_str,
+            byte_length,
+            segment_count,
+            has_active_job,
+            has_completed_job,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        let source_kind = match source_kind_str.as_str() {
+            "document" => crate::SourceKind::Document,
+            "audio" => crate::SourceKind::Audio,
+            "video" => crate::SourceKind::Video,
+            "image_set" => crate::SourceKind::ImageSet,
+            "structured_data" => crate::SourceKind::StructuredData,
+            _ => crate::SourceKind::Other,
+        };
+        Ok(Some(crate::ExistingSourceByHash {
+            source_id,
+            production_id,
+            production_label,
+            logical_name,
+            source_kind,
+            byte_length: u64::try_from(byte_length).unwrap_or(0),
+            segment_count: u64::try_from(segment_count).unwrap_or(0),
+            has_active_job,
+            has_completed_job,
+        }))
+    }
+
     /// Return the current path for an imported source.
     pub fn source_location(&self, source_id: &str) -> Result<SourceLocation> {
         self.connection
@@ -6374,7 +6455,7 @@ fn verify_file_identity(path: &Path, expected_hash: &str, expected_length: u64) 
         }
         digest.update(&buffer[..read]);
     }
-    let actual_hash = format!("{:x}", digest.finalize());
+    let actual_hash = hex::encode(digest.finalize());
     if !actual_hash.eq_ignore_ascii_case(expected_hash) {
         return Err(Error::InvalidIntake(format!(
             "{} does not match its stored SHA-256",

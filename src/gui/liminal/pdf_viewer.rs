@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
+use super::theme::DesktopLabels as _;
 use exprim::{RasterProduct, RenderSession};
 use liminalkit::prelude::*;
 use liminalkit::raster::{Bitmap, Fit, PreparedImage};
@@ -277,7 +278,7 @@ impl EmbeddedPdfViewer {
         } else {
             format!("Page {}", self.page)
         };
-        ui.label(cols[1], &page_label, ui.theme.text, Align::Centre);
+        ui.desktop_label(cols[1], &page_label, ui.theme.text, Align::Centre);
         if ui.button(cols[2], "Next") && (self.page_count == 0 || self.page < self.page_count) {
             self.page += 1;
             self.scroll_y = 0;
@@ -291,7 +292,7 @@ impl EmbeddedPdfViewer {
         } else {
             format!("{}%", self.zoom_percent)
         };
-        ui.label(cols[4], &zoom_label, ui.theme.text_dim, Align::Centre);
+        ui.desktop_label(cols[4], &zoom_label, ui.theme.text_dim, Align::Centre);
         if ui.button(cols[5], "+") {
             self.fit_width = false;
             self.zoom_percent = (self.zoom_percent + 15).min(250);
@@ -312,7 +313,7 @@ impl EmbeddedPdfViewer {
         } else {
             0x9a3412
         };
-        ui.label(cols[7], badge_text, badge_colour, Align::Right);
+        ui.desktop_label(cols[7], badge_text, badge_colour, Align::Right);
         if ui.button(cols[8], "External") && self.path.is_some() {
             action = PdfViewerAction::OpenExternal;
         }
@@ -320,7 +321,7 @@ impl EmbeddedPdfViewer {
         // Viewport background
         ui.painter.fill_rect(viewport, 0xe8e7e2);
         let Some(path) = self.path.clone() else {
-            ui.label(
+            ui.desktop_label(
                 viewport.inset(ui.px(16)),
                 "No PDF selected",
                 ui.theme.text_dim,
@@ -330,7 +331,7 @@ impl EmbeddedPdfViewer {
         };
 
         if let Some(error) = &self.error {
-            ui.label(
+            ui.desktop_label(
                 viewport.inset(ui.px(16)),
                 &format!("Could not render PDF page: {error}"),
                 0x991b1b,
@@ -380,7 +381,7 @@ impl EmbeddedPdfViewer {
                 ui.painter.pop_clip();
             }
         } else {
-            ui.label(
+            ui.desktop_label(
                 viewport.inset(ui.px(16)),
                 "Rendering PDF page...",
                 ui.theme.text_dim,

@@ -157,6 +157,8 @@ pub struct DropFileReport {
     pub extracted_passages: usize,
     /// Whether this original still wants background OCR/ASR/video indexing.
     pub needs_adapter_processing: bool,
+    /// Whether this original was already registered in the case by SHA-256.
+    pub already_in_case: bool,
     /// Short human-readable summary for the arrival card.
     pub note: String,
 }
@@ -178,6 +180,8 @@ pub struct DropIntakeOutcome {
     pub queued_audio_jobs: usize,
     /// Count of video recordings routed straight into the persistent video intake queue.
     pub queued_video_jobs: usize,
+    /// Count of dropped files already present in the case that needed no new job.
+    pub duplicate_skipped: usize,
     /// Total passages imported immediately.
     pub extracted_passages: usize,
     /// Per-file details.
@@ -332,7 +336,7 @@ pub fn hash_original(path: &Path) -> Result<(String, u64)> {
         }
         digest.update(&buffer[..read]);
     }
-    Ok((format!("{:x}", digest.finalize()), length))
+    Ok((hex::encode(digest.finalize()), length))
 }
 
 /// Imports every file in a [`DiscoveryDropPlan`] into `production_id`,
@@ -380,12 +384,42 @@ pub fn ingest_drop_plan_with_ocr(
     )
 }
 
+/// Returns `Some((production_id, production_label))` when every supported file
+/// in `plan` is already registered in `case_id` by SHA-256, so callers can
+/// reuse the existing production instead of opening an empty orphan production.
+pub fn existing_drop_production(
+    store: &Store,
+    case_id: &CaseId,
+    plan: &DiscoveryDropPlan,
+) -> Result<Option<(String, String)>> {
+    let mut reuse: Option<(String, String)> = None;
+    let mut saw_supported = false;
+    for file in &plan.files {
+        if file.modality == DropModality::Unsupported {
+            continue;
+        }
+        saw_supported = true;
+        let (sha256, _) = hash_original(&file.path)?;
+        let Some(existing) = store.source_by_sha256(case_id, &sha256)? else {
+            return Ok(None);
+        };
+        if reuse.is_none() && !existing.production_id.is_empty() {
+            reuse = Some((existing.production_id, existing.production_label));
+        }
+    }
+    Ok(if saw_supported { reuse } else { None })
+}
+
 /// Full multi-modality drop intake:
 /// - Pure native-text PDFs import immediately on CPU via `exprim`.
 /// - Scanned PDFs, audio, and video are registered immediately with zero
 ///   synthetic placeholder segments so originals are viewable/playable right
 ///   away, and auto-enqueue background adapter jobs onto the same `source_id`
 ///   whenever the matching runtime profile is ready.
+/// - Re-dropping a file already registered in the case by SHA-256 never fails
+///   on `UNIQUE(case_id, sha256)`: if it has no extracted segments and no
+///   active/completed job, processing is re-queued on the existing source;
+///   otherwise the duplicate is skipped cleanly.
 pub fn ingest_drop_plan_with_profiles(
     store: &mut Store,
     case_id: &CaseId,
@@ -399,6 +433,7 @@ pub fn ingest_drop_plan_with_profiles(
     let mut queued_ocr_jobs = 0_usize;
     let mut queued_audio_jobs = 0_usize;
     let mut queued_video_jobs = 0_usize;
+    let mut duplicate_skipped = 0_usize;
     let mut extracted_passages = 0_usize;
     let mut reports = Vec::with_capacity(plan.files.len());
 
@@ -426,6 +461,8 @@ pub fn ingest_drop_plan_with_profiles(
                 DropModality::Video => queued_video_jobs += 1,
                 DropModality::Unsupported => {}
             }
+        } else if report.already_in_case {
+            duplicate_skipped += 1;
         } else if report.extracted_passages > 0 && !report.needs_adapter_processing {
             native_text_pdfs += 1;
         } else {
@@ -443,6 +480,7 @@ pub fn ingest_drop_plan_with_profiles(
         queued_ocr_jobs,
         queued_audio_jobs,
         queued_video_jobs,
+        duplicate_skipped,
         extracted_passages,
         files: reports,
     })
@@ -824,6 +862,84 @@ answer exactly ABSTAIN.";
     store.enqueue_intake_job(&NewIntakeJob { request_json })
 }
 
+fn reuse_existing_source_on_drop(
+    store: &mut Store,
+    case_id: &CaseId,
+    file: &ScannedDropFile,
+    sha256: String,
+    byte_length: u64,
+    existing: &crate::ExistingSourceByHash,
+    retry_profile: Option<(PathBuf, AdapterProfile)>,
+) -> Result<DropFileReport> {
+    let _ = store.relink_source(&existing.source_id, &file.path);
+    if existing.has_active_job {
+        return Ok(DropFileReport {
+            source_id: Some(existing.source_id.clone()),
+            queued_job_id: None,
+            logical_name: file.logical_name.clone(),
+            modality: file.modality,
+            extracted_passages: 0,
+            needs_adapter_processing: true,
+            already_in_case: true,
+            note: "Already registered in this case; background processing is in progress."
+                .to_owned(),
+        });
+    }
+    if existing.segment_count == 0 && !existing.has_completed_job {
+        if let Some((artifacts_root, profile)) = retry_profile {
+            let job_id = format!("job-{}", Uuid::now_v7());
+            let request = AdapterJobRequest {
+                schema_version: ADAPTER_PROTOCOL_VERSION,
+                job_id: job_id.clone(),
+                case_id: case_id.0.clone(),
+                production_id: existing.production_id.clone(),
+                source_id: existing.source_id.clone(),
+                original_path: file.path.clone(),
+                original_sha256: sha256,
+                original_byte_length: byte_length,
+                logical_name: existing.logical_name.clone(),
+                temporal_relation: TemporalRelationArg::Unknown,
+                artifacts_dir: artifacts_root.join(&job_id),
+                profile,
+            };
+            let request_json = serde_json::to_string_pretty(&request)?;
+            let job = store.enqueue_intake_job(&NewIntakeJob { request_json })?;
+            return Ok(DropFileReport {
+                source_id: Some(existing.source_id.clone()),
+                queued_job_id: Some(job.id),
+                logical_name: file.logical_name.clone(),
+                modality: file.modality,
+                extracted_passages: 0,
+                needs_adapter_processing: true,
+                already_in_case: true,
+                note: "Already registered with no extracted passages; queued processing retry."
+                    .to_owned(),
+            });
+        }
+        return Ok(DropFileReport {
+            source_id: Some(existing.source_id.clone()),
+            queued_job_id: None,
+            logical_name: file.logical_name.clone(),
+            modality: file.modality,
+            extracted_passages: 0,
+            needs_adapter_processing: true,
+            already_in_case: true,
+            note: "Already registered in this case; enable processing under Tools -> Setup & Hardware."
+                .to_owned(),
+        });
+    }
+    Ok(DropFileReport {
+        source_id: Some(existing.source_id.clone()),
+        queued_job_id: None,
+        logical_name: file.logical_name.clone(),
+        modality: file.modality,
+        extracted_passages: 0,
+        needs_adapter_processing: false,
+        already_in_case: true,
+        note: "Already imported in this case (skipped duplicate).".to_owned(),
+    })
+}
+
 fn ingest_document_fast_path(
     store: &mut Store,
     case_id: &CaseId,
@@ -837,8 +953,33 @@ fn ingest_document_fast_path(
     }
     #[cfg(not(feature = "gui-liminal"))]
     {
+        let (sha256, byte_length) = hash_original(&file.path)?;
+        if let Some(existing) = store.source_by_sha256(case_id, &sha256)? {
+            let retry_profile = ocr_profile.map(|profile| {
+                (
+                    profile.artifacts_root.clone(),
+                    AdapterProfile::Document {
+                        lege_ocr: profile.lege_ocr.clone(),
+                        broker_bridge: profile.broker_bridge.clone(),
+                        broker_endpoint: profile.broker_endpoint.clone(),
+                        ocr: ModelRef {
+                            id: profile.model_id.clone(),
+                            revision: profile.model_revision.clone(),
+                        },
+                    },
+                )
+            });
+            return reuse_existing_source_on_drop(
+                store,
+                case_id,
+                file,
+                sha256,
+                byte_length,
+                &existing,
+                retry_profile,
+            );
+        }
         if let Some(profile) = ocr_profile {
-            let (sha256, byte_length) = hash_original(&file.path)?;
             return enqueue_document_ocr_job(
                 store,
                 case_id,
@@ -899,6 +1040,7 @@ fn enqueue_document_ocr_job(
         modality: DropModality::Document,
         extracted_passages: 0,
         needs_adapter_processing: true,
+        already_in_case: false,
         note,
     })
 }
@@ -959,6 +1101,20 @@ fn ingest_audio_file(
     audio_profile: Option<&AudioIntakeProfile>,
 ) -> Result<DropFileReport> {
     let (sha256, byte_length) = hash_original(&file.path)?;
+    if let Some(existing) = store.source_by_sha256(case_id, &sha256)? {
+        let retry_profile = audio_profile
+            .filter(|profile| is_wav_path(&file.path) || profile.ffmpeg_available)
+            .map(|profile| (profile.artifacts_root.clone(), build_audio_profile(profile)));
+        return reuse_existing_source_on_drop(
+            store,
+            case_id,
+            file,
+            sha256,
+            byte_length,
+            &existing,
+            retry_profile,
+        );
+    }
     let source_id =
         register_zero_segment_source(store, case_id, production_id, file, &sha256, byte_length)?;
     if let Some(profile) = audio_profile
@@ -988,6 +1144,7 @@ fn ingest_audio_file(
             modality: DropModality::Audio,
             extracted_passages: 0,
             needs_adapter_processing: true,
+            already_in_case: false,
             note: "Playable now; queued for native CPU speech transcription.".to_owned(),
         });
     }
@@ -998,6 +1155,7 @@ fn ingest_audio_file(
         modality: DropModality::Audio,
         extracted_passages: 0,
         needs_adapter_processing: true,
+        already_in_case: false,
         note: "Audio recording attached and playable; check Tools -> Setup & Hardware to enable transcription.".to_owned(),
     })
 }
@@ -1010,6 +1168,19 @@ fn ingest_video_file(
     video_profile: Option<&VideoIntakeProfile>,
 ) -> Result<DropFileReport> {
     let (sha256, byte_length) = hash_original(&file.path)?;
+    if let Some(existing) = store.source_by_sha256(case_id, &sha256)? {
+        let retry_profile = video_profile
+            .map(|profile| (profile.artifacts_root.clone(), build_video_profile(profile)));
+        return reuse_existing_source_on_drop(
+            store,
+            case_id,
+            file,
+            sha256,
+            byte_length,
+            &existing,
+            retry_profile,
+        );
+    }
     let source_id =
         register_zero_segment_source(store, case_id, production_id, file, &sha256, byte_length)?;
     if let Some(profile) = video_profile {
@@ -1043,6 +1214,7 @@ fn ingest_video_file(
             modality: DropModality::Video,
             extracted_passages: 0,
             needs_adapter_processing: true,
+            already_in_case: false,
             note: note.to_owned(),
         });
     }
@@ -1053,6 +1225,7 @@ fn ingest_video_file(
         modality: DropModality::Video,
         extracted_passages: 0,
         needs_adapter_processing: true,
+        already_in_case: false,
         note: "Video recording attached; install ffmpeg/ffprobe to extract scenes and soundtrack."
             .to_owned(),
     })
@@ -1096,6 +1269,31 @@ fn ingest_pdf_with_exprim(
     ocr_profile: Option<&DocumentOcrProfile>,
 ) -> Result<DropFileReport> {
     let (sha256, byte_length) = hash_original(&file.path)?;
+    if let Some(existing) = store.source_by_sha256(case_id, &sha256)? {
+        let retry_profile = ocr_profile.map(|profile| {
+            (
+                profile.artifacts_root.clone(),
+                AdapterProfile::Document {
+                    lege_ocr: profile.lege_ocr.clone(),
+                    broker_bridge: profile.broker_bridge.clone(),
+                    broker_endpoint: profile.broker_endpoint.clone(),
+                    ocr: ModelRef {
+                        id: profile.model_id.clone(),
+                        revision: profile.model_revision.clone(),
+                    },
+                },
+            )
+        });
+        return reuse_existing_source_on_drop(
+            store,
+            case_id,
+            file,
+            sha256,
+            byte_length,
+            &existing,
+            retry_profile,
+        );
+    }
     let session = match exprim::RenderSession::open_path(&file.path, None) {
         Ok(session) => session,
         Err(error) => {
@@ -1231,6 +1429,7 @@ fn ingest_pdf_with_exprim(
         modality: DropModality::Document,
         extracted_passages: passage_count,
         needs_adapter_processing,
+        already_in_case: false,
         note,
     })
 }
@@ -1340,6 +1539,7 @@ fn register_browsable_media(
         modality: file.modality,
         extracted_passages: 0,
         needs_adapter_processing: true,
+        already_in_case: false,
         note: summary_text,
     })
 }

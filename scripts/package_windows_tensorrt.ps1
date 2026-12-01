@@ -129,7 +129,10 @@ param(
     [string]$TensorRTVersion,
     [string]$TensorRTLLMVersion,
     [switch]$SkipBuild,
-    [switch]$SkipDoctor
+    [switch]$SkipDoctor,
+    # Compile gideon with `--features gui-liminal,dev` so defaults isolate data
+    # and broker endpoints from any end-user installation.
+    [switch]$Dev
 )
 
 $ErrorActionPreference = 'Stop'
@@ -571,7 +574,8 @@ if (-not $Gpu) {
 if (-not $SkipBuild) {
     Push-Location $workspaceRoot
     try {
-        Invoke-Native cargo @('build', '--release', '-p', 'gideon', '--features', 'gui-liminal', '--bin', 'gideon', '--bin', 'gideon-desktop') 'Gideon release build'
+        $gideonFeatures = if ($Dev) { 'gui-liminal,dev' } else { 'gui-liminal' }
+        Invoke-Native cargo @('build', '--release', '-p', 'gideon', '--features', $gideonFeatures, '--bin', 'gideon', '--bin', 'gideon-desktop') 'Gideon release build'
         Invoke-Native cargo @('build', '--release', '-p', 'evidence-document', '-p', 'evidence-audio', '-p', 'evidence-video') 'Adapter release build'
         Invoke-Native cargo @('build', '--release', '-p', 'evidence-trt') 'Broker & worker release build'
         if ($Flavor -eq 'nvidia') {

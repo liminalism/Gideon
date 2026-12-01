@@ -119,6 +119,29 @@ pub struct IntakeArtifact {
     pub sha256: Option<String>,
 }
 
+/// Summary of an original already registered in a case under a given SHA-256.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExistingSourceByHash {
+    /// Existing source identifier.
+    pub source_id: String,
+    /// Production that already holds the source.
+    pub production_id: String,
+    /// Production display label.
+    pub production_label: String,
+    /// Registered logical filename.
+    pub logical_name: String,
+    /// Registered source kind.
+    pub source_kind: crate::SourceKind,
+    /// Exact byte length of the original.
+    pub byte_length: u64,
+    /// Number of extracted segments already attached to this source.
+    pub segment_count: u64,
+    /// Whether a primary intake job for this source is queued, running, or importing.
+    pub has_active_job: bool,
+    /// Whether a primary intake job for this source has already completed.
+    pub has_completed_job: bool,
+}
+
 /// Local path registered for an imported source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SourceLocation {

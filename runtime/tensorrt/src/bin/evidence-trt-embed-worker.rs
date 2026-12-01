@@ -9,7 +9,7 @@
 //! overnight keyframe indexing only holds the vision graph in RAM, while
 //! interactive desktop queries load the text graph on demand.
 
-use std::io::BufWriter;
+use std::io::{BufRead, BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
@@ -762,10 +762,18 @@ fn strip_windows_verbatim(path: &Path) -> PathBuf {
 }
 
 fn sha256_file(path: &Path) -> Result<String, std::io::Error> {
-    let mut file = std::fs::File::open(path)?;
+    let mut file = BufReader::new(std::fs::File::open(path)?);
     let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher)?;
-    Ok(format!("{:x}", hasher.finalize()))
+    loop {
+        let bytes = file.fill_buf()?;
+        if bytes.is_empty() {
+            break;
+        }
+        hasher.update(bytes);
+        let len = bytes.len();
+        file.consume(len);
+    }
+    Ok(hex::encode(hasher.finalize()))
 }
 
 #[cfg(test)]

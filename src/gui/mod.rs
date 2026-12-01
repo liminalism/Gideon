@@ -40,7 +40,7 @@ use crate::{
     VisualIndexCandidate, VisualReadiness, VisualSearchHit, WitnessStatement, WorkProductVersion,
     enqueue_audio_diarize_job, enqueue_audio_events_job, enqueue_source_processing,
     enqueue_video_caption_job, enqueue_video_embed_job, enqueue_video_scene_ocr_job,
-    enqueue_video_sync_job, ingest_drop_plan, ingest_drop_plan_with_ocr,
+    enqueue_video_sync_job, existing_drop_production, ingest_drop_plan, ingest_drop_plan_with_ocr,
     ingest_drop_plan_with_profiles, intake_artifacts_root, render_disclosable_html,
     render_work_file_html, scan_discovery_paths,
 };
@@ -313,7 +313,7 @@ impl AuthorKind {
 ///
 /// A workspace holds both halves of the product: the evidence kernel, and the
 /// office beside it. They never share a transaction and there is no foreign key
-/// between them — this struct is simply the place that has both open, the same
+/// between them â€” this struct is simply the place that has both open, the same
 /// way [`OfficeDesk`](crate::OfficeDesk) is one level down.
 pub struct Workspace {
     database: Option<PathBuf>,
@@ -1078,7 +1078,7 @@ impl Workspace {
 
     /// Renders an export as readable text for an on-screen preview.
     ///
-    /// The artifact written to disk stays JSON — [`Self::export`] and
+    /// The artifact written to disk stays JSON â€” [`Self::export`] and
     /// [`Self::save_export`] are the contract; this is only how a screen shows
     /// what that file will hold.
     pub fn export_preview(&self, audience: ExportAudience) -> GuiResult<String> {
@@ -1244,7 +1244,7 @@ impl Workspace {
     ///
     /// This is the "show context, edit in place" rule made concrete: selecting
     /// a setting expands what is already on screen rather than navigating away
-    /// from it. Privileged analysis is not here — advocacy items, annotations
+    /// from it. Privileged analysis is not here â€” advocacy items, annotations
     /// and decision briefs are never read by this path.
     pub fn court_detail(&self, index: usize) -> GuiResult<String> {
         let office = self.office.as_ref().ok_or_else(no_office)?;
@@ -1339,12 +1339,12 @@ impl Workspace {
                 // The person first: a defender looks for a client, and two
                 // causes of one client then sit together in the list.
                 let label = match (&matter.court_number, &matter.evidence_case_id) {
-                    (Some(number), Some(_)) => format!("{number} — {}", matter.caption),
-                    (Some(number), None) => format!("{number} — {} (no case)", matter.caption),
+                    (Some(number), Some(_)) => format!("{number} â€” {}", matter.caption),
+                    (Some(number), None) => format!("{number} â€” {} (no case)", matter.caption),
                     (None, Some(_)) => matter.caption.clone(),
                     (None, None) => format!("{} (no case)", matter.caption),
                 };
-                (matter.id, format!("{} — {label}", matter.client))
+                (matter.id, format!("{} â€” {label}", matter.client))
             })
             .collect())
     }
@@ -1447,7 +1447,7 @@ impl Workspace {
             .into_iter()
             .map(|matter| {
                 let label = match &matter.court_number {
-                    Some(number) => format!("{number} — {}", matter.caption),
+                    Some(number) => format!("{number} â€” {}", matter.caption),
                     None => matter.caption.clone(),
                 };
                 (matter.id, label)
@@ -1457,7 +1457,7 @@ impl Workspace {
 
     /// Languages for the client form's chooser: the office's own answers
     /// first, then the common ones it has not met yet. A list to pick from,
-    /// never a limit — any typed language is accepted.
+    /// never a limit â€” any typed language is accepted.
     pub fn office_languages(&self) -> GuiResult<Vec<String>> {
         let office = self.office.as_ref().ok_or_else(no_office)?;
         let mut languages = office.store().client_languages()?;
@@ -1479,7 +1479,7 @@ impl Workspace {
             .into_iter()
             .map(|entry| {
                 let time = entry.time.as_deref().unwrap_or("time not set");
-                let label = format!("{time} · {} · {}", entry.appearance_type, entry.client);
+                let label = format!("{time} Â· {} Â· {}", entry.appearance_type, entry.client);
                 (entry.id, label)
             })
             .collect())
@@ -1535,8 +1535,8 @@ impl Workspace {
 
     /// Opens a matter, and its evidence case in the same flow.
     ///
-    /// The kernel case is opened first, prefilled from the matter itself —
-    /// caption as name, court number as reference, court as jurisdiction — so
+    /// The kernel case is opened first, prefilled from the matter itself â€”
+    /// caption as name, court number as reference, court as jurisdiction â€” so
     /// nothing is typed twice. A failure between the two writes leaves a case
     /// with no matter, which is visible on the case list and linkable by hand,
     /// rather than a matter naming a case that was never opened.
@@ -1678,7 +1678,7 @@ impl Workspace {
         })?;
         self.refresh_court().ok();
         Ok(format!(
-            "Deadline recorded — {} due {}.",
+            "Deadline recorded â€” {} due {}.",
             draft.description, draft.due_date
         ))
     }
@@ -2020,7 +2020,7 @@ impl Workspace {
     ///
     /// Checked against the kernel first: a citation is only worth writing if
     /// it points at something in the case the matter is linked to. Citing is
-    /// not review — the passage's review state is untouched.
+    /// not review â€” the passage's review state is untouched.
     pub fn cite_passage(&mut self, matter_id: &str, node: &NodeRef) -> GuiResult<String> {
         let author = self.acting_user_id()?;
         let office = self.office.as_ref().ok_or_else(no_office)?;
@@ -2236,7 +2236,7 @@ impl Workspace {
     /// Records what happened at a court setting, optionally updates custody,
     /// offer, and last-contact on the covered matters, appends an optional
     /// setting note, and optionally schedules the next court setting covering
-    /// the same matters — all in one courtroom action.
+    /// the same matters â€” all in one courtroom action.
     pub fn record_outcome_and_continue(
         &mut self,
         draft: &CourtOutcomeDraft,
@@ -2589,6 +2589,39 @@ impl Workspace {
         self.ingest_dropped_plan_with_ocr(production_label, existing_production_id, plan, None)
     }
 
+    fn resolve_or_open_drop_production(
+        &mut self,
+        case_id: &CaseId,
+        production_label: &str,
+        existing_production_id: Option<&str>,
+        plan: &DiscoveryDropPlan,
+    ) -> GuiResult<(String, String)> {
+        if let Some(id) = existing_production_id {
+            return Ok((id.to_owned(), production_label.to_owned()));
+        }
+        if let Some((existing_id, existing_label)) =
+            existing_drop_production(&self.store, case_id, plan)?
+        {
+            return Ok((existing_id, existing_label));
+        }
+        let label = if production_label.trim().is_empty() {
+            plan.suggested_production_label.clone()
+        } else {
+            production_label.trim().to_owned()
+        };
+        let opened = self.store.open_production(
+            case_id,
+            &ProposedProduction {
+                id: None,
+                label,
+                producing_party: None,
+                received_at: None,
+                notes: None,
+            },
+        )?;
+        Ok((opened.id, opened.label))
+    }
+
     /// Hybrid drop intake that routes scanned PDFs into the brokered GPU OCR
     /// queue when `ocr_profile` is available.
     pub fn ingest_dropped_plan_with_ocr(
@@ -2599,26 +2632,12 @@ impl Workspace {
         ocr_profile: Option<&crate::DocumentOcrProfile>,
     ) -> GuiResult<DropIntakeOutcome> {
         let case_id = self.active_case_id()?.clone();
-        let (production_id, label) = if let Some(id) = existing_production_id {
-            (id.to_owned(), production_label.to_owned())
-        } else {
-            let label = if production_label.trim().is_empty() {
-                plan.suggested_production_label.clone()
-            } else {
-                production_label.trim().to_owned()
-            };
-            let opened = self.store.open_production(
-                &case_id,
-                &ProposedProduction {
-                    id: None,
-                    label: label.clone(),
-                    producing_party: None,
-                    received_at: None,
-                    notes: None,
-                },
-            )?;
-            (opened.id, opened.label)
-        };
+        let (production_id, label) = self.resolve_or_open_drop_production(
+            &case_id,
+            production_label,
+            existing_production_id,
+            plan,
+        )?;
         let outcome = if ocr_profile.is_some() {
             ingest_drop_plan_with_ocr(
                 &mut self.store,
@@ -2645,26 +2664,12 @@ impl Workspace {
         profiles: &crate::IntakeProfiles,
     ) -> GuiResult<DropIntakeOutcome> {
         let case_id = self.active_case_id()?.clone();
-        let (production_id, label) = if let Some(id) = existing_production_id {
-            (id.to_owned(), production_label.to_owned())
-        } else {
-            let label = if production_label.trim().is_empty() {
-                plan.suggested_production_label.clone()
-            } else {
-                production_label.trim().to_owned()
-            };
-            let opened = self.store.open_production(
-                &case_id,
-                &ProposedProduction {
-                    id: None,
-                    label: label.clone(),
-                    producing_party: None,
-                    received_at: None,
-                    notes: None,
-                },
-            )?;
-            (opened.id, opened.label)
-        };
+        let (production_id, label) = self.resolve_or_open_drop_production(
+            &case_id,
+            production_label,
+            existing_production_id,
+            plan,
+        )?;
         let outcome = ingest_drop_plan_with_profiles(
             &mut self.store,
             &case_id,
@@ -3024,15 +3029,15 @@ impl Workspace {
         let video_bin = status.layout.video_adapter_bin.ok_or_else(|| {
             GuiError::new("evidence-video executable is not installed beside the application")
         })?;
-        let mut broker =
-            crate::BrokerSupervisor::new(self.data_dir(), crate::DEFAULT_BROKER_ENDPOINT);
+        let endpoint = crate::default_broker_endpoint();
+        let mut broker = crate::BrokerSupervisor::new(self.data_dir(), endpoint);
         let _ = broker.ensure_running();
 
         let mut command = std::process::Command::new(&video_bin);
         command
             .arg("embed-query")
             .arg("--trt-endpoint")
-            .arg(crate::DEFAULT_BROKER_ENDPOINT)
+            .arg(endpoint)
             .arg("--model")
             .arg(&model_id)
             .arg("--revision")
@@ -3479,11 +3484,11 @@ pub struct ParsedLogLine {
 
 /// Reads the date and code a defender leads a log line with.
 ///
-/// The habit this follows is `9/3 APT: Met with client at jail.` — a date, a
+/// The habit this follows is `9/3 APT: Met with client at jail.` â€” a date, a
 /// code ending in a colon, then the entry. Both are optional and nothing is
 /// guessed from the prose: a code counts only with its colon, so a line that
 /// begins "Client called" is not mistaken for one. A date with no year is this
-/// year's, unless that day has not come yet, in which case it was last year's —
+/// year's, unless that day has not come yet, in which case it was last year's â€”
 /// a log records what happened.
 ///
 /// A code that is only the name of the kind (`court:`, `client:`) is dropped
@@ -3607,11 +3612,11 @@ pub enum CourtView {
 
 /// One docket row, reduced to what a grid paints.
 ///
-/// One row is one setting, however many matters it covers — the whole reason
+/// One row is one setting, however many matters it covers â€” the whole reason
 /// the office layer models a setting separately from a matter.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DocketGridRow {
-    /// When it is called, or `—` when the docket gives no time.
+    /// When it is called, or `â€”` when the docket gives no time.
     pub time: String,
     /// What the setting is for.
     pub what_for: String,
@@ -3670,10 +3675,10 @@ impl DocketGridRow {
             .clone()
             .unwrap_or_else(|| "not recorded".to_owned());
         let posture = row.posture_line();
-        let open_work = format!("{} owed · {} notes", entry.open_deadlines, entry.notes);
-        let time = entry.time.clone().unwrap_or_else(|| "—".to_owned());
+        let open_work = format!("{} owed Â· {} notes", entry.open_deadlines, entry.notes);
+        let time = entry.time.clone().unwrap_or_else(|| "â€”".to_owned());
         let court = match (&entry.court, &entry.room) {
-            (Some(court), Some(room)) => format!("{court} · {room}"),
+            (Some(court), Some(room)) => format!("{court} Â· {room}"),
             (Some(court), None) => court.clone(),
             (None, _) => "not recorded".to_owned(),
         };
@@ -3694,7 +3699,7 @@ impl DocketGridRow {
             last_contact,
             posture,
             open_work,
-            alerts: entry.alerts.join(" · "),
+            alerts: entry.alerts.join(" Â· "),
             copy_text,
         }
     }
@@ -3734,7 +3739,7 @@ impl DeadlineGridRow {
             .unwrap_or_else(|| row.matter.clone());
         Self {
             copy_text: format!(
-                "{} {matter} {} — {} ({})",
+                "{} {matter} {} â€” {} ({})",
                 row.due_date,
                 row.client,
                 row.description,
@@ -3796,7 +3801,7 @@ fn joined(values: impl Iterator<Item = String>) -> String {
     if collected.is_empty() {
         "not recorded".to_owned()
     } else {
-        collected.join(" · ")
+        collected.join(" Â· ")
     }
 }
 
@@ -4292,7 +4297,7 @@ fn json(value: &impl Serialize) -> GuiResult<String> {
 }
 
 /// Renders one read model as indented text a reader can scan, rather than as
-/// serialized JSON. The machine contract is unchanged — the CLI and the saved
+/// serialized JSON. The machine contract is unchanged â€” the CLI and the saved
 /// export files still speak JSON; this is only how a screen presents it.
 fn formatted(value: &impl Serialize) -> GuiResult<String> {
     Ok(readable_text(&serde_json::to_value(value)?))
@@ -4303,7 +4308,7 @@ fn formatted(value: &impl Serialize) -> GuiResult<String> {
 /// Keys become sentence-cased labels; values are kept verbatim, because they
 /// are the stable database vocabulary and a reader may quote them back into a
 /// review decision. Lists render as bullets, nested records indent, and an
-/// empty or null slot says `none` rather than disappearing — an absent value
+/// empty or null slot says `none` rather than disappearing â€” an absent value
 /// is information in this workspace.
 pub fn readable_text(value: &serde_json::Value) -> String {
     let mut output = String::new();
@@ -4426,7 +4431,7 @@ fn collation_text(index: &CollationIndex) -> String {
     for source in &index.source_coverage {
         let _ = writeln!(
             output,
-            "- {} [{}] — {} passages; raw {}, created {}, asserted {}, normalized-date {}, location {}",
+            "- {} [{}] â€” {} passages; raw {}, created {}, asserted {}, normalized-date {}, location {}",
             source.source,
             source.source_kind,
             source.passages,
@@ -4440,7 +4445,7 @@ fn collation_text(index: &CollationIndex) -> String {
 
     let _ = writeln!(
         output,
-        "\nSHARED REVIEWED DATE/LOCATION ANCHOR — RELATIONSHIP NOT ESTABLISHED"
+        "\nSHARED REVIEWED DATE/LOCATION ANCHOR â€” RELATIONSHIP NOT ESTABLISHED"
     );
     if index.shared_anchor_unconfirmed.is_empty() {
         let _ = writeln!(output, "- None. No relationship was inferred.");
@@ -4469,7 +4474,7 @@ fn collation_text(index: &CollationIndex) -> String {
     for group in &index.by_date {
         let _ = writeln!(
             output,
-            "{} — {} passages across {} original files",
+            "{} â€” {} passages across {} original files",
             group.normalized_date.as_deref().unwrap_or("unplaced"),
             group.entries.len(),
             group.distinct_originals
@@ -4483,7 +4488,7 @@ fn collation_text(index: &CollationIndex) -> String {
     for group in &index.by_location {
         let _ = writeln!(
             output,
-            "- {} — {} passages across {} original files",
+            "- {} â€” {} passages across {} original files",
             group.location.as_deref().unwrap_or("unplaced"),
             group.entries.len(),
             group.distinct_originals
@@ -4514,7 +4519,7 @@ fn time_labels(entry: &CollationEntry) -> Vec<String> {
         let interval = entry
             .normalized_end
             .as_deref()
-            .map_or_else(|| start.to_owned(), |end| format!("{start} – {end}"));
+            .map_or_else(|| start.to_owned(), |end| format!("{start} â€“ {end}"));
         labels.push(format!("Normalized case time: {interval}"));
         labels.push(format!(
             "Alignment: {}",
@@ -4786,7 +4791,7 @@ fn packets_text(packets: &[PropositionPacket]) -> String {
         let _ = writeln!(output, "  status: {}", packet.status);
         let _ = writeln!(output, "  {}", packet.count);
         for section in &packet.sections {
-            let _ = writeln!(output, "\r\n  {} — {}", section.title, section.count);
+            let _ = writeln!(output, "\r\n  {} â€” {}", section.title, section.count);
             for item in &section.items {
                 let _ = writeln!(
                     output,
@@ -4801,7 +4806,7 @@ fn packets_text(packets: &[PropositionPacket]) -> String {
                     .unwrap_or("stance not entered");
                 let _ = writeln!(
                     output,
-                    "      {form} · {stance} · passage {} · link {}",
+                    "      {form} Â· {stance} Â· passage {} Â· link {}",
                     item.interpretation_state, item.relation_state
                 );
             }
@@ -4816,7 +4821,7 @@ fn packets_text(packets: &[PropositionPacket]) -> String {
 
 fn digest_text(digest: &CaseDigest) -> String {
     let mut output = String::new();
-    let _ = writeln!(output, "{} — {}", digest.case_name, digest.audience);
+    let _ = writeln!(output, "{} â€” {}", digest.case_name, digest.audience);
     let _ = writeln!(
         output,
         "{} typed sentence(s) withheld for missing or unreviewed slots.",
@@ -4964,7 +4969,7 @@ mod tests {
             .find(|row| row.client == "Alex Rivera")
             .expect("the client called on three related matters");
         assert_eq!(
-            consolidated.matters.matches(" · ").count(),
+            consolidated.matters.matches(" Â· ").count(),
             2,
             "three court numbers on one row: {}",
             consolidated.matters
@@ -5334,7 +5339,7 @@ mod tests {
             .find(|row| row.time.contains("09:00") && row.client.contains("Rivera"))
             .expect("the setting is one docket row");
         assert!(
-            row.matters.contains("·") || row.matters.contains("CR-"),
+            row.matters.contains("Â·") || row.matters.contains("CR-"),
             "{}",
             row.matters
         );

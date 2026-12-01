@@ -153,7 +153,7 @@ impl Artifact {
         let bytes = std::fs::read(&path).map_err(|error| {
             Error::InvalidManifest(format!("could not read {}: {error}", path.display()))
         })?;
-        let actual = format!("{:x}", Sha256::digest(bytes));
+        let actual = hex::encode(Sha256::digest(bytes));
         if !actual.eq_ignore_ascii_case(&self.sha256) {
             return Err(Error::InvalidManifest(format!(
                 "checksum mismatch for {}: expected {}, got {actual}",

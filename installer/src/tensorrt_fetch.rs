@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use flate2::read::DeflateDecoder;
@@ -190,11 +190,19 @@ fn read_central_directory(
     Ok(map)
 }
 
-fn sha256_of_file(path: &Path) -> io::Result<String> {
+pub(crate) fn sha256_of_file(path: &Path) -> io::Result<String> {
     let mut hasher = Sha256::new();
-    let mut file = File::open(path)?;
-    io::copy(&mut file, &mut hasher)?;
-    Ok(format!("{:x}", hasher.finalize()))
+    let mut file = BufReader::new(File::open(path)?);
+    loop {
+        let bytes = file.fill_buf()?;
+        if bytes.is_empty() {
+            break;
+        }
+        hasher.update(bytes);
+        let len = bytes.len();
+        file.consume(len);
+    }
+    Ok(hex::encode(hasher.finalize()))
 }
 
 /// Whether `path` already holds exactly the pinned file (an earlier install
@@ -276,7 +284,7 @@ fn fetch_member(
         out.flush()
             .map_err(|e| format!("writing {}: {e}", part.display()))?;
         drop(out);
-        let actual = format!("{:x}", hasher.finalize());
+        let actual = hex::encode(hasher.finalize());
         if written != file.size || !actual.eq_ignore_ascii_case(&file.sha256) {
             return Err(format!(
                 "{} does not match the pinned file ({written} bytes, SHA-256 {actual}; expected {} bytes, {})",
@@ -609,7 +617,7 @@ mod tests {
     }
 
     fn sha256(bytes: &[u8]) -> String {
-        format!("{:x}", Sha256::digest(bytes))
+        hex::encode(Sha256::digest(bytes))
     }
 
     #[allow(clippy::cast_possible_truncation)]

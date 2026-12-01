@@ -619,7 +619,7 @@ fn pack(req: &PackRequest) -> Result<(), Box<dyn std::error::Error>> {
         "{seg_hash}:{emb_hash}:{}:{}:{}",
         req.cluster_threshold, req.min_duration_on, req.min_duration_off
     ));
-    let revision = format!("{:x}", rev_hasher.finalize());
+    let revision = hex::encode(rev_hasher.finalize());
 
     let worker_rel = format!("bin/{}", worker_name.to_string_lossy());
     let engine_rel = format!("bin/{}", engine_name.to_string_lossy());
@@ -742,7 +742,7 @@ fn resolve_pack_path(
 
 fn sha256_file(path: &Path) -> Result<String, std::io::Error> {
     let bytes = std::fs::read(path)?;
-    Ok(format!("{:x}", Sha256::digest(&bytes)))
+    Ok(hex::encode(Sha256::digest(&bytes)))
 }
 
 #[cfg(target_os = "windows")]

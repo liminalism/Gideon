@@ -54,16 +54,18 @@ pub use ingest::{
     NormalizedEdge, NormalizedSegment, NormalizedSource,
 };
 pub use intake::{
-    AcousticEventCandidateRow, CaptionCandidateRow, DiarizeCandidateRow, IntakeArtifact, IntakeJob,
-    IntakeJobState, NewIntakeJob, SceneOcrCandidateRow, SourceAlignmentSummary, SourceLocation,
-    SyncCandidateRow, VisualIndexCandidate, VisualSearchHit,
+    AcousticEventCandidateRow, CaptionCandidateRow, DiarizeCandidateRow, ExistingSourceByHash,
+    IntakeArtifact, IntakeJob, IntakeJobState, NewIntakeJob, SceneOcrCandidateRow,
+    SourceAlignmentSummary, SourceLocation, SyncCandidateRow, VisualIndexCandidate,
+    VisualSearchHit,
 };
 pub use intake_drop::{
     CrossCaseEntityMatch, DiscoveryDropPlan, DropFileReport, DropIntakeOutcome, DropModality,
     ProductionArrivalSummary, ScannedDropFile, enqueue_audio_diarize_job, enqueue_audio_events_job,
     enqueue_source_processing, enqueue_video_caption_job, enqueue_video_embed_job,
-    enqueue_video_scene_ocr_job, enqueue_video_sync_job, hash_original, ingest_drop_plan,
-    ingest_drop_plan_with_ocr, ingest_drop_plan_with_profiles, scan_discovery_paths,
+    enqueue_video_scene_ocr_job, enqueue_video_sync_job, existing_drop_production, hash_original,
+    ingest_drop_plan, ingest_drop_plan_with_ocr, ingest_drop_plan_with_profiles,
+    scan_discovery_paths,
 };
 pub use interpretation::{
     ContentForm, ContentInterpretation, EffectiveInterpretation, InterpretationBatch,
@@ -82,16 +84,18 @@ pub use runtime_setup::{
     CaptionIntakeProfile, CaptionReadiness, CaptionRuntimeFile, CaptionRuntimeLock,
     DEFAULT_ACOUSTIC_MODEL_ID, DEFAULT_BROKER_ENDPOINT, DEFAULT_CAPTION_MODEL_ID,
     DEFAULT_DIARIZATION_MODEL_ID, DEFAULT_EMBED_MODEL_ID, DEFAULT_OCR_MODEL_ID,
-    DEFAULT_SPEECH_MODEL_ID, DIARIZATION_RUNTIME_LOCK_FILENAME, DiarizationIntakeProfile,
-    DiarizationReadiness, DiarizationRuntimeFile, DiarizationRuntimeLock, DocumentOcrProfile,
-    HardwareStatus, IntakeProfiles, NvidiaGpuInfo, OcrReadiness, OcrSetupRecord, RuntimeConfig,
-    RuntimeLayout, SPEECH_RUNTIME_LOCK_FILENAME, SceneOcrIntakeProfile, SpeechReadiness,
-    SpeechRuntimeFile, SpeechRuntimeLock, TENSORRT_RUNTIME_LOCK_FILENAME, TensorRtRuntimeFile,
-    TensorRtRuntimeLock, TensorRtRuntimeSource, VISUAL_RUNTIME_LOCK_FILENAME, VideoIntakeProfile,
-    VisualIntakeProfile, VisualReadiness, VisualRuntimeFile, VisualRuntimeLock, default_data_dir,
-    default_desktop_database_path, ensure_databases_initialized, intake_artifacts_root,
-    probe_nvidia_gpu, run_acoustic_doctor, run_caption_doctor, run_diarization_doctor,
-    run_ocr_doctor, run_speech_doctor, run_visual_doctor,
+    DEFAULT_SPEECH_MODEL_ID, DEV_BROKER_ENDPOINT, DEV_INSTALL_MARKER,
+    DIARIZATION_RUNTIME_LOCK_FILENAME, DiarizationIntakeProfile, DiarizationReadiness,
+    DiarizationRuntimeFile, DiarizationRuntimeLock, DocumentOcrProfile, HardwareStatus,
+    IntakeProfiles, NvidiaGpuInfo, OcrReadiness, OcrSetupRecord, RuntimeConfig, RuntimeLayout,
+    SPEECH_RUNTIME_LOCK_FILENAME, SceneOcrIntakeProfile, SpeechReadiness, SpeechRuntimeFile,
+    SpeechRuntimeLock, TENSORRT_RUNTIME_LOCK_FILENAME, TensorRtRuntimeFile, TensorRtRuntimeLock,
+    TensorRtRuntimeSource, VISUAL_RUNTIME_LOCK_FILENAME, VideoIntakeProfile, VisualIntakeProfile,
+    VisualReadiness, VisualRuntimeFile, VisualRuntimeLock, default_broker_endpoint,
+    default_data_dir, default_desktop_database_path, ensure_databases_initialized,
+    intake_artifacts_root, is_dev_runtime, probe_nvidia_gpu, run_acoustic_doctor,
+    run_caption_doctor, run_diarization_doctor, run_ocr_doctor, run_speech_doctor,
+    run_visual_doctor,
 };
 pub use sheet::{
     ClientSheet, DiscoveryLine, IssueFlag, SheetCitation, SheetCitationState, SheetEvidence,

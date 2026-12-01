@@ -2225,10 +2225,17 @@ fn run() -> Result<()> {
             && !dir.is_empty()
         {
             PathBuf::from(dir).join("evidence.sqlite")
+        } else if gideon::is_dev_runtime() {
+            gideon::default_data_dir().join("evidence.sqlite")
         } else {
             PathBuf::from("evidence.sqlite")
         }
     });
+    if let Some(parent) = database.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
+    }
 
     // The office layer is a sibling of the kernel, so an office command is
     // dispatched before the evidence database is opened at all. A defender who

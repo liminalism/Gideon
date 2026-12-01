@@ -13,7 +13,7 @@ use crate::{EnrichmentField, PreviewDescriptor};
 
 use super::audio_player::EmbeddedAudioPlayer;
 use super::pdf_viewer::EmbeddedPdfViewer;
-use super::theme::{self, BadgeTone, MONO_FONT, UI_FONT, palette};
+use super::theme::{self, BadgeTone, DesktopLabels as _, MONO_FONT, UI_FONT, palette};
 
 /// Actions returned by the Enrichment Sweep view.
 #[derive(Debug, Clone)]
@@ -212,7 +212,7 @@ impl SweepView {
                 ],
             );
             ui.label_styled(cols[0], &row.locator, mono, palette::MUTED, Align::Left);
-            ui.label(
+            ui.desktop_label(
                 cols[1],
                 &theme::truncate_chars(&row.passage, 56),
                 palette::INK,
@@ -273,7 +273,7 @@ impl SweepView {
                 audio_player.draw(ui, right_panel);
             }
             Some(PreviewDescriptor::Unavailable { locator, reason }) => {
-                ui.label(
+                ui.desktop_label(
                     right_panel.inset(ui.px(12)),
                     &format!("{locator} - {reason}"),
                     palette::WARN_TEXT,
@@ -281,7 +281,7 @@ impl SweepView {
                 );
             }
             _ => {
-                ui.label(
+                ui.desktop_label(
                     right_panel.inset(ui.px(12)),
                     "No preview",
                     palette::MUTED,

@@ -13,7 +13,7 @@ fn install_pack(root: &Path, id: &str, vram: u64) {
     let pack = root.join(id);
     fs::create_dir_all(&pack).unwrap();
     fs::write(pack.join("model.bin"), id.as_bytes()).unwrap();
-    let hash = format!("{:x}", Sha256::digest(id.as_bytes()));
+    let hash = hex::encode(Sha256::digest(id.as_bytes()));
     let executable = env!("CARGO_BIN_EXE_evidence-trt-broker");
     let worker_name = if cfg!(windows) {
         "worker.exe"
@@ -21,10 +21,7 @@ fn install_pack(root: &Path, id: &str, vram: u64) {
         "worker"
     };
     fs::copy(executable, pack.join(worker_name)).unwrap();
-    let worker_hash = format!(
-        "{:x}",
-        Sha256::digest(fs::read(pack.join(worker_name)).unwrap())
-    );
+    let worker_hash = hex::encode(Sha256::digest(fs::read(pack.join(worker_name)).unwrap()));
     fs::write(
         pack.join("manifest.json"),
         serde_json::to_vec_pretty(&json!({
@@ -156,7 +153,7 @@ fn cpu_only_broker_with_zero_vram_admits_native_cpu_and_refuses_gpu_packs() {
     let cpu_pack = temporary.path().join("cpu-embedder");
     fs::create_dir_all(&cpu_pack).unwrap();
     fs::write(cpu_pack.join("model.bin"), b"cpu-embedder").unwrap();
-    let hash = format!("{:x}", Sha256::digest(b"cpu-embedder"));
+    let hash = hex::encode(Sha256::digest(b"cpu-embedder"));
     let worker_name = if cfg!(windows) {
         "worker.exe"
     } else {
@@ -167,10 +164,9 @@ fn cpu_only_broker_with_zero_vram_admits_native_cpu_and_refuses_gpu_packs() {
         cpu_pack.join(worker_name),
     )
     .unwrap();
-    let worker_hash = format!(
-        "{:x}",
-        Sha256::digest(fs::read(cpu_pack.join(worker_name)).unwrap())
-    );
+    let worker_hash = hex::encode(Sha256::digest(
+        fs::read(cpu_pack.join(worker_name)).unwrap(),
+    ));
     fs::write(
         cpu_pack.join("manifest.json"),
         serde_json::to_vec_pretty(&json!({

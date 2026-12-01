@@ -10,7 +10,7 @@ use std::time::Duration;
 use evidence_adapter_protocol::{AdapterEvent, AdapterJobRequest, AdapterResultManifest};
 
 use crate::{
-    BrokerSupervisor, DEFAULT_BROKER_ENDPOINT, Error, IntakeJob, Result, Store, default_data_dir,
+    BrokerSupervisor, Error, IntakeJob, Result, Store, default_broker_endpoint, default_data_dir,
 };
 
 enum CoordinatorCommand {
@@ -49,7 +49,7 @@ impl IntakeCoordinator {
                 let Ok(mut store) = Store::open(&database) else {
                     return;
                 };
-                let mut broker = BrokerSupervisor::new(data_dir, DEFAULT_BROKER_ENDPOINT);
+                let mut broker = BrokerSupervisor::new(data_dir, default_broker_endpoint());
                 loop {
                     match drain_queue(&mut store, &mut broker) {
                         Ok(()) => {}

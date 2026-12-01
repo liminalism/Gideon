@@ -18,20 +18,21 @@ path = "src/uninstaller.rs"
 
 [dependencies]
 gideon = { path = "..", features = ["gui-liminal"] }
-liminalkit = { git = "https://github.com/liminalism/liminalkit", rev = "13f83489096373ff26f3acd9f710c6d1f7a99a76" }
-rfd = { git = "https://github.com/liminalism/Lege", rev = "64033c39d0d5c21345fe5a49c43a1807a4fc8892" }
-serde_json = "1.0.149"
-sevenz-rust = "0.6"
+liminalkit = { git = "https://github.com/liminalism/liminalkit", rev = "2ae1bc6f9e016c9f036957ed9a3802701b185c6c" }
+rfd = { git = "https://github.com/liminalism/Lege", rev = "aefe957c6fe0c178d288680ac88820ae2eeaaec8" }
+serde_json = "1.0.154"
+sevenz-rust = "0.6.1"
 # Fetching the TensorRT runtime at install time: inflating wheel members and
 # checking them against the lock.
-flate2 = "1.1"
-sha2 = "0.10.9"
+flate2 = "1.1.11"
+hex = "0.4.3"
+sha2 = "0.11.3"
 
 [target.'cfg(windows)'.dependencies]
 # HTTPS through Windows' own TLS (SChannel) and the system proxy settings, so an
 # office network's certificates and proxy work as they do for the browser.
-ureq = { version = "3.5", default-features = false, features = ["native-tls-no-default", "win-system-proxy"] }
-windows = { version = "0.62.2", features = [
+ureq = { version = "3.5.2", default-features = false, features = ["native-tls-no-default", "win-system-proxy"] }
+windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Storage_FileSystem",
@@ -43,7 +44,7 @@ windows = { version = "0.62.2", features = [
 ] }
 
 [dev-dependencies]
-tempfile = "3.23.0"
+tempfile = "3.27.0"
 
 [build-dependencies]
 ico = "0.6.0"

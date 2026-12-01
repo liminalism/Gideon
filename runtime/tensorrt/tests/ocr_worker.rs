@@ -39,7 +39,7 @@ fn broker_manages_the_persistent_turboocr_protocol_bridge() {
             json!({
                 "role": if path == worker_name { "worker" } else { "model" },
                 "path": path,
-                "sha256": format!("{:x}", Sha256::digest(bytes))
+                "sha256": hex::encode(Sha256::digest(bytes))
             })
         })
         .collect::<Vec<_>>();
@@ -151,7 +151,7 @@ fn broker_runs_real_turboocr_cuda_inference() {
         json!({
             "role": if path == bridge_name { "worker" } else { "runtime" },
             "path": path,
-            "sha256": format!("{:x}", Sha256::digest(bytes))
+            "sha256": hex::encode(Sha256::digest(bytes))
         })
     })
     .collect::<Vec<_>>();

@@ -45,7 +45,7 @@ use court::{CourtAction, CourtScreen};
 use dialogs::{ModalAction, ModalHost, QuickCommand};
 use matter::{MatterAction, MatterScreen};
 use sweep::{SweepAction, SweepView};
-use theme::{MONO_FONT, UI_FONT, palette};
+use theme::{DesktopLabels as _, MONO_FONT, UI_FONT, palette};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TopScreen {
@@ -352,7 +352,7 @@ impl GideonDesktop {
 
         let rows = vstack(area, gap, &[Length::Px(ui.px(34)), Length::FILL]);
         let bar = hstack(rows[0], gap, &[Length::FILL, Length::Px(ui.px(130))]);
-        ui.label(bar[0], "Deadlines", palette::INK, Align::Left);
+        ui.desktop_label(bar[0], "Deadlines", palette::INK, Align::Left);
         if theme::btn(ui, bar[1], "+ New Deadline", body, primary) && self.require_user_or_prompt()
         {
             self.modals.open_new_deadline(&self.workspace, None);
@@ -366,7 +366,7 @@ impl GideonDesktop {
             .unwrap_or_default();
 
         if items.is_empty() {
-            ui.label(
+            ui.desktop_label(
                 panel.inset(ui.px(16)),
                 "No open deadlines.",
                 palette::MUTED,
@@ -399,18 +399,18 @@ impl GideonDesktop {
                 theme::BadgeTone::Neutral
             };
             theme::status_badge(ui, cols[0], &dl.due_date, tone);
-            ui.label(cols[1], &dl.client, palette::ACCENT, Align::Left);
+            ui.desktop_label(cols[1], &dl.client, palette::ACCENT, Align::Left);
             if ui.input.take_click(cols[1]) || ui.input.take_click(cols[2]) {
                 open_mid = Some(dl.matter_id.clone());
             }
-            ui.label(
+            ui.desktop_label(
                 cols[2],
                 dl.court_number.as_deref().unwrap_or(&dl.matter),
                 palette::INK,
                 Align::Left,
             );
-            ui.label(cols[3], &dl.description, palette::INK, Align::Left);
-            ui.label(
+            ui.desktop_label(cols[3], &dl.description, palette::INK, Align::Left);
+            ui.desktop_label(
                 cols[4],
                 &theme::pretty_enum(&dl.origin),
                 palette::MUTED,
@@ -497,9 +497,14 @@ impl Screen for GideonDesktop {
         self.poll_file_dialogs();
         self.poll_ocr_compile();
 
+        let app_brand = if crate::is_dev_runtime() {
+            "Gideon [DEV]"
+        } else {
+            "Gideon"
+        };
         let title = match self.workspace.active_case() {
-            Some((_, name)) => format!("Gideon - {name}"),
-            None => "Gideon".to_owned(),
+            Some((_, name)) => format!("{app_brand} - {name}"),
+            None => app_brand.to_owned(),
         };
         if title != self.last_title {
             self.last_title.clone_from(&title);
@@ -939,7 +944,12 @@ fn window_icon() -> Option<WindowIcon> {
 /// Starts the cross-platform `liminalkit` desktop workspace for one database path.
 pub fn run(database: &Path) {
     let screen = GideonDesktop::new(database);
-    let mut config = WindowConfig::new("Gideon", 1280.0, 820.0);
+    let initial_title = if crate::is_dev_runtime() {
+        "Gideon [DEV]"
+    } else {
+        "Gideon"
+    };
+    let mut config = WindowConfig::new(initial_title, 1280.0, 820.0).corner_resize();
     // Names the window to Wayland and X11 so the taskbar groups it with the
     // desktop entry `scripts/install_linux.sh` installs under the same id.
     config.app_id = Some(APP_ID.to_owned());

@@ -16,18 +16,18 @@ name = "evidence-document"
 path = "src/bin/evidence-document.rs"
 
 [dependencies]
-blake3 = "1.8.2"
-clap = { version = "4.6.2", features = ["derive"] }
+blake3 = "1.8.9"
+clap = { version = "4.6.10", features = ["derive"] }
 gideon = { path = "../..", default-features = false }
 evidence-adapter-protocol = { path = "../protocol" }
 hex = "0.4.3"
-serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.149"
-sha2 = "0.10.9"
-thiserror = "2.0.18"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.3"
+thiserror = "2.0.21"
 
 [dev-dependencies]
-tempfile = "3.23.0"
+tempfile = "3.27.0"
 
 [lints.rust]
 unsafe_code = "forbid"

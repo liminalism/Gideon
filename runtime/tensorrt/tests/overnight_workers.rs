@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 fn sha256(path: &Path) -> String {
     let bytes = std::fs::read(path).expect("read artifact");
-    format!("{:x}", Sha256::digest(&bytes))
+    hex::encode(Sha256::digest(&bytes))
 }
 
 fn write_fixture_pack(

@@ -320,7 +320,7 @@ fn file_identity(path: &PathBuf) -> Result<(String, u64), Box<dyn std::error::Er
         }
         digest.update(&buffer[..read]);
     }
-    Ok((format!("{:x}", digest.finalize()), length))
+    Ok((hex::encode(digest.finalize()), length))
 }
 
 fn temporal(value: TemporalRelationArg) -> TemporalRelation {

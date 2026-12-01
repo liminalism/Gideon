@@ -30,7 +30,7 @@ use crate::{
 
 use super::audio_player::{AudioPlayerAction, EmbeddedAudioPlayer, format_ms};
 use super::pdf_viewer::{EmbeddedPdfViewer, PdfViewerAction};
-use super::theme::{self, BadgeTone, MONO_FONT, UI_FONT, palette};
+use super::theme::{self, BadgeTone, DesktopLabels as _, MONO_FONT, UI_FONT, palette};
 
 /// Actions bubbled from the Matter workspace up to the root shell.
 #[derive(Debug, Clone)]
@@ -296,7 +296,7 @@ impl MatterScreen {
         }
 
         if entries.is_empty() {
-            ui.label(
+            ui.desktop_label(
                 panel.inset(ui.px(16)),
                 "No matters yet.",
                 palette::MUTED,
@@ -326,13 +326,13 @@ impl MatterScreen {
             match &entries[i] {
                 CaseloadRow::Matter(_, label) => {
                     theme::status_badge(ui, cols[0], "Office Matter", BadgeTone::Ok);
-                    ui.label(cols[1], label, palette::INK, Align::Left);
-                    ui.label(cols[2], "Open >", palette::ACCENT, Align::Right);
+                    ui.desktop_label(cols[1], label, palette::INK, Align::Left);
+                    ui.desktop_label(cols[2], "Open >", palette::ACCENT, Align::Right);
                 }
                 CaseloadRow::StandaloneCase(_, name) => {
                     theme::status_badge(ui, cols[0], "Evidence Case", BadgeTone::Neutral);
-                    ui.label(cols[1], name, palette::INK, Align::Left);
-                    ui.label(cols[2], "Review >", palette::ACCENT, Align::Right);
+                    ui.desktop_label(cols[1], name, palette::INK, Align::Left);
+                    ui.desktop_label(cols[2], "Review >", palette::ACCENT, Align::Right);
                 }
             }
         });
@@ -398,7 +398,7 @@ impl MatterScreen {
                 "{}  |  {}  ({})",
                 mv.client.display_name, mv.matter.caption, num
             );
-            ui.label(
+            ui.desktop_label(
                 hcols[1],
                 &theme::truncate_chars(&title, 66),
                 palette::INK,
@@ -434,7 +434,7 @@ impl MatterScreen {
                 }
             }
         } else if let Some((_, case_name)) = workspace.active_case() {
-            ui.label(
+            ui.desktop_label(
                 hcols[1],
                 &format!("Evidence Case: {case_name}"),
                 palette::INK,
@@ -499,7 +499,7 @@ impl MatterScreen {
     ) -> MatterAction {
         let Some(mv) = matter_view else {
             let panel = ui.flat_panel(area, palette::PANEL, palette::EDGE, false);
-            ui.label(
+            ui.desktop_label(
                 panel.inset(ui.px(16)),
                 "Standalone evidence case (no linked office matter).",
                 palette::MUTED,
@@ -511,7 +511,7 @@ impl MatterScreen {
             Ok(sheet) => sheet,
             Err(err) => {
                 let panel = ui.flat_panel(area, palette::PANEL, palette::EDGE, false);
-                ui.label(
+                ui.desktop_label(
                     panel.inset(ui.px(16)),
                     &err.to_string(),
                     palette::DANGER_TEXT,
@@ -829,7 +829,7 @@ impl MatterScreen {
             .filter(|entry| wanted.is_none_or(|kind| entry.kind == kind))
             .collect();
         if shown.is_empty() {
-            ui.label(
+            ui.desktop_label(
                 rows[4].inset(ui.px(10)),
                 "Nothing logged yet.",
                 palette::MUTED,
@@ -883,7 +883,7 @@ impl MatterScreen {
             {
                 revise = Some((note.id.clone(), note.body.clone()));
             }
-            ui.label(
+            ui.desktop_label(
                 lines[1],
                 &theme::truncate_chars(&entry.body, 110),
                 palette::INK,
@@ -917,7 +917,7 @@ impl MatterScreen {
                 gap,
                 &[Length::Px(ui.px(26)), Length::Px(ui.px(32)), Length::FILL],
             );
-            ui.label(
+            ui.desktop_label(
                 stack[0],
                 "No discovery linked.",
                 palette::MUTED,
@@ -1092,7 +1092,7 @@ impl MatterScreen {
         }
 
         if sources.is_empty() {
-            ui.label(
+            ui.desktop_label(
                 lstack[3].inset(ui.px(8)),
                 "Drop files or folders to add discovery.",
                 palette::MUTED,
@@ -1123,7 +1123,7 @@ impl MatterScreen {
                         ui.px(2),
                         &[Length::Px(ui.px(18)), Length::FILL],
                     );
-                    ui.label(
+                    ui.desktop_label(
                         srows[0],
                         &theme::truncate_chars(&src.name, 30),
                         palette::INK,
@@ -1157,7 +1157,7 @@ impl MatterScreen {
         if let Some(vhits) = self.visual_results.clone() {
             let mstack = vstack(mid_panel, ui.px(6), &[Length::Px(ui.px(24)), Length::FILL]);
             let hbar = hstack(mstack[0], ui.px(6), &[Length::FILL, Length::Px(ui.px(68))]);
-            ui.label(
+            ui.desktop_label(
                 hbar[0],
                 &format!("Visual frames ({}, chronological)", vhits.len()),
                 palette::INK,
@@ -1167,7 +1167,7 @@ impl MatterScreen {
                 self.visual_results = None;
             }
             if vhits.is_empty() {
-                ui.label(
+                ui.desktop_label(
                     mstack[1].inset(ui.px(10)),
                     "No indexed keyframes matched.",
                     palette::MUTED,
@@ -1211,7 +1211,7 @@ impl MatterScreen {
                                     .to_owned()
                             },
                         );
-                        ui.label(prows[1], &sub, palette::MUTED, Align::Left);
+                        ui.desktop_label(prows[1], &sub, palette::MUTED, Align::Left);
                     },
                 );
                 if let Some(idx) = picked_vhit {
@@ -1236,7 +1236,7 @@ impl MatterScreen {
         } else if let Some(hits) = self.search_results.clone() {
             let mstack = vstack(mid_panel, ui.px(6), &[Length::Px(ui.px(24)), Length::FILL]);
             let hbar = hstack(mstack[0], ui.px(6), &[Length::FILL, Length::Px(ui.px(68))]);
-            ui.label(
+            ui.desktop_label(
                 hbar[0],
                 &format!("Search hits ({})", hits.len()),
                 palette::INK,
@@ -1271,7 +1271,7 @@ impl MatterScreen {
                         palette::ACCENT,
                         Align::Left,
                     );
-                    ui.label(
+                    ui.desktop_label(
                         prows[1],
                         &theme::truncate_chars(&hit.text, 84),
                         palette::INK,
@@ -1345,7 +1345,7 @@ impl MatterScreen {
                     ],
                 )
             };
-            ui.label(
+            ui.desktop_label(
                 mstack[0],
                 &format!("Passages ({})", passages.len()),
                 palette::INK,
@@ -1456,7 +1456,7 @@ impl MatterScreen {
                         &[Length::Px(ui.px(96)), Length::FILL],
                     );
                     theme::status_badge(ui, badge_row[0], status_label, tone);
-                    ui.label(badge_row[1], &job.modality, palette::MUTED, Align::Left);
+                    ui.desktop_label(badge_row[1], &job.modality, palette::MUTED, Align::Left);
                     ui.label_styled(
                         empty_rows[1],
                         &theme::truncate_chars(&detail, 120),
@@ -1485,13 +1485,13 @@ impl MatterScreen {
                         }
                     }
                 } else {
-                    ui.label(
+                    ui.desktop_label(
                         empty_rows[0],
                         "No passages extracted yet.",
                         palette::MUTED,
                         Align::Left,
                     );
-                    ui.label(
+                    ui.desktop_label(
                         empty_rows[1],
                         "The original file is viewable/playable on the right. Queue background extraction when ready.",
                         palette::MUTED,
@@ -1579,7 +1579,7 @@ impl MatterScreen {
                             };
                             theme::status_badge(ui, h[1], &p.content_review_state, tone);
                         }
-                        ui.label(
+                        ui.desktop_label(
                             prows[1],
                             &theme::truncate_chars(&p.text, 84),
                             palette::INK,
@@ -1641,7 +1641,7 @@ impl MatterScreen {
                     .and_then(|p| p.file_name())
                     .and_then(|n| n.to_str())
                     .unwrap_or("Video recording");
-                ui.label(vstack_area[0], name, palette::INK, Align::Left);
+                ui.desktop_label(vstack_area[0], name, palette::INK, Align::Left);
                 ui.label_styled(
                     vstack_area[1],
                     &format!(
@@ -1712,7 +1712,7 @@ impl MatterScreen {
                     palette::INK,
                     Align::Left,
                 );
-                ui.label(
+                ui.desktop_label(
                     urows[1],
                     &format!("File unavailable ({reason})"),
                     palette::WARN_TEXT,
@@ -1720,7 +1720,7 @@ impl MatterScreen {
                 );
             }
             None => {
-                ui.label(
+                ui.desktop_label(
                     viewer_rect.inset(ui.px(16)),
                     "No passage selected",
                     palette::MUTED,
@@ -1828,7 +1828,7 @@ impl MatterScreen {
                 }
             }
         } else {
-            ui.label(
+            ui.desktop_label(
                 arows[0],
                 "No passage selected.",
                 palette::MUTED,
@@ -2077,7 +2077,7 @@ impl MatterScreen {
                 BadgeTone::Ok => palette::OK_TEXT,
                 BadgeTone::Neutral => palette::INK,
             };
-            ui.label(r.inset(ui.px(3)), text, colour, Align::Left);
+            ui.desktop_label(r.inset(ui.px(3)), text, colour, Align::Left);
         });
 
         action
@@ -2148,7 +2148,7 @@ impl MatterScreen {
         }
         let heights = vec![ui.px(24); lines.len()];
         ui.scroll_list(&mut self.brief_scroll, panel, &heights, |ui, i, r| {
-            ui.label(r.inset(ui.px(3)), &lines[i], palette::INK, Align::Left);
+            ui.desktop_label(r.inset(ui.px(3)), &lines[i], palette::INK, Align::Left);
         });
         action
     }
@@ -2496,11 +2496,11 @@ fn draw_sheet_row(ui: &mut Ui<'_>, r: Rect, row: &SheetRow, wrap: usize) -> Opti
     match row {
         SheetRow::Band(title, fill) => {
             let band = ui.flat_panel(r.inset(ui.px(1)), *fill, palette::EDGE, false);
-            ui.label(band, title, palette::INK, Align::Left);
+            ui.desktop_label(band, title, palette::INK, Align::Left);
             None
         }
         SheetRow::Line(text) => {
-            ui.label(r, text, palette::MUTED, Align::Left);
+            ui.desktop_label(r, text, palette::MUTED, Align::Left);
             None
         }
         SheetRow::Field {
@@ -2515,7 +2515,7 @@ fn draw_sheet_row(ui: &mut Ui<'_>, r: Rect, row: &SheetRow, wrap: usize) -> Opti
             } else {
                 palette::INK
             };
-            ui.label(cols[0], &format!("{label}: {shown}"), colour, Align::Left);
+            ui.desktop_label(cols[0], &format!("{label}: {shown}"), colour, Align::Left);
             ui.button(cols[1], "Edit")
                 .then(|| SheetCommand::Edit(target.clone(), current.clone()))
         }
@@ -2535,7 +2535,7 @@ fn draw_sheet_row(ui: &mut Ui<'_>, r: Rect, row: &SheetRow, wrap: usize) -> Opti
         }
         SheetRow::Copyable { text, value } => {
             let cols = hstack(r, gap, &[Length::FILL, Length::Px(small)]);
-            ui.label(cols[0], text, palette::INK, Align::Left);
+            ui.desktop_label(cols[0], text, palette::INK, Align::Left);
             ui.button(cols[1], "Copy")
                 .then(|| SheetCommand::Copy(value.clone()))
         }
@@ -2556,7 +2556,7 @@ fn draw_sheet_row(ui: &mut Ui<'_>, r: Rect, row: &SheetRow, wrap: usize) -> Opti
                 gap,
                 &[Length::FILL, Length::Px(ui.px(150)), Length::Px(ui.px(66))],
             );
-            ui.label(
+            ui.desktop_label(
                 cols[0],
                 &theme::truncate_chars(title, wrap.saturating_sub(20)),
                 palette::INK,
@@ -2583,7 +2583,7 @@ fn draw_sheet_row(ui: &mut Ui<'_>, r: Rect, row: &SheetRow, wrap: usize) -> Opti
             open_period,
         } => {
             let cols = hstack(r, gap, &[Length::FILL, Length::Px(ui.px(84))]);
-            ui.label(
+            ui.desktop_label(
                 cols[0],
                 &format!("Credit: {line}"),
                 palette::INK,
@@ -2615,7 +2615,7 @@ fn draw_sheet_row(ui: &mut Ui<'_>, r: Rect, row: &SheetRow, wrap: usize) -> Opti
             } else {
                 palette::ACCENT
             };
-            ui.label(
+            ui.desktop_label(
                 cols[0],
                 &format!(
                     "Cited: {}",
@@ -2639,7 +2639,7 @@ fn draw_sheet_row(ui: &mut Ui<'_>, r: Rect, row: &SheetRow, wrap: usize) -> Opti
             can_link,
         } => {
             if !*can_link {
-                ui.label(
+                ui.desktop_label(
                     r,
                     &format!("Discovery: {}", theme::truncate_chars(line, wrap)),
                     palette::INK,
@@ -2648,7 +2648,7 @@ fn draw_sheet_row(ui: &mut Ui<'_>, r: Rect, row: &SheetRow, wrap: usize) -> Opti
                 return None;
             }
             let cols = hstack(r, gap, &[Length::FILL, Length::Px(ui.px(84))]);
-            ui.label(
+            ui.desktop_label(
                 cols[0],
                 &format!("Discovery: {line}"),
                 palette::MUTED,
@@ -2659,7 +2659,7 @@ fn draw_sheet_row(ui: &mut Ui<'_>, r: Rect, row: &SheetRow, wrap: usize) -> Opti
         }
         SheetRow::Issues { line, can_flag } => {
             if !*can_flag {
-                ui.label(
+                ui.desktop_label(
                     r,
                     &format!("Issues: {}", theme::truncate_chars(line, wrap)),
                     palette::INK,
@@ -2668,7 +2668,7 @@ fn draw_sheet_row(ui: &mut Ui<'_>, r: Rect, row: &SheetRow, wrap: usize) -> Opti
                 return None;
             }
             let cols = hstack(r, gap, &[Length::FILL, Length::Px(ui.px(84))]);
-            ui.label(
+            ui.desktop_label(
                 cols[0],
                 &format!(
                     "Issues: {}",
@@ -2691,7 +2691,7 @@ fn draw_sheet_row(ui: &mut Ui<'_>, r: Rect, row: &SheetRow, wrap: usize) -> Opti
             } else {
                 palette::INK
             };
-            ui.label(
+            ui.desktop_label(
                 cols[0],
                 &theme::truncate_chars(text, 50),
                 colour,

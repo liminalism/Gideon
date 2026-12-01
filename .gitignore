@@ -1,5 +1,7 @@
 # Build output
 /target/
+# Self-contained local developer installation (scripts/install_dev.ps1).
+/.dev-install/
 # Release archives assembled from target/ for distribution.
 /dist/
 __pycache__/
@@ -16,8 +18,9 @@ __pycache__/
 *.db-wal
 .DS_Store
 
-# AKR: the ledger is tracked. Only the rebuildable cache is local.
+# AKR: the ledger is tracked. Only the rebuildable cache and local secrets are local.
 .akr/cache/
+.akr/secrets/
 
 # Agent working notes. Not the ledger.
 .agent/

@@ -11,13 +11,14 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use super::theme::DesktopLabels as _;
 use liminalkit::prelude::*;
-use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
+use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 
 /// Embedded audio playback deck owned by the screen.
 pub struct EmbeddedAudioPlayer {
-    stream: Option<OutputStream>,
-    sink: Option<Sink>,
+    stream: Option<MixerDeviceSink>,
+    sink: Option<Player>,
     path: Option<PathBuf>,
     duration_ms: Option<u64>,
     position_ms: u64,
@@ -111,7 +112,7 @@ impl EmbeddedAudioPlayer {
             return;
         };
         if self.stream.is_none() {
-            match OutputStreamBuilder::open_default_stream() {
+            match DeviceSinkBuilder::open_default_sink() {
                 Ok(stream) => self.stream = Some(stream),
                 Err(error) => {
                     self.error = Some(format!("Audio device unavailable: {error}"));
@@ -151,7 +152,7 @@ impl EmbeddedAudioPlayer {
         if let Some(previous) = self.sink.take() {
             previous.stop();
         }
-        let sink = Sink::connect_new(stream.mixer());
+        let sink = Player::connect_new(stream.mixer());
         sink.append(decoder);
         if start_ms > 0
             && let Err(error) = sink.try_seek(Duration::from_millis(start_ms))
@@ -228,7 +229,7 @@ impl EmbeddedAudioPlayer {
             self.last_tick = None;
             return;
         }
-        if self.sink.as_ref().is_some_and(Sink::empty) {
+        if self.sink.as_ref().is_some_and(Player::empty) {
             self.playing = false;
             self.last_tick = None;
             if let Some(total) = self.duration_ms {
@@ -267,7 +268,7 @@ impl EmbeddedAudioPlayer {
             format_ms(self.position_ms),
             total_label
         );
-        ui.label(rows[0], &header, ui.theme.text, Align::Left);
+        ui.desktop_label(rows[0], &header, ui.theme.text, Align::Left);
 
         // Interactive scrub bar with highlighted transcript segment interval.
         let track = rows[1].inset(ui.px(3));
@@ -343,13 +344,13 @@ impl EmbeddedAudioPlayer {
             ),
             None => format!("At {}", format_ms(self.segment_start_ms)),
         };
-        ui.label(controls[5], &seg_caption, ui.theme.text_dim, Align::Centre);
+        ui.desktop_label(controls[5], &seg_caption, ui.theme.text_dim, Align::Centre);
         if ui.button(controls[6], "External") && self.path.is_some() {
             action = AudioPlayerAction::OpenExternal;
         }
 
         if let Some(error) = &self.error {
-            ui.label(rows[3], error, 0x991b1b, Align::Left);
+            ui.desktop_label(rows[3], error, 0x991b1b, Align::Left);
         }
         action
     }

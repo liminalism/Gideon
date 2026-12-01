@@ -11,8 +11,8 @@ fn verifies_every_artifact_and_rejects_tampering() {
     let temporary = tempfile::tempdir().unwrap();
     fs::write(temporary.path().join("worker"), b"worker").unwrap();
     fs::write(temporary.path().join("model.onnx"), b"model").unwrap();
-    let worker_hash = format!("{:x}", Sha256::digest(b"worker"));
-    let model_hash = format!("{:x}", Sha256::digest(b"model"));
+    let worker_hash = hex::encode(Sha256::digest(b"worker"));
+    let model_hash = hex::encode(Sha256::digest(b"model"));
     fs::write(
         temporary.path().join("manifest.json"),
         serde_json::to_vec_pretty(&json!({
@@ -53,7 +53,7 @@ fn rejects_a_pack_symlink_that_resolves_outside_the_pack() {
     let outside = parent.path().join("outside-worker");
     fs::write(&outside, b"worker").unwrap();
     symlink(&outside, pack.join("worker")).unwrap();
-    let hash = format!("{:x}", Sha256::digest(b"worker"));
+    let hash = hex::encode(Sha256::digest(b"worker"));
     fs::write(
         pack.join("manifest.json"),
         serde_json::to_vec_pretty(&json!({

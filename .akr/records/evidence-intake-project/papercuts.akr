@@ -299,6 +299,17 @@ record evidence-intake-project.papercut.ran-knowledge-context-goal-on-a-project-
     created_at 2026-08-09
 }
 
+record evidence-intake-project.papercut.rebuilding-target-release-binaries-does-not/1 : papercut {
+    title "Rebuilding target/release binaries does not update…"
+    state verified
+    statement """
+        Rebuilding target/release binaries does not update gideon-installer.exe; running the stale installer rewrote package-manifest.json and shortcuts while extracting old 0.2.0 binaries. Use scripts/install_dev.ps1 for local full installs.
+        """
+    observed_at git:a73f185f4ea23032fd5283bb45f48e0cd5873100
+    author "antigravity"
+    created_at 2026-12-01
+}
+
 record evidence-intake-project.papercut.rerunning-the-two-minute-video-describe-command/1 : papercut {
     title "Rerunning the two-minute video describe command exposed two non-obvious…"
     state verified
@@ -378,6 +389,18 @@ record evidence-intake-project.papercut.the-curated-vehicle-stop-fixture-s-body-
     created_at 2026-08-20
 }
 
+record evidence-intake-project.papercut.the-dependency-check-failed-while-sccache-wrote/1 : papercut {
+    title "The dependency check failed while sccache wrote dep-info into the…"
+    state verified
+    statement """
+        The dependency check failed while sccache wrote dep-info into the existing target tree. Disabling the wrapper and using a fresh target directory let the compiler reach the application APIs.
+        """
+    observed_at git:a73f185f4ea23032fd5283bb45f48e0cd5873100
+    about "sccache"
+    author "codex"
+    created_at 2026-12-01
+}
+
 record evidence-intake-project.papercut.the-evidence-video-package-test-suite-cannot/1 : papercut {
     title "The evidence-video package test suite cannot run…"
     state verified
@@ -387,6 +410,18 @@ record evidence-intake-project.papercut.the-evidence-video-package-test-suite-ca
     observed_at git:ea1c4c898764e8060ca697df5e19cb552d340843
     author "codex"
     created_at 2026-08-21
+}
+
+record evidence-intake-project.papercut.the-first-desktop-context-request-returned-a/1 : papercut {
+    title "The first desktop context request returned a compact preview over its…"
+    state verified
+    statement """
+        The first desktop context request returned a compact preview over its token cap. Narrowing to the two desktop integration paths returned the bundle and its warnings.
+        """
+    observed_at git:a73f185f4ea23032fd5283bb45f48e0cd5873100
+    about "akr"
+    author "codex"
+    created_at 2026-12-01
 }
 
 record evidence-intake-project.papercut.the-first-gui-smoke-screenshot-used/1 : papercut {
@@ -607,6 +642,17 @@ record evidence-intake-project.papercut.windows-11-ships-an-old-c-windows-system
     observed_at git:3f84c39d3ac500ec2732d87d78ccdd295cbf692c
     author "antigravity"
     created_at 2026-11-25
+}
+
+record evidence-intake-project.papercut.windows-checkout-with-core-autocrlf-true-wrote/1 : papercut {
+    title "Windows checkout with core.autocrlf=true wrote CRLF endings into…"
+    state verified
+    statement """
+        Windows checkout with core.autocrlf=true wrote CRLF endings into .akr/*.akr, triggering 4,200+ AKR-P003 parse errors until *.akr text eol=lf was added to .gitattributes and formatted with akr fmt.
+        """
+    observed_at git:a73f185f4ea23032fd5283bb45f48e0cd5873100
+    author "antigravity"
+    created_at 2026-12-01
 }
 
 record evidence-intake-project.papercut.workspace-strict-clippy-surfaced-the-new/1 : papercut {

@@ -994,7 +994,9 @@ record evidence-intake-project.inference.gui-intake-orchestration/3 : work {
         """
     trace [
         "Pre-commit read of the additive observation passes: a PTS-shifted soundtrack now keeps the shared locator format, and the acoustic scanned check matches a whole quoted source id.",
-        "Stills with no text or an abstained caption stayed pending forever because pending meant has-an-observation; examined stills are now recorded per pass in still_passes."
+        "Stills with no text or an abstained caption stayed pending forever because pending meant has-an-observation; examined stills are now recorded per pass in still_passes.",
+        "Re-dropping a failed zero-segment source previously opened an orphan production and failed on UNIQUE(case_id, sha256); drop intake now reuses the existing source and re-queues processing.",
+        "Re-dropping an active or already-imported source now skips cleanly and reuses its production rather than failing the drop batch."
     ]
     acceptance {
         check brokered-document {
@@ -1151,7 +1153,9 @@ record evidence-intake-project.inference.windows-package/1 : work {
         "Local NVIDIA package is 705 MB; runtime is nvinfer_11 (391 MB) plus the sm_89 builder (180 MB). Installer default adds 75/86/120 builders.",
         "The model downloader omitted explicit native TLS, unlike the wheel client. Worker disconnection was ignored, so a transport panic could leave Setup displaying its last step indefinitely.",
         "Header deadlines do not cover stalled response bodies. Share the Windows HTTPS configuration and expose verified module progress alongside the overall installation progress.",
-        "A clean release Setup run fetched and loaded all three CPU model packs. The live wheel member test confirmed the shared HTTPS configuration also preserves NVIDIA range retrieval."
+        "A clean release Setup run fetched and loaded all three CPU model packs. The live wheel member test confirmed the shared HTTPS configuration also preserves NVIDIA range retrieval.",
+        "Rebuilding target/release without rebuilding gideon-installer.exe left the old 0.2.0 payload embedded, so running Setup reinstalled stale binaries over newer builds.",
+        "Added --features dev, .gideon-dev marker discovery, isolated evidence-trt-dev broker endpoint, and scripts/install_dev.ps1 so full dev installs stay inside .dev-install away from user paths."
     ]
     after [ @evidence-intake-project.inference.model-migrations ]
     part_of [ @evidence-intake-project.inference.universal-tensorrt-integration ]
@@ -1515,6 +1519,13 @@ record evidence-intake-project.office.liminal-court-and-search/1 : work {
     intent """
         Create the evidence-desktop binary behind feature gui-liminal using liminalkit with cross-platform TrueType font discovery, Waker-driven zero-poll updates, batched multi-file drag-and-drop, vendored rfd file/folder dialogs, an actionable Today/Court docket screen with live context panel and Log Outcome & Next Date modal, and a global Ctrl+K office search and conservative conflict-check palette.
         """
+    trace [
+        "Adopt the desktop typography path requested for business use while keeping Gideon’s flat button palette and CPU presenter.",
+        "The scroll-module push contains typography, but corner hit-testing was still only in the upstream working tree when inspected.",
+        "Use the theme-derived body text role for display labels, preserving their colors and alignment and leaving button and input code on the existing control path.",
+        "The published resize commit enables Windows client-band corner dragging through the existing host, so Gideon can opt in without changing presenters.",
+        "Rodio renamed its device sink and player APIs. SHA-256 callers now encode the digest bytes directly and continue streaming large files."
+    ]
     depends_on [ @evidence-intake-project.office.desktop-app-layer/1 ]
     part_of [ @evidence-intake-project.office.daily-driver-desktop/1 ]
     author "dk"

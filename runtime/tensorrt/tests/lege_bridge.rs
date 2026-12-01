@@ -14,7 +14,7 @@ fn install_page_ocr_pack(root: &Path) {
     let pack = root.join("turbo-ocr");
     fs::create_dir_all(&pack).unwrap();
     fs::write(pack.join("model.bin"), b"fixture-model").unwrap();
-    let model_hash = format!("{:x}", Sha256::digest(b"fixture-model"));
+    let model_hash = hex::encode(Sha256::digest(b"fixture-model"));
     let worker_name = if cfg!(windows) {
         "worker.exe"
     } else {
@@ -25,10 +25,7 @@ fn install_page_ocr_pack(root: &Path) {
         pack.join(worker_name),
     )
     .unwrap();
-    let worker_hash = format!(
-        "{:x}",
-        Sha256::digest(fs::read(pack.join(worker_name)).unwrap())
-    );
+    let worker_hash = hex::encode(Sha256::digest(fs::read(pack.join(worker_name)).unwrap()));
     fs::write(
         pack.join("manifest.json"),
         serde_json::to_vec_pretty(&json!({

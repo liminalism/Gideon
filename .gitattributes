@@ -2,3 +2,6 @@
 *.sh text eol=lf
 *.desktop text eol=lf
 *.plist text eol=lf
+# AKR ledger files require LF line endings (AKR-P003).
+*.akr text eol=lf
+.akr/akr.lock text eol=lf

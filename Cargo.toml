@@ -24,6 +24,10 @@ default = ["gui-liminal"]
 # Cross-platform software-rendered desktop shell (liminalkit + exprim PDF viewer
 # + rodio audio player + vendored rfd file dialogs).
 gui-liminal = ["dep:exprim", "dep:image", "dep:liminalkit", "dep:rfd", "dep:rodio"]
+# Isolated developer runtime: keeps default databases, intake artifacts, and the
+# local inference broker endpoint separate from the end-user Gideon install and
+# tags the desktop window title with `[DEV]`.
+dev = []
 
 [lib]
 name = "gideon"
@@ -39,29 +43,30 @@ path = "src/bin/gideon_desktop.rs"
 required-features = ["gui-liminal"]
 
 [dependencies]
-clap = { version = "4.6.2", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive"] }
 evidence-adapter-protocol = { path = "adapters/protocol" }
 # Sibling projects come from GitHub, each pinned by a full rev, so a fresh clone
 # of Gideon builds with nothing checked out beside it. To work against a local
 # checkout instead, add a `[patch]` section in a local .cargo/config.toml.
-exprim = { git = "https://github.com/liminalism/exprim", rev = "9cb999b02eeb7c82194757c2e5fdcdef46a32b50", optional = true }
-image = { version = "0.25.8", default-features = false, features = ["jpeg", "png"], optional = true }
-liminalkit = { git = "https://github.com/liminalism/liminalkit", rev = "13f83489096373ff26f3acd9f710c6d1f7a99a76", optional = true }
+exprim = { git = "https://github.com/liminalism/exprim", rev = "3657aaa799dc454e80cff7712664a278f6d5887f", optional = true }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"], optional = true }
+liminalkit = { git = "https://github.com/liminalism/liminalkit", rev = "2ae1bc6f9e016c9f036957ed9a3802701b185c6c", optional = true }
 office-core = { path = "office-core" }
 # Lege's vendored file-dialog crate. This rev is also the one Lege commit the
 # NVIDIA packaging builds from (`lege-ocr`, and the TurboOCR worker through
 # Lege's submodule), so the desktop and the packaged OCR always match.
-rfd = { git = "https://github.com/liminalism/Lege", rev = "64033c39d0d5c21345fe5a49c43a1807a4fc8892", optional = true }
-rodio = { version = "0.21", optional = true, features = ["symphonia-all"] }
-rusqlite = { version = "0.40.1", features = ["bundled", "uuid"] }
-serde = { version = "1.0.228", features = ["derive"] }
-serde_json = { version = "1.0.149", features = ["preserve_order"] }
-sha2 = "0.10.9"
-thiserror = "2.0.18"
-uuid = { version = "1.24.0", features = ["serde", "v7"] }
+rfd = { git = "https://github.com/liminalism/Lege", rev = "aefe957c6fe0c178d288680ac88820ae2eeaaec8", optional = true }
+rodio = { version = "0.23.0", optional = true, features = ["symphonia-all"] }
+rusqlite = { version = "0.43.0", features = ["bundled", "uuid"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+hex = "0.4.3"
+sha2 = "0.11.3"
+thiserror = "2.0.21"
+uuid = { version = "1.29.3", features = ["serde", "v7"] }
 
 [dev-dependencies]
-tempfile = "3.23.0"
+tempfile = "3.27.0"
 
 [profile.release]
 # The kernel is one crate over a bundled SQLite, and its hot paths are small

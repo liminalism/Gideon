@@ -23,7 +23,7 @@ fn worker_name() -> &'static str {
 }
 
 fn hash(path: &Path) -> String {
-    format!("{:x}", Sha256::digest(fs::read(path).unwrap()))
+    hex::encode(Sha256::digest(fs::read(path).unwrap()))
 }
 
 fn install_fixture_pack(models: &Path) {

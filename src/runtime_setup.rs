@@ -21,6 +21,14 @@ use serde::{Deserialize, Serialize};
 /// Default local broker endpoint shared by the desktop shell and adapters.
 pub const DEFAULT_BROKER_ENDPOINT: &str = "evidence-trt";
 
+/// Isolated local broker endpoint used by dev builds and dev installs.
+pub const DEV_BROKER_ENDPOINT: &str = "evidence-trt-dev";
+
+/// Marker file placed at the root of a self-contained developer installation so
+/// binaries launched from `<dev-root>/bin/` automatically store databases and
+/// artifacts in `<dev-root>/data/` instead of the end-user `%LOCALAPPDATA%\Gideon`.
+pub const DEV_INSTALL_MARKER: &str = ".gideon-dev";
+
 /// Default model-pack identifier for `TensorRT` document OCR.
 pub const DEFAULT_OCR_MODEL_ID: &str = "turbo-ocr";
 
@@ -888,11 +896,78 @@ struct MinimalPackManifest {
     revision: String,
 }
 
+/// Detects a self-contained dev installation root relative to `exe_path` by
+/// looking for [`DEV_INSTALL_MARKER`] in the executable's directory, its
+/// parent (`<dev-root>/bin/`), or its grandparent (`<dev-root>/app/bin/`).
+fn dev_install_root_from_exe(exe_path: &Path) -> Option<PathBuf> {
+    let exe_dir = exe_path.parent()?;
+    if exe_dir.join(DEV_INSTALL_MARKER).is_file() {
+        return Some(exe_dir.to_path_buf());
+    }
+    if exe_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("bin"))
+        && let Some(parent) = exe_dir.parent()
+    {
+        if parent.join(DEV_INSTALL_MARKER).is_file() {
+            return Some(parent.to_path_buf());
+        }
+        if let Some(grandparent) = parent.parent()
+            && grandparent.join(DEV_INSTALL_MARKER).is_file()
+        {
+            return Some(grandparent.to_path_buf());
+        }
+    }
+    None
+}
+
+fn dev_install_root() -> Option<PathBuf> {
+    if let Some(explicit) = std::env::var_os("GIDEON_INSTALL_DIR") {
+        let root = PathBuf::from(explicit);
+        if !root.as_os_str().is_empty() {
+            if root.join(DEV_INSTALL_MARKER).is_file() {
+                return Some(root);
+            }
+            if let Some(parent) = root.parent()
+                && parent.join(DEV_INSTALL_MARKER).is_file()
+            {
+                return Some(parent.to_path_buf());
+            }
+        }
+    }
+    let exe = std::env::current_exe().ok()?;
+    dev_install_root_from_exe(&exe)
+}
+
+/// Returns `true` when running a `--features dev` build or from a dev install
+/// root marked with [`DEV_INSTALL_MARKER`].
+pub fn is_dev_runtime() -> bool {
+    cfg!(feature = "dev") || dev_install_root().is_some()
+}
+
+/// Returns the active local inference broker endpoint: [`DEV_BROKER_ENDPOINT`]
+/// for dev builds / dev installs and [`DEFAULT_BROKER_ENDPOINT`] otherwise.
+pub fn default_broker_endpoint() -> &'static str {
+    if is_dev_runtime() {
+        DEV_BROKER_ENDPOINT
+    } else {
+        DEFAULT_BROKER_ENDPOINT
+    }
+}
+
 /// Returns the user-writable case data directory for Gideon.
 ///
-/// Respects `GIDEON_DATA_DIR` when set. On Windows defaults to
-/// `%LOCALAPPDATA%\Gideon`; on macOS to `~/Library/Application Support/Gideon`;
-/// on Linux/Unix to `$XDG_DATA_HOME/gideon` or `~/.local/share/gideon`.
+/// Precedence:
+/// 1. `GIDEON_DATA_DIR` environment variable when set and non-empty.
+/// 2. `<dev-root>/data` when launched from a dev installation marked with
+///    [`DEV_INSTALL_MARKER`] (keeping binaries, models, and data in one folder).
+/// 3. `%LOCALAPPDATA%\Gideon-Dev` (Windows), `~/Library/Application Support/Gideon-Dev`
+///    (macOS), or `$XDG_DATA_HOME/gideon-dev` / `~/.local/share/gideon-dev` (Linux)
+///    when compiled with `--features dev`.
+/// 4. End-user default: `%LOCALAPPDATA%\Gideon` (Windows),
+///    `~/Library/Application Support/Gideon` (macOS), or `$XDG_DATA_HOME/gideon`
+///    / `~/.local/share/gideon` (Linux).
 pub fn default_data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("GIDEON_DATA_DIR") {
         let path = PathBuf::from(dir);
@@ -900,39 +975,55 @@ pub fn default_data_dir() -> PathBuf {
             return path;
         }
     }
+    if let Some(root) = dev_install_root() {
+        return root.join("data");
+    }
+    let product_dir = if cfg!(feature = "dev") {
+        "Gideon-Dev"
+    } else {
+        "Gideon"
+    };
+    let unix_dir = if cfg!(feature = "dev") {
+        "gideon-dev"
+    } else {
+        "gideon"
+    };
     #[cfg(target_os = "windows")]
     {
+        let _ = unix_dir;
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             let path = PathBuf::from(local);
             if !path.as_os_str().is_empty() {
-                return path.join("Gideon");
+                return path.join(product_dir);
             }
         }
         PathBuf::from(".")
     }
     #[cfg(target_os = "macos")]
     {
+        let _ = unix_dir;
         if let Some(home) = std::env::var_os("HOME") {
             return PathBuf::from(home)
                 .join("Library")
                 .join("Application Support")
-                .join("Gideon");
+                .join(product_dir);
         }
         PathBuf::from(".")
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
+        let _ = product_dir;
         if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
             let path = PathBuf::from(xdg);
             if !path.as_os_str().is_empty() {
-                return path.join("gideon");
+                return path.join(unix_dir);
             }
         }
         if let Some(home) = std::env::var_os("HOME") {
             return PathBuf::from(home)
                 .join(".local")
                 .join("share")
-                .join("gideon");
+                .join(unix_dir);
         }
         PathBuf::from(".")
     }
@@ -940,13 +1031,13 @@ pub fn default_data_dir() -> PathBuf {
 
 /// Default database path for `gideon-desktop` when launched without a CLI argument.
 ///
-/// On Windows (or whenever `GIDEON_DATA_DIR` is set), stores `evidence.sqlite`
-/// inside [`default_data_dir`] so upgrades and uninstalls of
-/// `%LOCALAPPDATA%\Programs\Gideon` never touch case databases. On Linux/macOS
-/// without `GIDEON_DATA_DIR`, preserves the current-directory convention used by
-/// terminal launches and desktop launchers.
+/// On Windows, in dev mode (`--features dev` or `.gideon-dev` install), or
+/// whenever `GIDEON_DATA_DIR` is set, stores `evidence.sqlite` inside
+/// [`default_data_dir`] so upgrades and uninstalls never touch case databases.
+/// On Linux/macOS outside dev mode and without `GIDEON_DATA_DIR`, preserves the
+/// current-directory convention used by terminal launches and desktop launchers.
 pub fn default_desktop_database_path() -> PathBuf {
-    if std::env::var_os("GIDEON_DATA_DIR").is_some_and(|v| !v.is_empty()) {
+    if std::env::var_os("GIDEON_DATA_DIR").is_some_and(|v| !v.is_empty()) || is_dev_runtime() {
         return default_data_dir().join("evidence.sqlite");
     }
     #[cfg(target_os = "windows")]
@@ -1292,7 +1383,7 @@ impl HardwareStatus {
         }
         let (model_id, model_revision) = self.layout.ocr_model.clone()?;
         Some(SceneOcrIntakeProfile {
-            broker_endpoint: DEFAULT_BROKER_ENDPOINT.to_owned(),
+            broker_endpoint: default_broker_endpoint().to_owned(),
             model_id,
             model_revision,
             artifacts_root: intake_artifacts_root(database),
@@ -1305,7 +1396,7 @@ impl HardwareStatus {
             return None;
         };
         Some(AcousticIntakeProfile {
-            broker_endpoint: DEFAULT_BROKER_ENDPOINT.to_owned(),
+            broker_endpoint: default_broker_endpoint().to_owned(),
             model_id: model_id.clone(),
             model_revision: revision.clone(),
             artifacts_root: intake_artifacts_root(database),
@@ -1318,7 +1409,7 @@ impl HardwareStatus {
             return None;
         };
         Some(CaptionIntakeProfile {
-            broker_endpoint: DEFAULT_BROKER_ENDPOINT.to_owned(),
+            broker_endpoint: default_broker_endpoint().to_owned(),
             model_id: model_id.clone(),
             model_revision: revision.clone(),
             artifacts_root: intake_artifacts_root(database),
@@ -1331,7 +1422,7 @@ impl HardwareStatus {
             return None;
         };
         Some(VisualIntakeProfile {
-            broker_endpoint: DEFAULT_BROKER_ENDPOINT.to_owned(),
+            broker_endpoint: default_broker_endpoint().to_owned(),
             model_id: model_id.clone(),
             model_revision: revision.clone(),
             artifacts_root: intake_artifacts_root(database),
@@ -1344,7 +1435,7 @@ impl HardwareStatus {
             return None;
         };
         Some(DiarizationIntakeProfile {
-            broker_endpoint: DEFAULT_BROKER_ENDPOINT.to_owned(),
+            broker_endpoint: default_broker_endpoint().to_owned(),
             model_id: model_id.clone(),
             model_revision: revision.clone(),
             artifacts_root: intake_artifacts_root(database),
@@ -1362,7 +1453,7 @@ impl HardwareStatus {
         Some(DocumentOcrProfile {
             lege_ocr,
             broker_bridge,
-            broker_endpoint: DEFAULT_BROKER_ENDPOINT.to_owned(),
+            broker_endpoint: default_broker_endpoint().to_owned(),
             model_id,
             model_revision,
             artifacts_root: intake_artifacts_root(database),
@@ -1375,7 +1466,7 @@ impl HardwareStatus {
             return None;
         };
         Some(AudioIntakeProfile {
-            broker_endpoint: DEFAULT_BROKER_ENDPOINT.to_owned(),
+            broker_endpoint: default_broker_endpoint().to_owned(),
             model_id: model_id.clone(),
             model_revision: revision.clone(),
             artifacts_root: intake_artifacts_root(database),
@@ -1398,7 +1489,7 @@ impl HardwareStatus {
             _ => None,
         };
         Some(VideoIntakeProfile {
-            broker_endpoint: DEFAULT_BROKER_ENDPOINT.to_owned(),
+            broker_endpoint: default_broker_endpoint().to_owned(),
             ocr,
             speech,
             artifacts_root: intake_artifacts_root(database),
@@ -2863,5 +2954,44 @@ mod tests {
             .expect("diarization intake profile");
         assert_eq!(profile.model_id, DEFAULT_DIARIZATION_MODEL_ID);
         assert_eq!(profile.model_revision, "rev-diarize");
+    }
+
+    #[test]
+    fn dev_install_root_detects_marker_in_parent_of_bin_or_exe_dir() {
+        let temp = tempfile::tempdir().unwrap();
+        let dev_root = temp.path().join("dev-install");
+        let bin_dir = dev_root.join("bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let exe = bin_dir.join("gideon-desktop.exe");
+        fs::write(&exe, b"stub").unwrap();
+
+        assert!(dev_install_root_from_exe(&exe).is_none());
+
+        fs::write(dev_root.join(DEV_INSTALL_MARKER), b"dev\n").unwrap();
+        assert_eq!(
+            dev_install_root_from_exe(&exe).as_deref(),
+            Some(dev_root.as_path())
+        );
+
+        let flat_root = temp.path().join("flat-dev");
+        fs::create_dir_all(&flat_root).unwrap();
+        fs::write(flat_root.join(DEV_INSTALL_MARKER), b"dev\n").unwrap();
+        let flat_exe = flat_root.join("gideon-desktop.exe");
+        fs::write(&flat_exe, b"stub").unwrap();
+        assert_eq!(
+            dev_install_root_from_exe(&flat_exe).as_deref(),
+            Some(flat_root.as_path())
+        );
+
+        let nested_root = temp.path().join("nested-dev");
+        let nested_bin = nested_root.join("app").join("bin");
+        fs::create_dir_all(&nested_bin).unwrap();
+        fs::write(nested_root.join(DEV_INSTALL_MARKER), b"dev\n").unwrap();
+        let nested_exe = nested_bin.join("gideon-desktop.exe");
+        fs::write(&nested_exe, b"stub").unwrap();
+        assert_eq!(
+            dev_install_root_from_exe(&nested_exe).as_deref(),
+            Some(nested_root.as_path())
+        );
     }
 }

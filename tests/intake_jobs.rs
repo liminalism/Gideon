@@ -40,7 +40,7 @@ fn request(root: &std::path::Path, production: &str, job: &str) -> AdapterJobReq
         production_id: production.to_owned(),
         source_id: format!("source-{job}"),
         original_path: original,
-        original_sha256: format!("{:x}", Sha256::digest(&bytes)),
+        original_sha256: hex::encode(Sha256::digest(&bytes)),
         original_byte_length: bytes.len() as u64,
         logical_name: "original.wav".to_owned(),
         temporal_relation: TemporalRelationArg::Unknown,
@@ -376,8 +376,8 @@ fn video_sync_edges_only_job_commits_and_rejects_undeclared_sources() {
     let file_b = temp.path().join("cam_b.wav");
     std::fs::write(&file_a, b"camera-a-bytes").expect("write a");
     std::fs::write(&file_b, b"camera-b-bytes").expect("write b");
-    let hash_a = format!("{:x}", Sha256::digest(b"camera-a-bytes"));
-    let hash_b = format!("{:x}", Sha256::digest(b"camera-b-bytes"));
+    let hash_a = hex::encode(Sha256::digest(b"camera-a-bytes"));
+    let hash_b = hex::encode(Sha256::digest(b"camera-b-bytes"));
 
     store
         .import_normalized(&NormalizedBatch {
@@ -643,9 +643,9 @@ fn video_embed_job_commits_index_only_rejects_undeclared_stills_and_skips_indexe
     std::fs::write(&video_path, b"video-bytes").expect("write video");
     std::fs::write(&still_1_path, b"fake-jpeg-still-one").expect("write still 1");
     std::fs::write(&still_2_path, b"fake-jpeg-still-two").expect("write still 2");
-    let hash_vid = format!("{:x}", Sha256::digest(b"video-bytes"));
-    let hash_1 = format!("{:x}", Sha256::digest(b"fake-jpeg-still-one"));
-    let hash_2 = format!("{:x}", Sha256::digest(b"fake-jpeg-still-two"));
+    let hash_vid = hex::encode(Sha256::digest(b"video-bytes"));
+    let hash_1 = hex::encode(Sha256::digest(b"fake-jpeg-still-one"));
+    let hash_2 = hex::encode(Sha256::digest(b"fake-jpeg-still-two"));
 
     // Tier 1 video job commits the parent video, two derived still sources,
     // derived_from edges, and retained still source_locations.
@@ -960,7 +960,7 @@ fn audio_diarize_job_appends_observations_without_touching_reviewed_statements()
 
     let audio_path = temp.path().join("bwc_interview.wav");
     std::fs::write(&audio_path, b"synthetic-wav-payload").expect("write wav");
-    let hash_audio = format!("{:x}", Sha256::digest(b"synthetic-wav-payload"));
+    let hash_audio = hex::encode(Sha256::digest(b"synthetic-wav-payload"));
 
     let asr_prov = ExtractionProvenance {
         extractor: "broker_asr".to_owned(),
@@ -1316,12 +1316,12 @@ fn additive_overnight_observations_commit_scene_ocr_acoustic_events_and_vlm_capt
     let video_path = temp.path().join("bwc-01.mp4");
     std::fs::write(&video_path, b"synthetic bwc mp4 bytes").expect("write video");
     let video_bytes = std::fs::read(&video_path).expect("read video");
-    let video_sha = format!("{:x}", Sha256::digest(&video_bytes));
+    let video_sha = hex::encode(Sha256::digest(&video_bytes));
 
     let still_path = temp.path().join("scene-0001.jpg");
     std::fs::write(&still_path, b"synthetic jpeg bytes").expect("write still");
     let still_bytes = std::fs::read(&still_path).expect("read still");
-    let still_sha = format!("{:x}", Sha256::digest(&still_bytes));
+    let still_sha = hex::encode(Sha256::digest(&still_bytes));
 
     // Seed an imported video source + derived still + scene segment.
     let seed_batch = NormalizedBatch {
@@ -1748,7 +1748,7 @@ fn seed_video_with_stills(
         media_type: "video/mp4".to_owned(),
         source_kind: SourceKind::Video,
         temporal_relation: TemporalRelation::Contemporaneous,
-        sha256: format!("{:x}", Sha256::digest(&video_bytes)),
+        sha256: hex::encode(Sha256::digest(&video_bytes)),
         byte_length: video_bytes.len() as u64,
         segments: (0..count)
             .map(|index| scene(format!("vid-2-scene-{index}"), index))
@@ -1761,7 +1761,7 @@ fn seed_video_with_stills(
         let path = root.join(format!("{still_id}.jpg"));
         std::fs::write(&path, format!("synthetic jpeg {index}")).expect("write still");
         let bytes = std::fs::read(&path).expect("read still");
-        let sha256 = format!("{:x}", Sha256::digest(&bytes));
+        let sha256 = hex::encode(Sha256::digest(&bytes));
         sources.push(NormalizedSource {
             id: still_id.clone(),
             production_id: production.to_owned(),

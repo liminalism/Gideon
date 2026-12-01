@@ -498,6 +498,87 @@ fn multi_modality_drop_registers_immediately_and_queues_document_audio_and_video
 
 #[cfg(feature = "gui-liminal")]
 #[test]
+fn redropping_existing_video_skips_active_and_requeues_failed_without_orphan_production() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("redrop-case.sqlite");
+    let drop_dir = dir.path().join("evidence-examples");
+    fs::create_dir_all(&drop_dir).expect("create drop dir");
+    fs::write(drop_dir.join("bodycam.mp4"), b"FAKE-MP4-REDROP-TEST-BYTES").expect("write mp4");
+
+    let profiles = gideon::IntakeProfiles {
+        document_ocr: None,
+        audio: None,
+        video: Some(gideon::VideoIntakeProfile {
+            broker_endpoint: gideon::DEFAULT_BROKER_ENDPOINT.to_owned(),
+            ocr: None,
+            speech: None,
+            artifacts_root: dir.path().join("artifacts"),
+        }),
+    };
+
+    let mut ws = Workspace::open(&db_path).expect("open workspace");
+    ws.set_acting_user("Ada Defense", "attorney")
+        .expect("set acting user");
+    ws.open_case_json(r#"{"name":"State v. Redrop"}"#)
+        .expect("open case");
+    let plan = ws
+        .plan_discovery_drop(std::slice::from_ref(&drop_dir))
+        .expect("plan drop");
+
+    let first = ws
+        .ingest_dropped_plan_with_profiles("Discovery â€” Day 1", None, &plan, &profiles)
+        .expect("first drop");
+    assert_eq!(first.queued_video_jobs, 1);
+    assert_eq!(first.duplicate_skipped, 0);
+    let first_source_id = first.files[0].source_id.clone().expect("source id");
+    let first_job_id = first.files[0].queued_job_id.clone().expect("job id");
+
+    // Re-dropping while the first job is still queued skips cleanly and reuses
+    // the original production rather than creating an empty orphan production.
+    let while_active = ws
+        .ingest_dropped_plan_with_profiles("Discovery â€” Day 2", None, &plan, &profiles)
+        .expect("redrop while active");
+    assert_eq!(while_active.queued_video_jobs, 0);
+    assert_eq!(while_active.duplicate_skipped, 1);
+    assert_eq!(while_active.production_id, first.production_id);
+    assert!(while_active.files[0].already_in_case);
+
+    // Simulate the first job failing before commit (source remains at 0 segments).
+    {
+        let mut store = gideon::Store::open(&db_path).expect("open store");
+        let claimed = store
+            .claim_next_intake_job()
+            .expect("claim")
+            .expect("first job");
+        assert_eq!(claimed.id, first_job_id);
+        store
+            .fail_intake_job(&first_job_id, "synthetic failure")
+            .expect("fail job");
+    }
+
+    // Re-dropping after failure re-queues a fresh video job on the same source
+    // and production instead of failing with UNIQUE(case_id, sha256).
+    let retry = ws
+        .ingest_dropped_plan_with_profiles("Discovery â€” Day 3", None, &plan, &profiles)
+        .expect("redrop after failure");
+    assert_eq!(retry.queued_video_jobs, 1);
+    assert_eq!(retry.duplicate_skipped, 0);
+    assert_eq!(retry.production_id, first.production_id);
+    assert_eq!(
+        retry.files[0].source_id.as_deref(),
+        Some(first_source_id.as_str())
+    );
+    assert!(retry.files[0].already_in_case);
+    assert_ne!(
+        retry.files[0].queued_job_id.as_deref(),
+        Some(first_job_id.as_str())
+    );
+    assert_eq!(ws.enrichment_sources().expect("sources").len(), 1);
+    assert_eq!(ws.intake_jobs().expect("jobs").len(), 2);
+}
+
+#[cfg(feature = "gui-liminal")]
+#[test]
 fn workspace_enqueues_zero_broker_video_sync_across_dropped_recordings() {
     let dir = tempdir().expect("tempdir");
     let db_path = dir.path().join("sync-case.sqlite");

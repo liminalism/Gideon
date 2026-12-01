@@ -581,7 +581,7 @@ fn pack(
 
 fn hashed_artifact(role: &str, rel: &str, path: &Path) -> Result<Artifact, std::io::Error> {
     let bytes = std::fs::read(path)?;
-    let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    let sha256 = hex::encode(Sha256::digest(&bytes));
     Ok(Artifact {
         role: role.to_owned(),
         path: PathBuf::from(rel),

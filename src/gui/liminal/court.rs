@@ -13,7 +13,7 @@ use office_core::{CustodyState, OfferState};
 
 use crate::gui::{CourtDetailView, Workspace};
 
-use super::theme::{self, BadgeTone, MONO_FONT, UI_FONT, palette};
+use super::theme::{self, BadgeTone, DesktopLabels as _, MONO_FONT, UI_FONT, palette};
 
 /// Actions bubbled from the Court screen to the root shell.
 #[derive(Debug, Clone)]
@@ -168,7 +168,7 @@ impl CourtScreen {
                 gap,
                 &[Length::Px(ui.px(24)), Length::Px(ui.px(32)), Length::FILL],
             );
-            ui.label(empty_rows[0], "No settings.", palette::MUTED, Align::Left);
+            ui.desktop_label(empty_rows[0], "No settings.", palette::MUTED, Align::Left);
             if workspace.office_matters().map_or(true, |m| m.is_empty()) {
                 let seed_btn = Rect::new(
                     empty_rows[1].x,
@@ -263,13 +263,13 @@ impl CourtScreen {
         // --- Overdue & Upcoming Deadlines with 1-click Done ---
         let dl_inner = ui.flat_panel(deadlines_panel_rect, palette::PANEL, palette::EDGE, false);
         let dl_stack = vstack(dl_inner, ui.px(6), &[Length::Px(ui.px(22)), Length::FILL]);
-        ui.label(dl_stack[0], "Deadlines", palette::INK, Align::Left);
+        ui.desktop_label(dl_stack[0], "Deadlines", palette::INK, Align::Left);
         let all_deadlines: Vec<office_core::DeadlineRow> = workspace
             .upcoming_deadlines()
             .map(|u| u.overdue.iter().chain(u.upcoming.iter()).cloned().collect())
             .unwrap_or_default();
         if all_deadlines.is_empty() {
-            ui.label(
+            ui.desktop_label(
                 dl_stack[1].inset(ui.px(8)),
                 "No open deadlines.",
                 palette::MUTED,
@@ -306,13 +306,13 @@ impl CourtScreen {
                     if ui.input.take_click(cols[1]) {
                         open_matter_id = Some(dl.matter_id.clone());
                     }
-                    ui.label(
+                    ui.desktop_label(
                         cols[1],
                         &theme::truncate_chars(&dl.client, 18),
                         palette::ACCENT,
                         Align::Left,
                     );
-                    ui.label(
+                    ui.desktop_label(
                         cols[2],
                         &theme::truncate_chars(&format!("{} ({})", dl.description, dl.matter), 48),
                         palette::INK,
@@ -336,7 +336,7 @@ impl CourtScreen {
         // --- Right Pane: Live In-Place Context for Selected Setting ---
         let detail_inner = ui.flat_panel(detail_panel_rect, palette::PANEL, palette::EDGE, false);
         let Some(sel_idx) = self.selected_row else {
-            ui.label(
+            ui.desktop_label(
                 detail_inner.inset(ui.px(16)),
                 "No setting selected.",
                 palette::MUTED,
@@ -517,16 +517,16 @@ impl CourtScreen {
             &item_heights,
             |ui, i, r| match &lines[i] {
                 DetailCardItem::Heading(text) => {
-                    ui.label(r, text, palette::INK, Align::Left);
+                    ui.desktop_label(r, text, palette::INK, Align::Left);
                 }
                 DetailCardItem::Meta(text) => {
-                    ui.label(r, text, palette::MUTED, Align::Left);
+                    ui.desktop_label(r, text, palette::MUTED, Align::Left);
                 }
                 DetailCardItem::OkLine(text) => {
-                    ui.label(r, text, palette::OK_TEXT, Align::Left);
+                    ui.desktop_label(r, text, palette::OK_TEXT, Align::Left);
                 }
                 DetailCardItem::WarnLine(text) => {
-                    ui.label(
+                    ui.desktop_label(
                         r,
                         &theme::truncate_chars(text, 64),
                         palette::WARN_TEXT,
@@ -535,7 +535,7 @@ impl CourtScreen {
                 }
                 DetailCardItem::Copyable { label, copy_value } => {
                     let cols = hstack(r, ui.px(6), &[Length::FILL, Length::Px(ui.px(54))]);
-                    ui.label(cols[0], label, palette::INK, Align::Left);
+                    ui.desktop_label(cols[0], label, palette::INK, Align::Left);
                     if ui.button(cols[1], "Copy") {
                         theme::copy_text(copy_value);
                         copied_toast = Some(format!("Copied {copy_value}"));
@@ -551,7 +551,7 @@ impl CourtScreen {
                         ui.px(6),
                         &[Length::FILL, Length::Px(ui.px(54)), Length::Px(ui.px(58))],
                     );
-                    ui.label(cols[0], title, palette::ACCENT, Align::Left);
+                    ui.desktop_label(cols[0], title, palette::ACCENT, Align::Left);
                     if ui.button(cols[1], "Copy") {
                         theme::copy_text(copy_num);
                         copied_toast = Some(format!("Copied {copy_num}"));

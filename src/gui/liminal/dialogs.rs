@@ -24,7 +24,7 @@ use crate::{
     VisualReadiness,
 };
 
-use super::theme::{self, BadgeTone, MONO_FONT, UI_FONT, palette};
+use super::theme::{self, BadgeTone, DesktopLabels as _, MONO_FONT, UI_FONT, palette};
 
 /// Events emitted by a modal dialog back to the root screen.
 #[derive(Debug, Clone)]
@@ -959,7 +959,7 @@ impl ModalHost {
                                     Some(c) => format!("{} - {} ({c})", hit.title, hit.excerpt),
                                     None => format!("{} - {}", hit.title, hit.excerpt),
                                 };
-                                ui.label(
+                                ui.desktop_label(
                                     cols[1],
                                     &theme::truncate_chars(&text, 76),
                                     palette::INK,
@@ -974,7 +974,7 @@ impl ModalHost {
                                     "{} ({role}) in {}",
                                     hit.display_name, hit.case_name
                                 );
-                                ui.label(
+                                ui.desktop_label(
                                     cols[1],
                                     &theme::truncate_chars(&text, 76),
                                     palette::WARN_TEXT,
@@ -983,7 +983,12 @@ impl ModalHost {
                             }
                             PaletteRow::Command(i) => {
                                 theme::status_badge(ui, cols[0], "Action", BadgeTone::Ok);
-                                ui.label(cols[1], matching_cmds[i].0, palette::INK, Align::Left);
+                                ui.desktop_label(
+                                    cols[1],
+                                    matching_cmds[i].0,
+                                    palette::INK,
+                                    Align::Left,
+                                );
                             }
                         }
                     });
@@ -997,8 +1002,12 @@ impl ModalHost {
                             PaletteRow::Office(i) => {
                                 let hit = &results.office_hits[i];
                                 match hit.kind.as_str() {
-                                    "matter" => action = ModalAction::OpenMatter(hit.subject_id.clone()),
-                                    "client" => action = ModalAction::OpenClient(hit.subject_id.clone()),
+                                    "matter" => {
+                                        action = ModalAction::OpenMatter(hit.subject_id.clone());
+                                    }
+                                    "client" => {
+                                        action = ModalAction::OpenClient(hit.subject_id.clone());
+                                    }
                                     _ => {
                                         action = ModalAction::Toast(format!(
                                             "{}: {}",
@@ -1040,7 +1049,7 @@ impl ModalHost {
                         ],
                     );
                     if *first_run && users.is_empty() {
-                        ui.label(
+                        ui.desktop_label(
                             rows[0],
                             "Enter your name and role so notes, reviews, and findings are attributed to you.",
                             palette::MUTED,
@@ -1057,7 +1066,7 @@ impl ModalHost {
                                 picked_user = Some(i);
                             }
                             let (_, uname, urole) = &users[i];
-                            ui.label(
+                            ui.desktop_label(
                                 rect.inset(ui.px(4)),
                                 &format!("{uname}  ({urole})"),
                                 palette::INK,
@@ -1075,20 +1084,11 @@ impl ModalHost {
                     claim_initial_focus(ui, rows[1]);
                     ui.text_field(name, rows[1], "Full name", false, false);
 
-                    let role_row = hstack(
-                        rows[2],
-                        gap,
-                        &[Length::Px(ui.px(70)), Length::FILL],
-                    );
-                    ui.label(role_row[0], "Role", palette::MUTED, Align::Left);
-                    if let Some(i) = ui.segmented(
-                        role_row[1],
-                        &USER_ROLES,
-                        *role_idx,
-                        mono,
-                        neutral,
-                        2,
-                    ) {
+                    let role_row = hstack(rows[2], gap, &[Length::Px(ui.px(70)), Length::FILL]);
+                    ui.desktop_label(role_row[0], "Role", palette::MUTED, Align::Left);
+                    if let Some(i) =
+                        ui.segmented(role_row[1], &USER_ROLES, *role_idx, mono, neutral, 2)
+                    {
                         *role_idx = i;
                     }
 
@@ -1180,7 +1180,7 @@ impl ModalHost {
                     };
                     let head = hstack(rows[0], gap, &[Length::Px(ui.px(126)), Length::FILL]);
                     theme::status_badge(ui, head[0], badge_text, badge_tone);
-                    ui.label(
+                    ui.desktop_label(
                         head[1],
                         &theme::truncate_chars(detail_line, 64),
                         palette::INK,
@@ -1204,7 +1204,7 @@ impl ModalHost {
                     };
                     let speech_head = hstack(rows[1], gap, &[Length::Px(ui.px(126)), Length::FILL]);
                     theme::status_badge(ui, speech_head[0], speech_badge, speech_tone);
-                    ui.label(
+                    ui.desktop_label(
                         speech_head[1],
                         &theme::truncate_chars(&speech_detail, 64),
                         palette::INK,
@@ -1229,7 +1229,7 @@ impl ModalHost {
                     };
                     let visual_head = hstack(rows[2], gap, &[Length::Px(ui.px(126)), Length::FILL]);
                     theme::status_badge(ui, visual_head[0], visual_badge, visual_tone);
-                    ui.label(
+                    ui.desktop_label(
                         visual_head[1],
                         &theme::truncate_chars(&visual_detail, 64),
                         palette::INK,
@@ -1256,7 +1256,7 @@ impl ModalHost {
                         };
                     let diarize_head = hstack(rows[3], gap, &[Length::Px(ui.px(126)), Length::FILL]);
                     theme::status_badge(ui, diarize_head[0], diarize_badge, diarize_tone);
-                    ui.label(
+                    ui.desktop_label(
                         diarize_head[1],
                         &theme::truncate_chars(&diarize_detail, 64),
                         palette::INK,
@@ -1314,7 +1314,7 @@ impl ModalHost {
 
                     let log_panel = ui.flat_panel(rows[9], palette::BG, palette::EDGE, false);
                     if logs.is_empty() {
-                        ui.label(
+                        ui.desktop_label(
                             log_panel.inset(ui.px(10)),
                             "Click 'Compile / Re-verify GPU OCR' to build and cache TensorRT engines for this PC.",
                             palette::MUTED,
@@ -1393,7 +1393,7 @@ impl ModalHost {
                     .enumerate()
                     {
                         let cols = hstack(flow.take(field_h), gap, &[Length::Px(ui.px(96)), Length::FILL]);
-                        ui.label(cols[0], lbl, palette::MUTED, Align::Left);
+                        ui.desktop_label(cols[0], lbl, palette::MUTED, Align::Left);
                         if idx == 0 {
                             claim_initial_focus(ui, cols[1]);
                         }
@@ -1402,7 +1402,7 @@ impl ModalHost {
 
                     let note_rect = flow.take(ui.px(76));
                     let note_cols = hstack(note_rect, gap, &[Length::Px(ui.px(96)), Length::FILL]);
-                    ui.label(note_cols[0], "Notes", palette::MUTED, Align::Left);
+                    ui.desktop_label(note_cols[0], "Notes", palette::MUTED, Align::Left);
                     ui.text_area(notes, note_cols[1], "Notes", false);
 
                     if !duplicates.is_empty() {
@@ -1421,7 +1421,7 @@ impl ModalHost {
                             })
                             .collect::<Vec<_>>()
                             .join(" | ");
-                        ui.label(
+                        ui.desktop_label(
                             warn_rect.inset(ui.px(6)),
                             &format!("Possible match: {summary}"),
                             palette::WARN_TEXT,
@@ -1430,7 +1430,7 @@ impl ModalHost {
                     }
 
                     if let Some(err) = &error_out {
-                        ui.label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
+                        ui.desktop_label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
                     }
 
                     let btn_row = flow.take(ui.px(32));
@@ -1506,7 +1506,7 @@ impl ModalHost {
                     client_scroll,
                 } => {
                     let mut flow = Flow::down(inner, ui.px(6));
-                    ui.label(flow.take(ui.px(18)), "Select client:", palette::MUTED, Align::Left);
+                    ui.desktop_label(flow.take(ui.px(18)), "Select client:", palette::MUTED, Align::Left);
                     let list_rect = flow.take(ui.px(90));
                     ui.flat_panel(list_rect, palette::PANEL, palette::EDGE, false);
                     let heights = vec![ui.px(22); clients.len()];
@@ -1519,7 +1519,7 @@ impl ModalHost {
                         if ui.input.take_click(r) {
                             *client_idx = i;
                         }
-                        ui.label(r.inset(ui.px(3)), &clients[i].1, palette::INK, Align::Left);
+                        ui.desktop_label(r.inset(ui.px(3)), &clients[i].1, palette::INK, Align::Left);
                     });
 
                     let field_h = ui.px(28);
@@ -1532,7 +1532,7 @@ impl ModalHost {
                     .enumerate()
                     {
                         let cols = hstack(flow.take(field_h), gap, &[Length::Px(ui.px(88)), Length::FILL]);
-                        ui.label(cols[0], lbl, palette::MUTED, Align::Left);
+                        ui.desktop_label(cols[0], lbl, palette::MUTED, Align::Left);
                         if idx == 0 {
                             claim_initial_focus(ui, cols[1]);
                         }
@@ -1540,14 +1540,14 @@ impl ModalHost {
                     }
 
                     let cust_row = hstack(flow.take(ui.px(26)), gap, &[Length::Px(ui.px(88)), Length::FILL]);
-                    ui.label(cust_row[0], "Custody", palette::MUTED, Align::Left);
+                    ui.desktop_label(cust_row[0], "Custody", palette::MUTED, Align::Left);
                     let cust_labels = ["Unknown", "Out", "In Custody", "Bond", "Hold"];
                     if let Some(i) = ui.segmented(cust_row[1], &cust_labels, *custody_idx, mono, neutral, 2) {
                         *custody_idx = i;
                     }
 
                     let offer_row = hstack(flow.take(ui.px(26)), gap, &[Length::Px(ui.px(88)), Length::FILL]);
-                    ui.label(offer_row[0], "Offer", palette::MUTED, Align::Left);
+                    ui.desktop_label(offer_row[0], "Offer", palette::MUTED, Align::Left);
                     let offer_labels = ["None", "Extended", "Advisement", "Rejected", "Accepted", "Expired"];
                     if let Some(i) = ui.segmented(offer_row[1], &offer_labels, *offer_idx, mono, neutral, 2) {
                         *offer_idx = i;
@@ -1560,7 +1560,7 @@ impl ModalHost {
                     );
 
                     if let Some(err) = &error_out {
-                        ui.label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
+                        ui.desktop_label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
                     }
                     let btns = hstack(
                         flow.take(ui.px(32)),
@@ -1631,11 +1631,11 @@ impl ModalHost {
                         gap,
                         &[Length::Px(ui.px(88)), Length::FILL, Length::Px(ui.px(32)), Length::Px(ui.px(32))],
                     );
-                    ui.label(crow[0], "Client", palette::MUTED, Align::Left);
+                    ui.desktop_label(crow[0], "Client", palette::MUTED, Align::Left);
                     let cname = clients
                         .get(*client_idx)
                         .map_or("(no clients)", |(_, n)| n.as_str());
-                    ui.label(crow[1], cname, palette::INK, Align::Left);
+                    ui.desktop_label(crow[1], cname, palette::INK, Align::Left);
                     let mut changed_client = false;
                     if ui.button(crow[2], "<") && !clients.is_empty() {
                         *client_idx = (*client_idx + clients.len() - 1) % clients.len();
@@ -1654,7 +1654,7 @@ impl ModalHost {
                             .collect();
                     }
 
-                    ui.label(
+                    ui.desktop_label(
                         flow.take(ui.px(18)),
                         "Matters",
                         palette::MUTED,
@@ -1679,14 +1679,14 @@ impl ModalHost {
                             Length::FILL,
                         ],
                     );
-                    ui.label(dt_row[0], "Date *", palette::MUTED, Align::Left);
+                    ui.desktop_label(dt_row[0], "Date *", palette::MUTED, Align::Left);
                     claim_initial_focus(ui, dt_row[1]);
                     ui.text_field(date, dt_row[1], "YYYY-MM-DD", false, false);
-                    ui.label(dt_row[2], "Time", palette::MUTED, Align::Left);
+                    ui.desktop_label(dt_row[2], "Time", palette::MUTED, Align::Left);
                     ui.text_field(time, dt_row[3], "HH:MM", false, false);
 
                     let type_row = hstack(flow.take(ui.px(26)), gap, &[Length::Px(ui.px(88)), Length::FILL]);
-                    ui.label(type_row[0], "For", palette::MUTED, Align::Left);
+                    ui.desktop_label(type_row[0], "For", palette::MUTED, Align::Left);
                     let type_labels = ["Arraign", "Pretrial", "Motions", "Plea", "Trial", "Sentencing"];
                     if let Some(i) = ui.segmented(type_row[1], &type_labels, *type_idx, mono, neutral, 2) {
                         *type_idx = i;
@@ -1697,12 +1697,12 @@ impl ModalHost {
                         ("Notes", &mut *notes, "Notes"),
                     ] {
                         let cols = hstack(flow.take(ui.px(28)), gap, &[Length::Px(ui.px(88)), Length::FILL]);
-                        ui.label(cols[0], lbl, palette::MUTED, Align::Left);
+                        ui.desktop_label(cols[0], lbl, palette::MUTED, Align::Left);
                         ui.text_field(field, cols[1], ph, false, false);
                     }
 
                     if let Some(err) = &error_out {
-                        ui.label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
+                        ui.desktop_label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
                     }
                     let btns = hstack(
                         flow.take(ui.px(32)),
@@ -1763,7 +1763,7 @@ impl ModalHost {
                     matter_scroll,
                 } => {
                     let mut flow = Flow::down(inner, ui.px(6));
-                    ui.label(flow.take(ui.px(18)), "Matter:", palette::MUTED, Align::Left);
+                    ui.desktop_label(flow.take(ui.px(18)), "Matter:", palette::MUTED, Align::Left);
                     let mrect = flow.take(ui.px(90));
                     ui.flat_panel(mrect, palette::PANEL, palette::EDGE, false);
                     let heights = vec![ui.px(22); matters.len()];
@@ -1776,7 +1776,7 @@ impl ModalHost {
                         if ui.input.take_click(r) {
                             *matter_idx = i;
                         }
-                        ui.label(r.inset(ui.px(3)), &matters[i].1, palette::INK, Align::Left);
+                        ui.desktop_label(r.inset(ui.px(3)), &matters[i].1, palette::INK, Align::Left);
                     });
                     for (idx, (lbl, field, ph)) in [
                         ("Description *", &mut *what, "Description"),
@@ -1786,20 +1786,20 @@ impl ModalHost {
                     .enumerate()
                     {
                         let cols = hstack(flow.take(ui.px(28)), gap, &[Length::Px(ui.px(108)), Length::FILL]);
-                        ui.label(cols[0], lbl, palette::MUTED, Align::Left);
+                        ui.desktop_label(cols[0], lbl, palette::MUTED, Align::Left);
                         if idx == 0 {
                             claim_initial_focus(ui, cols[1]);
                         }
                         ui.text_field(field, cols[1], ph, false, false);
                     }
                     let orow = hstack(flow.take(ui.px(26)), gap, &[Length::Px(ui.px(108)), Length::FILL]);
-                    ui.label(orow[0], "Origin", palette::MUTED, Align::Left);
+                    ui.desktop_label(orow[0], "Origin", palette::MUTED, Align::Left);
                     let origins = ["Statutory", "Court Ordered", "Self Imposed"];
                     if let Some(i) = ui.segmented(orow[1], &origins, *origin_idx, mono, neutral, 2) {
                         *origin_idx = i;
                     }
                     if let Some(err) = &error_out {
-                        ui.label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
+                        ui.desktop_label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
                     }
                     let btns = hstack(
                         flow.take(ui.px(32)),
@@ -1850,7 +1850,7 @@ impl ModalHost {
                     next_judge,
                 } => {
                     let mut flow = Flow::down(inner, ui.px(6));
-                    ui.label(
+                    ui.desktop_label(
                         flow.take(ui.px(20)),
                         &format!("{client_name} | {} covered matter(s)", matter_ids.len()),
                         palette::INK,
@@ -1858,7 +1858,7 @@ impl ModalHost {
                     );
 
                     let orow = hstack(flow.take(ui.px(28)), gap, &[Length::Px(ui.px(88)), Length::FILL]);
-                    ui.label(orow[0], "Outcome *", palette::MUTED, Align::Left);
+                    ui.desktop_label(orow[0], "Outcome *", palette::MUTED, Align::Left);
                     claim_initial_focus(ui, orow[1]);
                     ui.text_field(outcome, orow[1], "Outcome", false, false);
 
@@ -1881,7 +1881,7 @@ impl ModalHost {
                     }
                     if *update_offer {
                         let srow = hstack(flow.take(ui.px(26)), gap, &[Length::Px(ui.px(130)), Length::FILL]);
-                        ui.label(srow[0], "Offer terms", palette::MUTED, Align::Left);
+                        ui.desktop_label(srow[0], "Offer terms", palette::MUTED, Align::Left);
                         ui.text_field(offer_summary, srow[1], "Offer terms", false, false);
                     }
 
@@ -1889,7 +1889,7 @@ impl ModalHost {
 
                     let nrect = flow.take(ui.px(74));
                     let ncols = hstack(nrect, gap, &[Length::Px(ui.px(88)), Length::FILL]);
-                    ui.label(ncols[0], "Note", palette::MUTED, Align::Left);
+                    ui.desktop_label(ncols[0], "Note", palette::MUTED, Align::Left);
                     ui.text_area(note, ncols[1], "Court note", false);
 
                     ui.checkbox(flow.take(ui.px(24)), schedule_next, "Schedule next setting");
@@ -1904,13 +1904,13 @@ impl ModalHost {
                                 Length::FILL,
                             ],
                         );
-                        ui.label(nrow[0], "Next date", palette::MUTED, Align::Left);
+                        ui.desktop_label(nrow[0], "Next date", palette::MUTED, Align::Left);
                         ui.text_field(next_date, nrow[1], "YYYY-MM-DD", false, false);
                         ui.text_field(next_time, nrow[2], "HH:MM", false, false);
                         ui.text_field(next_judge, nrow[3], "Judge", false, false);
 
                         let trow = hstack(flow.take(ui.px(26)), gap, &[Length::Px(ui.px(88)), Length::FILL]);
-                        ui.label(trow[0], "Next type", palette::MUTED, Align::Left);
+                        ui.desktop_label(trow[0], "Next type", palette::MUTED, Align::Left);
                         let tl = ["Arraign", "Pretrial", "Motions", "Plea", "Trial", "Sentencing"];
                         if let Some(i) = ui.segmented(trow[1], &tl, *next_type_idx, mono, neutral, 2) {
                             *next_type_idx = i;
@@ -1918,7 +1918,7 @@ impl ModalHost {
                     }
 
                     if let Some(err) = &error_out {
-                        ui.label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
+                        ui.desktop_label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
                     }
                     let btns = hstack(
                         flow.take(ui.px(32)),
@@ -1986,13 +1986,13 @@ impl ModalHost {
                             Length::Px(ui.px(32)),
                         ],
                     );
-                    ui.label(rows[0], subject_label, palette::MUTED, Align::Left);
+                    ui.desktop_label(rows[0], subject_label, palette::MUTED, Align::Left);
                     let ctrl_enter = ui.input.modifiers().control
                         && ui.input.keys().contains(&KeyInput::Enter);
                     claim_initial_focus(ui, rows[1]);
                     ui.text_area(body, rows[1], "Write a note...", false);
                     if let Some(err) = &error_out {
-                        ui.label(rows[2], err, palette::DANGER_TEXT, Align::Left);
+                        ui.desktop_label(rows[2], err, palette::DANGER_TEXT, Align::Left);
                     }
                     let btns = hstack(
                         rows[3],
@@ -2047,7 +2047,7 @@ impl ModalHost {
                     // Target Case row (existing case selector or new case name)
                     if cases.is_empty() {
                         let crow = hstack(rows[0], gap, &[Length::Px(ui.px(96)), Length::FILL]);
-                        ui.label(crow[0], "New Case *", palette::MUTED, Align::Left);
+                        ui.desktop_label(crow[0], "New Case *", palette::MUTED, Align::Left);
                         ui.text_field(new_case_name, crow[1], "Case name", false, false);
                     } else {
                         let crow = hstack(
@@ -2060,11 +2060,11 @@ impl ModalHost {
                                 Length::Px(ui.px(32)),
                             ],
                         );
-                        ui.label(crow[0], "Target Case", palette::MUTED, Align::Left);
+                        ui.desktop_label(crow[0], "Target Case", palette::MUTED, Align::Left);
                         let cname = cases
                             .get(*case_idx % cases.len())
                             .map_or("Case", |(_, n)| n.as_str());
-                        ui.label(crow[1], cname, palette::INK, Align::Left);
+                        ui.desktop_label(crow[1], cname, palette::INK, Align::Left);
                         if ui.button(crow[2], "<") {
                             *case_idx = (*case_idx + cases.len() - 1) % cases.len();
                         }
@@ -2075,7 +2075,7 @@ impl ModalHost {
 
                     // Production label row
                     let lrow = hstack(rows[1], gap, &[Length::Px(ui.px(96)), Length::FILL]);
-                    ui.label(lrow[0], "Production", palette::MUTED, Align::Left);
+                    ui.desktop_label(lrow[0], "Production", palette::MUTED, Align::Left);
                     claim_initial_focus(ui, lrow[1]);
                     ui.text_field(production_label, lrow[1], "Production label", false, false);
 
@@ -2103,7 +2103,7 @@ impl ModalHost {
 
                     ui.flat_panel(rows[3], palette::PANEL, palette::EDGE, false);
                     if plan.files.is_empty() {
-                        ui.label(
+                        ui.desktop_label(
                             rows[3].inset(ui.px(12)),
                             "Pick files/folder above or drag-and-drop PDFs, audio, or video onto this window.",
                             palette::MUTED,
@@ -2120,14 +2120,14 @@ impl ModalHost {
                             );
                             let tag = format!("{:?}", file.modality);
                             theme::status_badge(ui, cols[0], &tag, BadgeTone::Neutral);
-                            ui.label(cols[1], &file.logical_name, palette::INK, Align::Left);
+                            ui.desktop_label(cols[1], &file.logical_name, palette::INK, Align::Left);
                             let kb = (file.byte_length / 1024).max(1);
-                            ui.label(cols[2], &format!("{kb} KB"), palette::MUTED, Align::Right);
+                            ui.desktop_label(cols[2], &format!("{kb} KB"), palette::MUTED, Align::Right);
                         });
                     }
 
                     if let Some(err) = &error_out {
-                        ui.label(rows[4], err, palette::DANGER_TEXT, Align::Left);
+                        ui.desktop_label(rows[4], err, palette::DANGER_TEXT, Align::Left);
                     }
 
                     let btns = hstack(
@@ -2174,6 +2174,8 @@ impl ModalHost {
                         ) {
                             Ok(outcome) => {
                                 let total_queued = outcome.total_queued_jobs();
+                                let all_existing = !outcome.files.is_empty()
+                                    && outcome.files.iter().all(|file| file.already_in_case);
                                 let msg = if total_queued > 0 {
                                     let mut parts = Vec::new();
                                     if outcome.queued_ocr_jobs > 0 {
@@ -2185,11 +2187,43 @@ impl ModalHost {
                                     if outcome.queued_video_jobs > 0 {
                                         parts.push(format!("{} video", outcome.queued_video_jobs));
                                     }
+                                    if all_existing {
+                                        format!(
+                                            "Re-queued {} on existing source(s) in '{}'.",
+                                            parts.join(", "),
+                                            outcome.production_label
+                                        )
+                                    } else if outcome.duplicate_skipped > 0 {
+                                        format!(
+                                            "Imported {} file(s) ({} passages indexed; queued {}; {} already in case) into '{}'.",
+                                            outcome.files.len() - outcome.duplicate_skipped,
+                                            outcome.extracted_passages,
+                                            parts.join(", "),
+                                            outcome.duplicate_skipped,
+                                            outcome.production_label
+                                        )
+                                    } else {
+                                        format!(
+                                            "Imported {} file(s) ({} passages indexed; queued {}) into '{}'.",
+                                            outcome.files.len(),
+                                            outcome.extracted_passages,
+                                            parts.join(", "),
+                                            outcome.production_label
+                                        )
+                                    }
+                                } else if outcome.duplicate_skipped == outcome.files.len()
+                                    && outcome.duplicate_skipped > 0
+                                {
                                     format!(
-                                        "Imported {} file(s) ({} passages indexed; queued {}) into '{}'.",
-                                        outcome.files.len(),
+                                        "{} file(s) already registered in '{}' (nothing new queued).",
+                                        outcome.duplicate_skipped, outcome.production_label
+                                    )
+                                } else if outcome.duplicate_skipped > 0 {
+                                    format!(
+                                        "Imported {} file(s) ({} passages indexed; {} already in case) into '{}'.",
+                                        outcome.files.len() - outcome.duplicate_skipped,
                                         outcome.extracted_passages,
-                                        parts.join(", "),
+                                        outcome.duplicate_skipped,
                                         outcome.production_label
                                     )
                                 } else {
@@ -2223,20 +2257,20 @@ impl ModalHost {
                     prop_scroll,
                 } => {
                     let mut flow = Flow::down(inner, ui.px(6));
-                    ui.label(
+                    ui.desktop_label(
                         flow.take(ui.px(22)),
                         &format!("Passage: {}", theme::truncate_chars(passage_preview, 72)),
                         palette::INK,
                         Align::Left,
                     );
                     let rel_row = hstack(flow.take(ui.px(26)), gap, &[Length::Px(ui.px(88)), Length::FILL]);
-                    ui.label(rel_row[0], "Relation", palette::MUTED, Align::Left);
+                    ui.desktop_label(rel_row[0], "Relation", palette::MUTED, Align::Left);
                     let rlabels = LINK_RELATIONS.map(|(l, _)| l);
                     if let Some(i) = ui.segmented(rel_row[1], &rlabels, *relation_idx, mono, neutral, 2) {
                         *relation_idx = i;
                     }
 
-                    ui.label(flow.take(ui.px(18)), "Proposition", palette::MUTED, Align::Left);
+                    ui.desktop_label(flow.take(ui.px(18)), "Proposition", palette::MUTED, Align::Left);
                     let prect = flow.take(ui.px(108));
                     ui.flat_panel(prect, palette::PANEL, palette::EDGE, false);
                     let heights = vec![ui.px(24); propositions.len()];
@@ -2249,7 +2283,7 @@ impl ModalHost {
                         if ui.input.take_click(r) {
                             *selected_prop = Some(i);
                         }
-                        ui.label(
+                        ui.desktop_label(
                             r.inset(ui.px(3)),
                             &theme::truncate_chars(&propositions[i].1, 70),
                             palette::INK,
@@ -2258,16 +2292,16 @@ impl ModalHost {
                     });
 
                     let nrow = hstack(flow.take(ui.px(28)), gap, &[Length::Px(ui.px(108)), Length::FILL]);
-                    ui.label(nrow[0], "New prop.", palette::MUTED, Align::Left);
+                    ui.desktop_label(nrow[0], "New prop.", palette::MUTED, Align::Left);
                     claim_initial_focus(ui, nrow[1]);
                     ui.text_field(new_proposition, nrow[1], "New proposition", false, false);
 
                     let rat_row = hstack(flow.take(ui.px(84)), gap, &[Length::Px(ui.px(108)), Length::FILL]);
-                    ui.label(rat_row[0], "Rationale *", palette::MUTED, Align::Left);
+                    ui.desktop_label(rat_row[0], "Rationale *", palette::MUTED, Align::Left);
                     ui.text_area(rationale, rat_row[1], "Rationale", false);
 
                     if let Some(err) = &error_out {
-                        ui.label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
+                        ui.desktop_label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
                     }
                     let btns = hstack(
                         flow.take(ui.px(32)),
@@ -2325,23 +2359,23 @@ impl ModalHost {
                     .enumerate()
                     {
                         let cols = hstack(flow.take(ui.px(28)), gap, &[Length::Px(ui.px(88)), Length::FILL]);
-                        ui.label(cols[0], lbl, palette::MUTED, Align::Left);
+                        ui.desktop_label(cols[0], lbl, palette::MUTED, Align::Left);
                         if idx == 0 {
                             claim_initial_focus(ui, cols[1]);
                         }
                         ui.text_field(field, cols[1], ph, false, false);
                     }
                     let prow = hstack(flow.take(ui.px(26)), gap, &[Length::Px(ui.px(88)), Length::FILL]);
-                    ui.label(prow[0], "Posture", palette::MUTED, Align::Left);
+                    ui.desktop_label(prow[0], "Posture", palette::MUTED, Align::Left);
                     let plabels = CHARGE_POSTURES.map(|(l, _)| l);
                     if let Some(i) = ui.segmented(prow[1], &plabels, *posture_idx, mono, neutral, 2) {
                         *posture_idx = i;
                     }
-                    ui.label(flow.take(ui.px(18)), "Elements (one per line)", palette::MUTED, Align::Left);
+                    ui.desktop_label(flow.take(ui.px(18)), "Elements (one per line)", palette::MUTED, Align::Left);
                     let er = flow.take(ui.px(160));
                     ui.text_area(elements, er, "One element per line", false);
                     if let Some(err) = &error_out {
-                        ui.label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
+                        ui.desktop_label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
                     }
                     let btns = hstack(
                         flow.take(ui.px(32)),
@@ -2387,20 +2421,20 @@ impl ModalHost {
                 } => {
                     let mut flow = Flow::down(inner, ui.px(6));
                     let krow = hstack(flow.take(ui.px(26)), gap, &[Length::Px(ui.px(74)), Length::FILL]);
-                    ui.label(krow[0], "Kind", palette::MUTED, Align::Left);
+                    ui.desktop_label(krow[0], "Kind", palette::MUTED, Align::Left);
                     let klabels = ADVOCACY_KINDS.map(|(l, _)| l);
                     if let Some(i) = ui.segmented(krow[1], &klabels, *kind_idx, mono, neutral, 2) {
                         *kind_idx = i;
                     }
                     let trow = hstack(flow.take(ui.px(28)), gap, &[Length::Px(ui.px(74)), Length::FILL]);
-                    ui.label(trow[0], "Title *", palette::MUTED, Align::Left);
+                    ui.desktop_label(trow[0], "Title *", palette::MUTED, Align::Left);
                     claim_initial_focus(ui, trow[1]);
                     ui.text_field(title, trow[1], "Title", false, false);
 
                     let br = flow.take(ui.px(180));
                     ui.text_area(body, br, "Analysis / notes", false);
                     if let Some(err) = &error_out {
-                        ui.label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
+                        ui.desktop_label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
                     }
                     let btns = hstack(
                         flow.take(ui.px(32)),
@@ -2430,9 +2464,9 @@ impl ModalHost {
                     label,
                 } => {
                     let mut flow = Flow::down(inner, ui.px(8));
-                    ui.label(flow.take(ui.px(20)), client_name, palette::INK, Align::Left);
+                    ui.desktop_label(flow.take(ui.px(20)), client_name, palette::INK, Align::Left);
                     let krow = hstack(flow.take(ui.px(26)), gap, &[Length::Px(ui.px(74)), Length::FILL]);
-                    ui.label(krow[0], "Type", palette::MUTED, Align::Left);
+                    ui.desktop_label(krow[0], "Type", palette::MUTED, Align::Left);
                     let klabels = CONTACT_KINDS.map(|(l, _)| l);
                     if let Some(i) = ui.segmented(krow[1], &klabels, *kind_idx, mono, neutral, 2) {
                         *kind_idx = i;
@@ -2445,14 +2479,14 @@ impl ModalHost {
                     .enumerate()
                     {
                         let cols = hstack(flow.take(ui.px(28)), gap, &[Length::Px(ui.px(74)), Length::FILL]);
-                        ui.label(cols[0], lbl, palette::MUTED, Align::Left);
+                        ui.desktop_label(cols[0], lbl, palette::MUTED, Align::Left);
                         if idx == 0 {
                             claim_initial_focus(ui, cols[1]);
                         }
                         ui.text_field(field, cols[1], ph, false, false);
                     }
                     if let Some(err) = &error_out {
-                        ui.label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
+                        ui.desktop_label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
                     }
                     let btns = hstack(
                         flow.take(ui.px(32)),
@@ -2491,7 +2525,7 @@ impl ModalHost {
                     claim_initial_focus(ui, rows[0]);
                     ui.text_area(body, rows[0], "Note", false);
                     if let Some(err) = &error_out {
-                        ui.label(rows[1], err, palette::DANGER_TEXT, Align::Left);
+                        ui.desktop_label(rows[1], err, palette::DANGER_TEXT, Align::Left);
                     }
                     let btns = hstack(
                         rows[2],
@@ -2543,14 +2577,14 @@ impl ModalHost {
                         let field = vstack(rows[0], 0, &[Length::Px(ui.px(28)), Length::FILL])[0];
                         ui.text_field(line, field, target.label(), false, false);
                     }
-                    ui.label(
+                    ui.desktop_label(
                         rows[1],
                         "Leave it blank to clear the field.",
                         palette::MUTED,
                         Align::Left,
                     );
                     if let Some(err) = &error_out {
-                        ui.label(rows[2], err, palette::DANGER_TEXT, Align::Left);
+                        ui.desktop_label(rows[2], err, palette::DANGER_TEXT, Align::Left);
                     }
                     let btns = hstack(
                         rows[3],
@@ -2593,7 +2627,7 @@ impl ModalHost {
                         }
                     }
                     if let Some(err) = &error_out {
-                        ui.label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
+                        ui.desktop_label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
                     }
                     let btns = hstack(
                         flow.take(ui.px(32)),
@@ -2623,7 +2657,7 @@ impl ModalHost {
                     let mut flow = Flow::down(inner, ui.px(8));
                     let enter = ui.input.keys().contains(&KeyInput::Enter);
                     if let Some((_, since)) = open_period {
-                        ui.label(
+                        ui.desktop_label(
                             flow.take(ui.px(20)),
                             &format!("Held since {since}."),
                             palette::INK,
@@ -2635,7 +2669,7 @@ impl ModalHost {
                             gap,
                             &[Length::Px(ui.px(110)), Length::FILL],
                         );
-                        ui.label(cols[0], "First day held", palette::MUTED, Align::Left);
+                        ui.desktop_label(cols[0], "First day held", palette::MUTED, Align::Left);
                         claim_initial_focus(ui, cols[1]);
                         ui.text_field(began, cols[1], "YYYY-MM-DD", false, false);
                     }
@@ -2644,19 +2678,19 @@ impl ModalHost {
                         gap,
                         &[Length::Px(ui.px(110)), Length::FILL],
                     );
-                    ui.label(cols[0], "Last day held", palette::MUTED, Align::Left);
+                    ui.desktop_label(cols[0], "Last day held", palette::MUTED, Align::Left);
                     if open_period.is_some() {
                         claim_initial_focus(ui, cols[1]);
                     }
                     ui.text_field(ended, cols[1], "YYYY-MM-DD, or blank if still in", false, false);
-                    ui.label(
+                    ui.desktop_label(
                         flow.take(ui.px(20)),
                         "Credit counts the days actually held, both ends included.",
                         palette::MUTED,
                         Align::Left,
                     );
                     if let Some(err) = &error_out {
-                        ui.label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
+                        ui.desktop_label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
                     }
                     let btns = hstack(
                         flow.take(ui.px(32)),
@@ -2722,7 +2756,7 @@ impl ModalHost {
 
                     // Top bar: One-Click Run All Overnight Passes
                     let all_bar = hstack(rows[0], gap, &[Length::FILL, Length::Px(ui.px(210))]);
-                    ui.label(
+                    ui.desktop_label(
                         all_bar[0],
                         "Queue all ready overnight passes in sequence for the selected scope:",
                         palette::MUTED,
@@ -2758,7 +2792,7 @@ impl ModalHost {
                     // Section 1: Multi-Camera Audio Sync (Zero Models)
                     let hdr = hstack(rows[1], gap, &[Length::Px(ui.px(110)), Length::FILL]);
                     theme::status_badge(ui, hdr[0], "READY (CPU)", BadgeTone::Ok);
-                    ui.label(
+                    ui.desktop_label(
                         hdr[1],
                         "Multi-Camera Audio Sync (full-overlap FFT, zero neural models)",
                         palette::INK,
@@ -2823,7 +2857,7 @@ impl ModalHost {
 
                     let list_panel = ui.flat_panel(rows[3], palette::PANEL, palette::EDGE, false);
                     if candidates.is_empty() {
-                        ui.label(
+                        ui.desktop_label(
                             list_panel.inset(ui.px(10)),
                             "No audio or video recordings with local paths in this scope.",
                             palette::MUTED,
@@ -2862,7 +2896,7 @@ impl ModalHost {
                                 Align::Left,
                             );
                             theme::status_badge(ui, cols[1], &row.source_kind, BadgeTone::Neutral);
-                            ui.label(
+                            ui.desktop_label(
                                 cols[2],
                                 &theme::truncate_chars(&row.logical_name, 42),
                                 palette::INK,
@@ -2938,7 +2972,7 @@ impl ModalHost {
                     };
                     let vf_hdr = hstack(vf_rows[0], gap, &[Length::Px(ui.px(110)), Length::FILL]);
                     theme::status_badge(ui, vf_hdr[0], vf_badge, vf_tone);
-                    ui.label(
+                    ui.desktop_label(
                         vf_hdr[1],
                         "Visual Finder (SigLIP 2 base 384 — search frames by text, chronological & unscored)",
                         palette::INK,
@@ -3022,7 +3056,7 @@ impl ModalHost {
                     };
                     let spk_hdr = hstack(spk_rows[0], gap, &[Length::Px(ui.px(110)), Length::FILL]);
                     theme::status_badge(ui, spk_hdr[0], spk_badge, spk_tone);
-                    ui.label(
+                    ui.desktop_label(
                         spk_hdr[1],
                         "Anonymous Speaker Diarization (SPEAKER_nn turns on transcripts — never names people)",
                         palette::INK,
@@ -3099,7 +3133,7 @@ impl ModalHost {
                     };
                     let socr_hdr = hstack(socr_rows[0], gap, &[Length::Px(ui.px(110)), Length::FILL]);
                     theme::status_badge(ui, socr_hdr[0], socr_badge, socr_tone);
-                    ui.label(
+                    ui.desktop_label(
                         socr_hdr[1],
                         "Scene-Text OCR (street signs, plates, cruiser numbers — reuses turbo-ocr)",
                         palette::INK,
@@ -3161,7 +3195,7 @@ impl ModalHost {
                     };
                     let ac_hdr = hstack(ac_rows[0], gap, &[Length::Px(ui.px(110)), Length::FILL]);
                     theme::status_badge(ui, ac_hdr[0], ac_badge, ac_tone);
-                    ui.label(
+                    ui.desktop_label(
                         ac_hdr[1],
                         "Acoustic Events (sirens, gunshots, shouting, glass breaking — CPU ONNX)",
                         palette::INK,
@@ -3229,7 +3263,7 @@ impl ModalHost {
                     };
                     let cap_hdr = hstack(cap_rows[0], gap, &[Length::Px(ui.px(110)), Length::FILL]);
                     theme::status_badge(ui, cap_hdr[0], cap_badge, cap_tone);
-                    ui.label(
+                    ui.desktop_label(
                         cap_hdr[1],
                         "Bounded VLM Scene Skim (Qwen2.5-VL-3B — visible-feature navigation notes)",
                         palette::INK,
@@ -3281,7 +3315,7 @@ impl ModalHost {
                     }
 
                     if let Some(err) = &error_out {
-                        ui.label(rows[10], err, palette::DANGER_TEXT, Align::Left);
+                        ui.desktop_label(rows[10], err, palette::DANGER_TEXT, Align::Left);
                     }
                     let footer = hstack(rows[11], gap, &[Length::FILL, Length::Px(ui.px(96))]);
                     if theme::btn(ui, footer[1], "Close", body_style, neutral) {

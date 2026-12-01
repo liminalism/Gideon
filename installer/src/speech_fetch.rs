@@ -7,14 +7,14 @@
 //! and `package-manifest.json` so the broker verifies them again before loading.
 
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use gideon::{SpeechRuntimeFile, SpeechRuntimeLock};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::tensorrt_fetch::FetchProgress;
+use crate::tensorrt_fetch::{FetchProgress, sha256_of_file};
 
 const ATTEMPTS: usize = 3;
 
@@ -22,13 +22,6 @@ const ATTEMPTS: usize = 3;
 pub trait FileSource {
     /// Opens a stream reading the full body at `url`.
     fn open_url(&self, url: &str) -> Result<Box<dyn Read>, String>;
-}
-
-fn sha256_of_file(path: &Path) -> io::Result<String> {
-    let mut hasher = Sha256::new();
-    let mut file = File::open(path)?;
-    io::copy(&mut file, &mut hasher)?;
-    Ok(format!("{:x}", hasher.finalize()))
 }
 
 fn already_present(path: &Path, file: &SpeechRuntimeFile) -> bool {
@@ -73,7 +66,7 @@ fn fetch_one(
         out.flush()
             .map_err(|e| format!("writing {}: {e}", part.display()))?;
         drop(out);
-        let actual = format!("{:x}", hasher.finalize());
+        let actual = hex::encode(hasher.finalize());
         if written != file.size || !actual.eq_ignore_ascii_case(&file.sha256) {
             return Err(format!(
                 "{} does not match the pinned file ({written} bytes, SHA-256 {actual}; expected {} bytes, {})",
@@ -359,7 +352,7 @@ mod tests {
     }
 
     fn sha256(bytes: &[u8]) -> String {
-        format!("{:x}", Sha256::digest(bytes))
+        hex::encode(Sha256::digest(bytes))
     }
 
     fn make_lock(enc: &[u8], dec: &[u8]) -> SpeechRuntimeLock {

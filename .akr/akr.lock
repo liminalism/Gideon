@@ -2,10 +2,10 @@ akr-lock 0.1
 project evidence-intake-project
 
 build {
-    tool "akr 0.8.0"
+    tool "akr 0.8.1"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:9e8df9621b2b74c3dda3fd95bf3bee4cdc5101066f5fc1756cfa9dbcd9840efc"
+    source_graph "sha256:34093f3b607fc95e545d796ee4f6ed573baaec01f59429f155758a7ae2f9bd8e"
 }
 
 source ".akr/project.akr" {
@@ -29,8 +29,8 @@ source ".akr/records/evidence-intake-project/decisions.akr" {
 }
 
 source ".akr/records/evidence-intake-project/evidence.akr" {
-    hash "sha256:e4b2b7aa815d1b68b26bb0388cebd67989a5b6321af6b13a510bd964d9730aac"
-    records 122
+    hash "sha256:15895dd9fd091da5981bd8ab51c38ec71c896275890808ae122a7b56ea31dc89"
+    records 124
 }
 
 source ".akr/records/evidence-intake-project/milestones.akr" {
@@ -44,8 +44,8 @@ source ".akr/records/evidence-intake-project/observations.akr" {
 }
 
 source ".akr/records/evidence-intake-project/papercuts.akr" {
-    hash "sha256:c0b09907d536542eb918e321c3d631b6ec3856da6872f62959ae1c3495cb874c"
-    records 54
+    hash "sha256:77c5ca01184d03c4562781f68075aa65775c14b278556c75e38740c20a507cf3"
+    records 58
 }
 
 source ".akr/records/evidence-intake-project/questions.akr" {
@@ -54,7 +54,7 @@ source ".akr/records/evidence-intake-project/questions.akr" {
 }
 
 source ".akr/records/evidence-intake-project/work.akr" {
-    hash "sha256:4c44d23d564c00cc7d3c1d13232b16fc3c5212b580b4c89b34534c465788eca0"
+    hash "sha256:b752e0e0dfd3668b69497b41533985ea8788f0512ce0152cc8305f0ee5dfc964"
     records 59
 }
 
@@ -307,7 +307,7 @@ resolution @evidence-intake-project.decision.client-sheet-shape/1 {
 resolution @evidence-intake-project.decision.gideon-builds-turboocr-against-recorded-sdks/1 {
     slot derived_from
     to @evidence-intake-project.inference.windows-package/1
-    hash "sha256:ca9c8725281851187ae32a424a6a41eaaac4783022b495c1f44357c57672fc5a"
+    hash "sha256:ad0f5d739af78476883aafa64bdb4002a43059aa78b4cd813f574244c5a4b7aa"
 }
 
 resolution @evidence-intake-project.inference.document-adapter/1 {
@@ -337,7 +337,7 @@ resolution @evidence-intake-project.inference.gui-intake-orchestration/3 {
 resolution @evidence-intake-project.inference.installer-fetches-tensorrt-runtime/1 {
     slot after
     to @evidence-intake-project.inference.windows-package/1
-    hash "sha256:ca9c8725281851187ae32a424a6a41eaaac4783022b495c1f44357c57672fc5a"
+    hash "sha256:ad0f5d739af78476883aafa64bdb4002a43059aa78b4cd813f574244c5a4b7aa"
 }
 
 resolution @evidence-intake-project.inference.installer-fetches-tensorrt-runtime/1 {
@@ -1165,6 +1165,11 @@ seal @evidence-intake-project.evidence.keyframe-workspace-gate/1 {
     hash "sha256:15793206d36778488a077d8e27c3eeea665535583fa50557c55e0d116545f55b"
 }
 
+seal @evidence-intake-project.evidence.liminal-typography-resize-windows/1 {
+    state verified
+    hash "sha256:67443e26dd844c6cd98886c4fd844f1d16967700c75f633a015024d1fa0e1dd5"
+}
+
 seal @evidence-intake-project.evidence.linux-tensorrt-ocr-real-cuda/1 {
     state superseded
     hash "sha256:ae31bdee45e6ec53154c6265a1c031c69f97766f29a8024b643810cb0f906d5d"
@@ -1330,6 +1335,11 @@ seal @evidence-intake-project.evidence.windows-broker-ocr-real-cuda-20260822/1 {
     hash "sha256:278132b3c689d57d255f99cd0b4ef74fe709f31432d50a2292f6ba2a8f5771d0"
 }
 
+seal @evidence-intake-project.evidence.windows-dev-install-and-video-redrop-20261201/1 {
+    state verified
+    hash "sha256:94efdd5eb679a755ab43eefdff40d48af5f6093e75957fb9e6dd2590db93d629"
+}
+
 seal @evidence-intake-project.evidence.windows-installer-live-model-downloads-20261126/1 {
     state verified
     hash "sha256:eee16ef706b53680c76e88b9c2f15898bfc659bac9a7c1e8f4ba990089d4af9b"
@@ -1402,7 +1412,7 @@ seal @evidence-intake-project.inference.gui-intake-orchestration/2 {
 
 seal @evidence-intake-project.inference.gui-intake-orchestration/3 {
     state active
-    hash "sha256:1a531166e1da3475aac536465be1511b6fb3e1cd71e3fd9b1dc283d2af62f82a"
+    hash "sha256:41831d4c2380850955257c0c470b17de8a13936b0bfc7cb062b4863101e80d91"
 }
 
 seal @evidence-intake-project.inference.installer-fetches-tensorrt-runtime/1 {
@@ -1670,6 +1680,11 @@ seal @evidence-intake-project.papercut.ran-knowledge-context-goal-on-a-project-w
     hash "sha256:19f565a6d7e88f09c971a294cb29427b874037bf2a1143bdb5baf7c9d4e08366"
 }
 
+seal @evidence-intake-project.papercut.rebuilding-target-release-binaries-does-not/1 {
+    state verified
+    hash "sha256:96c91f30b1ea3fdeb846399ce5444d54ee7c81b5009a5805984cc614e8e3cab0"
+}
+
 seal @evidence-intake-project.papercut.rerunning-the-two-minute-video-describe-command/1 {
     state verified
     hash "sha256:066b6230be610aa8573420a981c174566067b947582f2b83281fe82c269e1321"
@@ -1705,9 +1720,19 @@ seal @evidence-intake-project.papercut.the-curated-vehicle-stop-fixture-s-body-c
     hash "sha256:47ebccbf9f0b8d3620fd8718f599cd16c86774ab4540e860558104cf717bd23d"
 }
 
+seal @evidence-intake-project.papercut.the-dependency-check-failed-while-sccache-wrote/1 {
+    state verified
+    hash "sha256:fdb0c6a197a80cde21c390dfeb71cfe5d89fa0bcbfb89fcfd31f1146b01641fc"
+}
+
 seal @evidence-intake-project.papercut.the-evidence-video-package-test-suite-cannot/1 {
     state verified
     hash "sha256:55b44a8ad6a70200b779b2ce95e880c91f4088298b99ce3a6a8ebecc594fa7b4"
+}
+
+seal @evidence-intake-project.papercut.the-first-desktop-context-request-returned-a/1 {
+    state verified
+    hash "sha256:131745c84c1cfc8020ff6dfc237e0696f8ed45376143cfe3ef5e1262ff760ca1"
 }
 
 seal @evidence-intake-project.papercut.the-first-gui-smoke-screenshot-used/1 {
@@ -1803,6 +1828,11 @@ seal @evidence-intake-project.papercut.while-starting-architecture-planning-know
 seal @evidence-intake-project.papercut.windows-11-ships-an-old-c-windows-system32/1 {
     state verified
     hash "sha256:359cea7bd8d5d9c1b863c9e510729fe94b721b73c6ddf573e025cf7929511a6c"
+}
+
+seal @evidence-intake-project.papercut.windows-checkout-with-core-autocrlf-true-wrote/1 {
+    state verified
+    hash "sha256:73b3fc1bc89ac78a1afeb537101456317d624b39a76458af3cf17b4783efab5d"
 }
 
 seal @evidence-intake-project.papercut.workspace-strict-clippy-surfaced-the-new/1 {
