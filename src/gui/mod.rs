@@ -313,7 +313,7 @@ impl AuthorKind {
 ///
 /// A workspace holds both halves of the product: the evidence kernel, and the
 /// office beside it. They never share a transaction and there is no foreign key
-/// between them â€” this struct is simply the place that has both open, the same
+/// between them — this struct is simply the place that has both open, the same
 /// way [`OfficeDesk`](crate::OfficeDesk) is one level down.
 pub struct Workspace {
     database: Option<PathBuf>,
@@ -1078,7 +1078,7 @@ impl Workspace {
 
     /// Renders an export as readable text for an on-screen preview.
     ///
-    /// The artifact written to disk stays JSON â€” [`Self::export`] and
+    /// The artifact written to disk stays JSON — [`Self::export`] and
     /// [`Self::save_export`] are the contract; this is only how a screen shows
     /// what that file will hold.
     pub fn export_preview(&self, audience: ExportAudience) -> GuiResult<String> {
@@ -1226,25 +1226,39 @@ impl Workspace {
     /// One line summarizing the day, for the Court pane's status.
     pub fn docket_summary(&self) -> String {
         let Some(docket) = self.docket.as_ref() else {
-            return "No day is loaded.".to_owned();
+            return String::new();
         };
         let settings = docket.rows.len();
-        let matters: usize = docket.rows.iter().map(|row| row.entry.matters.len()).sum();
         let deadlines = self
             .deadlines
             .as_ref()
             .map_or(0, |owed| owed.overdue.len() + owed.upcoming.len());
-        format!(
-            "{} {} · {settings} settings · {matters} matters · {deadlines} owed within {DEADLINE_WINDOW_DAYS} days",
-            docket.day.date, docket.day.weekday
-        )
+
+        let settings_part = match settings {
+            0 => "No court settings".to_owned(),
+            1 => "1 setting".to_owned(),
+            n => format!("{n} settings"),
+        };
+        if deadlines == 0 {
+            format!("{}  |  {settings_part}", docket.day.weekday)
+        } else {
+            let dl_word = if deadlines == 1 {
+                "deadline"
+            } else {
+                "deadlines"
+            };
+            format!(
+                "{}  |  {settings_part}  |  {deadlines} upcoming {dl_word}",
+                docket.day.weekday
+            )
+        }
     }
 
     /// Everything behind one docket row, for the detail pane.
     ///
     /// This is the "show context, edit in place" rule made concrete: selecting
     /// a setting expands what is already on screen rather than navigating away
-    /// from it. Privileged analysis is not here â€” advocacy items, annotations
+    /// from it. Privileged analysis is not here — advocacy items, annotations
     /// and decision briefs are never read by this path.
     pub fn court_detail(&self, index: usize) -> GuiResult<String> {
         let office = self.office.as_ref().ok_or_else(no_office)?;
@@ -1339,12 +1353,12 @@ impl Workspace {
                 // The person first: a defender looks for a client, and two
                 // causes of one client then sit together in the list.
                 let label = match (&matter.court_number, &matter.evidence_case_id) {
-                    (Some(number), Some(_)) => format!("{number} â€” {}", matter.caption),
-                    (Some(number), None) => format!("{number} â€” {} (no case)", matter.caption),
+                    (Some(number), Some(_)) => format!("{number} — {}", matter.caption),
+                    (Some(number), None) => format!("{number} — {} (no case)", matter.caption),
                     (None, Some(_)) => matter.caption.clone(),
                     (None, None) => format!("{} (no case)", matter.caption),
                 };
-                (matter.id, format!("{} â€” {label}", matter.client))
+                (matter.id, format!("{} — {label}", matter.client))
             })
             .collect())
     }
@@ -1447,7 +1461,7 @@ impl Workspace {
             .into_iter()
             .map(|matter| {
                 let label = match &matter.court_number {
-                    Some(number) => format!("{number} â€” {}", matter.caption),
+                    Some(number) => format!("{number} — {}", matter.caption),
                     None => matter.caption.clone(),
                 };
                 (matter.id, label)
@@ -1457,7 +1471,7 @@ impl Workspace {
 
     /// Languages for the client form's chooser: the office's own answers
     /// first, then the common ones it has not met yet. A list to pick from,
-    /// never a limit â€” any typed language is accepted.
+    /// never a limit — any typed language is accepted.
     pub fn office_languages(&self) -> GuiResult<Vec<String>> {
         let office = self.office.as_ref().ok_or_else(no_office)?;
         let mut languages = office.store().client_languages()?;
@@ -1479,7 +1493,7 @@ impl Workspace {
             .into_iter()
             .map(|entry| {
                 let time = entry.time.as_deref().unwrap_or("time not set");
-                let label = format!("{time} Â· {} Â· {}", entry.appearance_type, entry.client);
+                let label = format!("{time} · {} · {}", entry.appearance_type, entry.client);
                 (entry.id, label)
             })
             .collect())
@@ -1535,8 +1549,8 @@ impl Workspace {
 
     /// Opens a matter, and its evidence case in the same flow.
     ///
-    /// The kernel case is opened first, prefilled from the matter itself â€”
-    /// caption as name, court number as reference, court as jurisdiction â€” so
+    /// The kernel case is opened first, prefilled from the matter itself —
+    /// caption as name, court number as reference, court as jurisdiction — so
     /// nothing is typed twice. A failure between the two writes leaves a case
     /// with no matter, which is visible on the case list and linkable by hand,
     /// rather than a matter naming a case that was never opened.
@@ -1678,7 +1692,7 @@ impl Workspace {
         })?;
         self.refresh_court().ok();
         Ok(format!(
-            "Deadline recorded â€” {} due {}.",
+            "Deadline recorded — {} due {}.",
             draft.description, draft.due_date
         ))
     }
@@ -2020,7 +2034,7 @@ impl Workspace {
     ///
     /// Checked against the kernel first: a citation is only worth writing if
     /// it points at something in the case the matter is linked to. Citing is
-    /// not review â€” the passage's review state is untouched.
+    /// not review — the passage's review state is untouched.
     pub fn cite_passage(&mut self, matter_id: &str, node: &NodeRef) -> GuiResult<String> {
         let author = self.acting_user_id()?;
         let office = self.office.as_ref().ok_or_else(no_office)?;
@@ -2236,7 +2250,7 @@ impl Workspace {
     /// Records what happened at a court setting, optionally updates custody,
     /// offer, and last-contact on the covered matters, appends an optional
     /// setting note, and optionally schedules the next court setting covering
-    /// the same matters â€” all in one courtroom action.
+    /// the same matters — all in one courtroom action.
     pub fn record_outcome_and_continue(
         &mut self,
         draft: &CourtOutcomeDraft,
@@ -2339,6 +2353,597 @@ impl Workspace {
         })
     }
 
+    /// Global **All Cases & Names** search view for the top-bar search dropdown.
+    ///
+    /// - When `query` is blank, returns today's docket pinned at the top, followed
+    ///   by all office matters, unlinked standalone evidence cases, and clients.
+    /// - When `query` is non-empty, returns matching matters, clients (including
+    ///   aliases, contacts, DOB, alerts), standalone evidence cases, and
+    ///   conservative cross-case person/entity mentions. Office notes are omitted
+    ///   to keep global navigation focused on cases and names, and evidence
+    ///   passages remain strictly case-isolated.
+    pub fn global_search_view(&self, query: &str, limit: u32) -> GlobalSearchView {
+        let trimmed = query.trim();
+        let cap = limit as usize;
+
+        let all_matters = self
+            .office
+            .as_ref()
+            .and_then(|office| office.store().matters().ok())
+            .unwrap_or_default();
+        let all_clients = self
+            .office
+            .as_ref()
+            .and_then(|office| office.store().clients().ok())
+            .unwrap_or_default();
+
+        let linked_case_ids: std::collections::HashSet<String> = all_matters
+            .iter()
+            .filter_map(|m| m.evidence_case_id.clone())
+            .collect();
+
+        if trimmed.is_empty() {
+            let docket_today = self
+                .docket
+                .as_ref()
+                .map(|docket| {
+                    docket
+                        .rows
+                        .iter()
+                        .map(|row| {
+                            let matter_id = row.entry.matters.first().map(|m| m.id.clone());
+                            let time = row.entry.time.as_deref().unwrap_or("Docket");
+                            let kind = row.entry.appearance_type.as_str();
+                            let cause_list = row
+                                .entry
+                                .matters
+                                .iter()
+                                .map(|m| m.court_number.as_deref().unwrap_or(&m.caption))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            let subtitle = if cause_list.is_empty() {
+                                format!("{time} · {kind}")
+                            } else {
+                                format!("{time} · {kind} · {cause_list}")
+                            };
+                            GlobalDocketItem {
+                                matter_id,
+                                client_id: row.entry.client_id.clone(),
+                                client_name: row.entry.client.clone(),
+                                subtitle,
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let matters = all_matters
+                .into_iter()
+                .map(|m| GlobalMatterItem {
+                    matter_id: m.id,
+                    client_name: m.client,
+                    caption: m.caption,
+                    court_number: m.court_number,
+                    charge_summary: m.charge_summary,
+                    evidence_case_id: m.evidence_case_id,
+                })
+                .collect();
+
+            let standalone_cases = self
+                .cases
+                .iter()
+                .filter(|(cid, _)| !linked_case_ids.contains(cid.0.as_str()))
+                .cloned()
+                .collect();
+
+            let clients = all_clients
+                .into_iter()
+                .map(|(client_id, display_name)| GlobalClientItem {
+                    client_id,
+                    display_name,
+                })
+                .collect();
+
+            return GlobalSearchView {
+                query: String::new(),
+                docket_today,
+                matters,
+                standalone_cases,
+                clients,
+                office_hits: Vec::new(),
+                conflict_mentions: Vec::new(),
+            };
+        }
+
+        let q_lower = trimmed.to_ascii_lowercase();
+        let mut office_hits: Vec<OfficeSearchHit> = Vec::new();
+        let mut seen: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
+
+        if let Some(office) = self.office.as_ref() {
+            let mut try_queries = vec![trimmed.to_owned()];
+            let prefix_q = live_office_prefix_query(trimmed);
+            if prefix_q != trimmed {
+                try_queries.push(prefix_q);
+            }
+            for candidate in try_queries {
+                if let Ok(hits) = office.store().search(&candidate, limit) {
+                    for hit in hits {
+                        // Omit office notes from global search per design.
+                        if hit.kind == "note" {
+                            continue;
+                        }
+                        if seen.insert((hit.kind.clone(), hit.subject_id.clone())) {
+                            office_hits.push(hit);
+                            if office_hits.len() >= cap {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if office_hits.len() >= cap {
+                    break;
+                }
+            }
+        }
+
+        // Substring fallback for partial words, court numbers, and linked case names.
+        let case_names_by_id: std::collections::HashMap<&str, &str> = self
+            .cases
+            .iter()
+            .map(|(id, name)| (id.0.as_str(), name.as_str()))
+            .collect();
+        for m in &all_matters {
+            if office_hits.len() >= cap {
+                break;
+            }
+            let linked_name = m
+                .evidence_case_id
+                .as_deref()
+                .and_then(|cid| case_names_by_id.get(cid).copied())
+                .unwrap_or("");
+            let matches = m.client.to_ascii_lowercase().contains(&q_lower)
+                || m.caption.to_ascii_lowercase().contains(&q_lower)
+                || m.court_number
+                    .as_deref()
+                    .is_some_and(|n| n.to_ascii_lowercase().contains(&q_lower))
+                || m.charge_summary
+                    .as_deref()
+                    .is_some_and(|c| c.to_ascii_lowercase().contains(&q_lower))
+                || linked_name.to_ascii_lowercase().contains(&q_lower);
+            if matches && seen.insert(("matter".to_owned(), m.id.clone())) {
+                let excerpt = match (&m.court_number, &m.charge_summary) {
+                    (Some(num), Some(ch)) => format!("{num} · {ch}"),
+                    (Some(num), None) => num.clone(),
+                    (None, Some(ch)) => ch.clone(),
+                    (None, None) => m.status.clone(),
+                };
+                office_hits.push(OfficeSearchHit {
+                    kind: "matter".to_owned(),
+                    subject_id: m.id.clone(),
+                    title: m.caption.clone(),
+                    excerpt,
+                    client: Some(m.client.clone()),
+                });
+            }
+        }
+        for (client_id, display_name) in &all_clients {
+            if office_hits.len() >= cap {
+                break;
+            }
+            if display_name.to_ascii_lowercase().contains(&q_lower)
+                && seen.insert(("client".to_owned(), client_id.clone()))
+            {
+                office_hits.push(OfficeSearchHit {
+                    kind: "client".to_owned(),
+                    subject_id: client_id.clone(),
+                    title: display_name.clone(),
+                    excerpt: "Client".to_owned(),
+                    client: None,
+                });
+            }
+        }
+
+        let standalone_cases = self
+            .cases
+            .iter()
+            .filter(|(cid, name)| {
+                !linked_case_ids.contains(cid.0.as_str())
+                    && name.to_ascii_lowercase().contains(&q_lower)
+            })
+            .take(cap)
+            .cloned()
+            .collect();
+
+        let conflict_mentions = self
+            .store
+            .cross_case_entity_matches(trimmed, limit)
+            .unwrap_or_default();
+
+        GlobalSearchView {
+            query: trimmed.to_owned(),
+            docket_today: Vec::new(),
+            matters: Vec::new(),
+            standalone_cases,
+            clients: Vec::new(),
+            office_hits,
+            conflict_mentions,
+        }
+    }
+
+    /// **Current Case** search view for the top-bar search dropdown.
+    ///
+    /// - When `query` is blank, returns a quick-jump index for the open case:
+    ///   discovery files/sources, people/entities, open deadlines, and privileged
+    ///   issues.
+    /// - When `query` is non-empty, searches all text-based content in the case:
+    ///   discovery passages (FTS5), discovery sources, people/entities, client
+    ///   sheet fields & case log notes, deadlines, charges/elements, timeline
+    ///   events, propositions, and privileged issues.
+    pub fn case_search_view(
+        &self,
+        matter_id: Option<&str>,
+        case_id: Option<&CaseId>,
+        query: &str,
+        limit: u32,
+    ) -> CaseSearchView {
+        let trimmed = query.trim();
+        let q_lower = trimmed.to_ascii_lowercase();
+        let cap = limit as usize;
+
+        let sheet = matter_id.and_then(|mid| self.client_sheet_for_matter(mid).ok());
+        let resolved_case_id: Option<CaseId> = case_id.cloned().or_else(|| {
+            matter_id.and_then(|mid| {
+                self.office
+                    .as_ref()
+                    .and_then(|office| office.store().matter_profile(mid).ok())
+                    .and_then(|profile| profile.evidence_case_id)
+                    .map(CaseId)
+                    .filter(|cid| self.cases.iter().any(|(known, _)| known == cid))
+            })
+        });
+
+        let mut passages = Vec::new();
+        let mut sources = Vec::new();
+        let mut entities = Vec::new();
+        let mut sheet_items = Vec::new();
+        let mut deadlines = Vec::new();
+        let mut analysis = Vec::new();
+
+        if let Some(cid) = resolved_case_id.as_ref() {
+            // Discovery sources.
+            if let Ok(all_sources) = self.store.enrichment_sources(cid) {
+                for src in all_sources {
+                    let matches = trimmed.is_empty()
+                        || src.name.to_ascii_lowercase().contains(&q_lower)
+                        || src.kind.to_ascii_lowercase().contains(&q_lower)
+                        || src
+                            .profile_role
+                            .as_deref()
+                            .is_some_and(|r| r.to_ascii_lowercase().contains(&q_lower));
+                    if matches {
+                        let subtitle = match src.profile_role.as_deref() {
+                            Some(role) => {
+                                format!("{} · {} · {} passages", src.kind, role, src.passages)
+                            }
+                            None => format!("{} · {} passages", src.kind, src.passages),
+                        };
+                        sources.push(CaseSearchItem {
+                            kind: CaseSearchItemKind::Source {
+                                source_id: src.source_id,
+                                modality: src.kind,
+                                passages: src.passages,
+                            },
+                            title: src.name,
+                            subtitle,
+                        });
+                        if sources.len() >= cap {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // People / entities in the case.
+            if let Ok(all_entities) = self.store.entity_candidates(cid, "", 200) {
+                for ent in all_entities {
+                    let matches = trimmed.is_empty()
+                        || ent.display_name.to_ascii_lowercase().contains(&q_lower)
+                        || ent.kind.to_ascii_lowercase().contains(&q_lower)
+                        || ent
+                            .notes
+                            .as_deref()
+                            .is_some_and(|n| n.to_ascii_lowercase().contains(&q_lower));
+                    if matches {
+                        let subtitle = match ent.notes.as_deref() {
+                            Some(n) if !n.trim().is_empty() => format!("{} · {n}", ent.kind),
+                            _ => ent.kind.clone(),
+                        };
+                        entities.push(CaseSearchItem {
+                            kind: CaseSearchItemKind::Entity {
+                                entity_id: ent.id,
+                                kind: ent.kind,
+                                display_name: ent.display_name.clone(),
+                            },
+                            title: ent.display_name,
+                            subtitle,
+                        });
+                        if entities.len() >= cap {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // Full-text discovery passages (only when typing).
+            if !trimmed.is_empty() {
+                let hits = self.live_case_passage_search(cid, trimmed, limit);
+                for hit in hits {
+                    let subtitle =
+                        format!("{} @ {} [{}]", hit.source, hit.locator, hit.review_state);
+                    passages.push(CaseSearchItem {
+                        kind: CaseSearchItemKind::Passage {
+                            content_id: hit.id,
+                            source_name: hit.source,
+                            locator: hit.locator,
+                            review_state: hit.review_state,
+                        },
+                        title: hit.excerpt,
+                        subtitle,
+                    });
+                }
+            }
+
+            // Privileged issues (shown in both zero-query quick-jump and query search).
+            if let Ok(issues) = self.store.issue_workspaces(cid) {
+                for issue in issues {
+                    let matches = trimmed.is_empty()
+                        || issue.title.to_ascii_lowercase().contains(&q_lower)
+                        || issue.body.to_ascii_lowercase().contains(&q_lower)
+                        || issue.status.to_ascii_lowercase().contains(&q_lower);
+                    if matches {
+                        let subtitle = if issue.body.trim().is_empty() {
+                            issue.status.clone()
+                        } else {
+                            format!("{} · {}", issue.status, issue.body.trim())
+                        };
+                        analysis.push(CaseSearchItem {
+                            kind: CaseSearchItemKind::PrivilegedIssue,
+                            title: issue.title,
+                            subtitle,
+                        });
+                    }
+                }
+            }
+
+            // Deeper analysis records (charges, timeline, propositions) when typing.
+            if !trimmed.is_empty() {
+                if let Ok(standing) = self.store.case_standing(cid) {
+                    for ch in standing.charges {
+                        let elem_hit = ch
+                            .elements
+                            .iter()
+                            .find(|e| e.element.to_ascii_lowercase().contains(&q_lower));
+                        let charge_hit = ch.charge.to_ascii_lowercase().contains(&q_lower)
+                            || ch
+                                .citation
+                                .as_deref()
+                                .is_some_and(|c| c.to_ascii_lowercase().contains(&q_lower));
+                        if charge_hit || elem_hit.is_some() {
+                            let subtitle = match elem_hit {
+                                Some(el) => format!("Element {}: {}", el.ordinal, el.element),
+                                None => ch.citation.unwrap_or_else(|| ch.posture.clone()),
+                            };
+                            analysis.push(CaseSearchItem {
+                                kind: CaseSearchItemKind::Charge,
+                                title: ch.charge,
+                                subtitle,
+                            });
+                        }
+                    }
+                }
+                if let Ok(timeline) = self.store.contested_timeline(cid) {
+                    for ev in timeline {
+                        let matches = ev.label.to_ascii_lowercase().contains(&q_lower)
+                            || ev
+                                .location
+                                .as_deref()
+                                .is_some_and(|l| l.to_ascii_lowercase().contains(&q_lower))
+                            || ev
+                                .raw_time
+                                .as_deref()
+                                .is_some_and(|t| t.to_ascii_lowercase().contains(&q_lower))
+                            || ev
+                                .proposition
+                                .as_deref()
+                                .is_some_and(|p| p.to_ascii_lowercase().contains(&q_lower));
+                        if matches {
+                            let time = ev
+                                .raw_time
+                                .or(ev.normalized_start)
+                                .unwrap_or_else(|| ev.lane.clone());
+                            let subtitle = match ev.location {
+                                Some(loc) => format!("{time} · {loc}"),
+                                None => time,
+                            };
+                            analysis.push(CaseSearchItem {
+                                kind: CaseSearchItemKind::TimelineEvent,
+                                title: ev.label,
+                                subtitle,
+                            });
+                        }
+                    }
+                }
+                if let Ok(packets) = self.store.proposition_packets(cid) {
+                    for pkt in packets {
+                        if pkt.proposition.to_ascii_lowercase().contains(&q_lower)
+                            || pkt.status.to_ascii_lowercase().contains(&q_lower)
+                        {
+                            analysis.push(CaseSearchItem {
+                                kind: CaseSearchItemKind::Proposition,
+                                title: pkt.proposition,
+                                subtitle: pkt.status,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // Client Sheet: open deadlines (zero-query & query) + notes/fields (query).
+        if let Some(sheet) = sheet {
+            for sm in &sheet.matters {
+                for dl in &sm.matter.deadlines {
+                    let matches = trimmed.is_empty()
+                        || dl.description.to_ascii_lowercase().contains(&q_lower)
+                        || dl.due_date.to_ascii_lowercase().contains(&q_lower)
+                        || dl.origin.to_ascii_lowercase().contains(&q_lower);
+                    if matches {
+                        let cause = sm
+                            .matter
+                            .court_number
+                            .as_deref()
+                            .unwrap_or(&sm.matter.caption);
+                        deadlines.push(CaseSearchItem {
+                            kind: CaseSearchItemKind::Deadline {
+                                due_date: dl.due_date.clone(),
+                                overdue: dl.days_remaining < 0,
+                            },
+                            title: dl.description.clone(),
+                            subtitle: format!("Due {} · {cause}", dl.due_date),
+                        });
+                    }
+                }
+            }
+
+            if !trimmed.is_empty() {
+                for alert in &sheet.client.alerts {
+                    if alert.text.to_ascii_lowercase().contains(&q_lower) {
+                        sheet_items.push(CaseSearchItem {
+                            kind: CaseSearchItemKind::SheetNote {
+                                label: "Alert".to_owned(),
+                            },
+                            title: alert.text.clone(),
+                            subtitle: "Client Alert".to_owned(),
+                        });
+                    }
+                }
+                if let Some(cov) = &sheet.coverage
+                    && cov.body.to_ascii_lowercase().contains(&q_lower)
+                {
+                    sheet_items.push(CaseSearchItem {
+                        kind: CaseSearchItemKind::SheetNote {
+                            label: "Coverage".to_owned(),
+                        },
+                        title: cov.body.clone(),
+                        subtitle: "Disposition / Coverage Note".to_owned(),
+                    });
+                }
+                for (label, text) in [
+                    ("Location", sheet.client.location.as_deref()),
+                    ("Uncharged", sheet.client.uncharged.as_deref()),
+                    ("History", sheet.client.history.as_deref()),
+                    ("Client Notes", sheet.client.notes.as_deref()),
+                ] {
+                    if let Some(val) = text
+                        && val.to_ascii_lowercase().contains(&q_lower)
+                    {
+                        sheet_items.push(CaseSearchItem {
+                            kind: CaseSearchItemKind::SheetNote {
+                                label: label.to_owned(),
+                            },
+                            title: val.to_owned(),
+                            subtitle: format!("Client Sheet · {label}"),
+                        });
+                    }
+                }
+                for sm in &sheet.matters {
+                    let cause = sm
+                        .matter
+                        .court_number
+                        .as_deref()
+                        .unwrap_or(&sm.matter.caption);
+                    for (field, val) in [
+                        ("Facts", sm.matter.facts_summary.as_deref()),
+                        ("Offer", sm.matter.offer_summary.as_deref()),
+                        ("Bond", sm.matter.bond.as_deref()),
+                        ("Charges", sm.matter.charge_summary.as_deref()),
+                        ("Disposition", sm.matter.disposition.as_deref()),
+                    ] {
+                        if let Some(text) = val
+                            && text.to_ascii_lowercase().contains(&q_lower)
+                        {
+                            sheet_items.push(CaseSearchItem {
+                                kind: CaseSearchItemKind::SheetNote {
+                                    label: field.to_owned(),
+                                },
+                                title: text.to_owned(),
+                                subtitle: format!("{cause} · {field}"),
+                            });
+                        }
+                    }
+                }
+                for entry in &sheet.log {
+                    if entry.body.to_ascii_lowercase().contains(&q_lower)
+                        || entry.label.to_ascii_lowercase().contains(&q_lower)
+                        || entry.date.to_ascii_lowercase().contains(&q_lower)
+                    {
+                        sheet_items.push(CaseSearchItem {
+                            kind: CaseSearchItemKind::SheetNote {
+                                label: entry.label.clone(),
+                            },
+                            title: entry.body.clone(),
+                            subtitle: format!("{} · {}", entry.date, entry.label),
+                        });
+                        if sheet_items.len() >= cap {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        analysis.truncate(cap);
+        deadlines.truncate(cap);
+
+        CaseSearchView {
+            query: trimmed.to_owned(),
+            passages,
+            sources,
+            entities,
+            sheet_items,
+            deadlines,
+            analysis,
+        }
+    }
+
+    /// Runs live FTS5 passage search inside one case, supporting prefix typing
+    /// and graceful fallback when a user is mid-way through punctuation/quotes.
+    fn live_case_passage_search(
+        &self,
+        case_id: &CaseId,
+        query: &str,
+        limit: u32,
+    ) -> Vec<SearchHit> {
+        let prefix_q = live_evidence_fts_query(query);
+        if !prefix_q.is_empty()
+            && let Ok(hits) = self.store.search(case_id, &prefix_q, limit)
+            && !hits.is_empty()
+        {
+            return hits;
+        }
+        if let Ok(hits) = self.store.search(case_id, query, limit) {
+            return hits;
+        }
+        let safe = live_evidence_safe_fallback(query);
+        if !safe.is_empty()
+            && let Ok(hits) = self.store.search(case_id, &safe, limit)
+        {
+            return hits;
+        }
+        Vec::new()
+    }
+
     // ----- structured evidence read models & typed non-JSON writes ----------
 
     /// Structured overview of the selected case.
@@ -2384,6 +2989,32 @@ impl Workspace {
     /// Structured full-text search hits in the selected case.
     pub fn search_hits(&self, query: &str, limit: u32) -> GuiResult<Vec<SearchHit>> {
         Ok(self.store.search(self.active_case_id()?, query, limit)?)
+    }
+
+    /// Prefix-friendly, syntax-tolerant full-text search hits in the selected
+    /// case for live UI syncing.
+    pub fn live_search_hits(&self, query: &str, limit: u32) -> Vec<SearchHit> {
+        let Ok(case_id) = self.active_case_id() else {
+            return Vec::new();
+        };
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        self.live_case_passage_search(case_id, trimmed, limit)
+    }
+
+    /// Finds the office matter linked to an evidence case, if one exists.
+    pub fn matter_id_for_case(&self, case_id: &CaseId) -> Option<String> {
+        self.office
+            .as_ref()
+            .and_then(|office| office.store().matters().ok())
+            .and_then(|matters| {
+                matters
+                    .into_iter()
+                    .find(|m| m.evidence_case_id.as_deref() == Some(case_id.0.as_str()))
+                    .map(|m| m.id)
+            })
     }
 
     /// Structured privileged issue workspaces of the selected case.
@@ -3274,6 +3905,198 @@ pub struct GlobalSearchResults {
     pub conflict_mentions: Vec<CrossCaseEntityMatch>,
 }
 
+/// One row from today's docket pinned at the top of the global search directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GlobalDocketItem {
+    /// First matter covered by this setting, when present.
+    pub matter_id: Option<String>,
+    /// Owning client identifier.
+    pub client_id: String,
+    /// Client display name.
+    pub client_name: String,
+    /// Compact time, setting type, and cause summary.
+    pub subtitle: String,
+}
+
+/// One office matter shown in the global search directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GlobalMatterItem {
+    /// Office matter identifier.
+    pub matter_id: String,
+    /// Client display name.
+    pub client_name: String,
+    /// Matter caption.
+    pub caption: String,
+    /// Court/docket number, when assigned.
+    pub court_number: Option<String>,
+    /// Short charge summary, when recorded.
+    pub charge_summary: Option<String>,
+    /// Linked evidence case identifier, when present.
+    pub evidence_case_id: Option<String>,
+}
+
+/// One client shown in the global search directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GlobalClientItem {
+    /// Client identifier.
+    pub client_id: String,
+    /// Client display name.
+    pub display_name: String,
+}
+
+/// Global **All Cases & Names** search/directory payload for the top-bar dropdown.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct GlobalSearchView {
+    /// Trimmed query string (empty in zero-query directory mode).
+    pub query: String,
+    /// Today's docket appearances pinned at the top in zero-query mode.
+    pub docket_today: Vec<GlobalDocketItem>,
+    /// All office matters in zero-query mode.
+    pub matters: Vec<GlobalMatterItem>,
+    /// Unlinked standalone evidence cases (matching query, or all in zero-query mode).
+    pub standalone_cases: Vec<(CaseId, String)>,
+    /// All clients in zero-query mode.
+    pub clients: Vec<GlobalClientItem>,
+    /// Matching office matters and clients (office notes excluded) when typing.
+    pub office_hits: Vec<OfficeSearchHit>,
+    /// Conservative cross-case entity mentions across evidence cases (never merged).
+    pub conflict_mentions: Vec<CrossCaseEntityMatch>,
+}
+
+/// Classification and navigation payload for one **Current Case** search result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum CaseSearchItemKind {
+    /// An imported discovery file / source in the open case.
+    Source {
+        /// Immutable source identifier.
+        source_id: String,
+        /// Source modality (`document`, `audio`, `video`).
+        modality: String,
+        /// Number of non-rejected passages extracted.
+        passages: u32,
+    },
+    /// One full-text passage match inside the open case's discovery.
+    Passage {
+        /// Matching content identifier.
+        content_id: String,
+        /// Owning source display name.
+        source_name: String,
+        /// Exact source locator (page, timestamp, etc.).
+        locator: String,
+        /// Human review state.
+        review_state: String,
+    },
+    /// A person or entity known in the open case.
+    Entity {
+        /// Entity identifier.
+        entity_id: String,
+        /// Entity kind (`person`, `organization`, `location`, etc.).
+        kind: String,
+        /// Name as shown in the case.
+        display_name: String,
+    },
+    /// A Client Sheet field, alert, coverage note, or case log entry.
+    SheetNote {
+        /// Short label for the section or log entry kind.
+        label: String,
+    },
+    /// An open deadline on this client's matter(s).
+    Deadline {
+        /// Due date in `YYYY-MM-DD`.
+        due_date: String,
+        /// Whether the due date is already past.
+        overdue: bool,
+    },
+    /// A charge or statutory element match (Analysis -> Standing & Gaps).
+    Charge,
+    /// A timeline event match (Analysis -> Timeline).
+    TimelineEvent,
+    /// A proposition packet match (Analysis -> Charges & Packets).
+    Proposition,
+    /// A privileged advocacy issue match (Analysis -> Privileged Issues).
+    PrivilegedIssue,
+}
+
+/// One row inside the **Current Case** search dropdown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CaseSearchItem {
+    /// Category and navigation metadata.
+    pub kind: CaseSearchItemKind,
+    /// Primary display text.
+    pub title: String,
+    /// Secondary context line (source/locator, date, status, etc.).
+    pub subtitle: String,
+}
+
+/// Structured **Current Case** search/quick-jump payload for the top-bar dropdown.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct CaseSearchView {
+    /// Trimmed query string (empty in zero-query quick-jump mode).
+    pub query: String,
+    /// Matching full-text discovery passages (populated when typing).
+    pub passages: Vec<CaseSearchItem>,
+    /// Matching (or all, in zero-query mode) discovery sources.
+    pub sources: Vec<CaseSearchItem>,
+    /// Matching (or all, in zero-query mode) people/entities in the case.
+    pub entities: Vec<CaseSearchItem>,
+    /// Matching Client Sheet fields and case log entries (populated when typing).
+    pub sheet_items: Vec<CaseSearchItem>,
+    /// Matching (or open, in zero-query mode) deadlines.
+    pub deadlines: Vec<CaseSearchItem>,
+    /// Matching analysis items (privileged issues in zero-query; charges, timeline, propositions, issues when typing).
+    pub analysis: Vec<CaseSearchItem>,
+}
+
+/// Turns plain words into prefix terms for live office FTS5 lookup while
+/// leaving explicit boolean/phrase queries untouched.
+fn live_office_prefix_query(raw: &str) -> String {
+    if raw.contains('"') || raw.contains('*') {
+        return raw.to_owned();
+    }
+    let mut parts = Vec::new();
+    for token in raw.split_whitespace() {
+        if matches!(token, "AND" | "OR" | "NOT") {
+            return raw.to_owned();
+        }
+        let clean = token.trim_matches('"');
+        if !clean.is_empty() {
+            parts.push(format!("{clean}*"));
+        }
+    }
+    parts.join(" ")
+}
+
+/// Builds a prefix-friendly SQLite FTS5 query for live typing inside a case.
+fn live_evidence_fts_query(raw: &str) -> String {
+    if raw.contains('"') || raw.contains('*') {
+        return raw.to_owned();
+    }
+    let mut terms = Vec::new();
+    for token in raw.split_whitespace() {
+        if matches!(token, "AND" | "OR" | "NOT") {
+            return raw.to_owned();
+        }
+        let clean: String = token
+            .chars()
+            .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '\'')
+            .collect();
+        if !clean.is_empty() {
+            terms.push(format!("\"{clean}\"*"));
+        }
+    }
+    terms.join(" ")
+}
+
+/// Strips FTS punctuation as a safe fallback when a user is mid-way through
+/// typing quotes or special characters.
+fn live_evidence_safe_fallback(raw: &str) -> String {
+    raw.split(|c: char| !c.is_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .map(|tok| format!("\"{tok}\"*"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// How far ahead the Court pane looks for what is owed.
 ///
 /// A fortnight: far enough that a continuance set for next week is already
@@ -3484,11 +4307,11 @@ pub struct ParsedLogLine {
 
 /// Reads the date and code a defender leads a log line with.
 ///
-/// The habit this follows is `9/3 APT: Met with client at jail.` â€” a date, a
+/// The habit this follows is `9/3 APT: Met with client at jail.` — a date, a
 /// code ending in a colon, then the entry. Both are optional and nothing is
 /// guessed from the prose: a code counts only with its colon, so a line that
 /// begins "Client called" is not mistaken for one. A date with no year is this
-/// year's, unless that day has not come yet, in which case it was last year's â€”
+/// year's, unless that day has not come yet, in which case it was last year's —
 /// a log records what happened.
 ///
 /// A code that is only the name of the kind (`court:`, `client:`) is dropped
@@ -3612,11 +4435,11 @@ pub enum CourtView {
 
 /// One docket row, reduced to what a grid paints.
 ///
-/// One row is one setting, however many matters it covers â€” the whole reason
+/// One row is one setting, however many matters it covers — the whole reason
 /// the office layer models a setting separately from a matter.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DocketGridRow {
-    /// When it is called, or `â€”` when the docket gives no time.
+    /// When it is called, or `—` when the docket gives no time.
     pub time: String,
     /// What the setting is for.
     pub what_for: String,
@@ -3675,10 +4498,10 @@ impl DocketGridRow {
             .clone()
             .unwrap_or_else(|| "not recorded".to_owned());
         let posture = row.posture_line();
-        let open_work = format!("{} owed Â· {} notes", entry.open_deadlines, entry.notes);
-        let time = entry.time.clone().unwrap_or_else(|| "â€”".to_owned());
+        let open_work = format!("{} owed · {} notes", entry.open_deadlines, entry.notes);
+        let time = entry.time.clone().unwrap_or_else(|| "—".to_owned());
         let court = match (&entry.court, &entry.room) {
-            (Some(court), Some(room)) => format!("{court} Â· {room}"),
+            (Some(court), Some(room)) => format!("{court} · {room}"),
             (Some(court), None) => court.clone(),
             (None, _) => "not recorded".to_owned(),
         };
@@ -3699,7 +4522,7 @@ impl DocketGridRow {
             last_contact,
             posture,
             open_work,
-            alerts: entry.alerts.join(" Â· "),
+            alerts: entry.alerts.join(" · "),
             copy_text,
         }
     }
@@ -3739,7 +4562,7 @@ impl DeadlineGridRow {
             .unwrap_or_else(|| row.matter.clone());
         Self {
             copy_text: format!(
-                "{} {matter} {} â€” {} ({})",
+                "{} {matter} {} — {} ({})",
                 row.due_date,
                 row.client,
                 row.description,
@@ -3801,7 +4624,7 @@ fn joined(values: impl Iterator<Item = String>) -> String {
     if collected.is_empty() {
         "not recorded".to_owned()
     } else {
-        collected.join(" Â· ")
+        collected.join(" · ")
     }
 }
 
@@ -4297,7 +5120,7 @@ fn json(value: &impl Serialize) -> GuiResult<String> {
 }
 
 /// Renders one read model as indented text a reader can scan, rather than as
-/// serialized JSON. The machine contract is unchanged â€” the CLI and the saved
+/// serialized JSON. The machine contract is unchanged — the CLI and the saved
 /// export files still speak JSON; this is only how a screen presents it.
 fn formatted(value: &impl Serialize) -> GuiResult<String> {
     Ok(readable_text(&serde_json::to_value(value)?))
@@ -4308,7 +5131,7 @@ fn formatted(value: &impl Serialize) -> GuiResult<String> {
 /// Keys become sentence-cased labels; values are kept verbatim, because they
 /// are the stable database vocabulary and a reader may quote them back into a
 /// review decision. Lists render as bullets, nested records indent, and an
-/// empty or null slot says `none` rather than disappearing â€” an absent value
+/// empty or null slot says `none` rather than disappearing — an absent value
 /// is information in this workspace.
 pub fn readable_text(value: &serde_json::Value) -> String {
     let mut output = String::new();
@@ -4431,7 +5254,7 @@ fn collation_text(index: &CollationIndex) -> String {
     for source in &index.source_coverage {
         let _ = writeln!(
             output,
-            "- {} [{}] â€” {} passages; raw {}, created {}, asserted {}, normalized-date {}, location {}",
+            "- {} [{}] — {} passages; raw {}, created {}, asserted {}, normalized-date {}, location {}",
             source.source,
             source.source_kind,
             source.passages,
@@ -4445,7 +5268,7 @@ fn collation_text(index: &CollationIndex) -> String {
 
     let _ = writeln!(
         output,
-        "\nSHARED REVIEWED DATE/LOCATION ANCHOR â€” RELATIONSHIP NOT ESTABLISHED"
+        "\nSHARED REVIEWED DATE/LOCATION ANCHOR — RELATIONSHIP NOT ESTABLISHED"
     );
     if index.shared_anchor_unconfirmed.is_empty() {
         let _ = writeln!(output, "- None. No relationship was inferred.");
@@ -4474,7 +5297,7 @@ fn collation_text(index: &CollationIndex) -> String {
     for group in &index.by_date {
         let _ = writeln!(
             output,
-            "{} â€” {} passages across {} original files",
+            "{} — {} passages across {} original files",
             group.normalized_date.as_deref().unwrap_or("unplaced"),
             group.entries.len(),
             group.distinct_originals
@@ -4488,7 +5311,7 @@ fn collation_text(index: &CollationIndex) -> String {
     for group in &index.by_location {
         let _ = writeln!(
             output,
-            "- {} â€” {} passages across {} original files",
+            "- {} — {} passages across {} original files",
             group.location.as_deref().unwrap_or("unplaced"),
             group.entries.len(),
             group.distinct_originals
@@ -4519,7 +5342,7 @@ fn time_labels(entry: &CollationEntry) -> Vec<String> {
         let interval = entry
             .normalized_end
             .as_deref()
-            .map_or_else(|| start.to_owned(), |end| format!("{start} â€“ {end}"));
+            .map_or_else(|| start.to_owned(), |end| format!("{start} – {end}"));
         labels.push(format!("Normalized case time: {interval}"));
         labels.push(format!(
             "Alignment: {}",
@@ -4791,7 +5614,7 @@ fn packets_text(packets: &[PropositionPacket]) -> String {
         let _ = writeln!(output, "  status: {}", packet.status);
         let _ = writeln!(output, "  {}", packet.count);
         for section in &packet.sections {
-            let _ = writeln!(output, "\r\n  {} â€” {}", section.title, section.count);
+            let _ = writeln!(output, "\r\n  {} — {}", section.title, section.count);
             for item in &section.items {
                 let _ = writeln!(
                     output,
@@ -4806,7 +5629,7 @@ fn packets_text(packets: &[PropositionPacket]) -> String {
                     .unwrap_or("stance not entered");
                 let _ = writeln!(
                     output,
-                    "      {form} Â· {stance} Â· passage {} Â· link {}",
+                    "      {form} · {stance} · passage {} · link {}",
                     item.interpretation_state, item.relation_state
                 );
             }
@@ -4821,7 +5644,7 @@ fn packets_text(packets: &[PropositionPacket]) -> String {
 
 fn digest_text(digest: &CaseDigest) -> String {
     let mut output = String::new();
-    let _ = writeln!(output, "{} â€” {}", digest.case_name, digest.audience);
+    let _ = writeln!(output, "{} — {}", digest.case_name, digest.audience);
     let _ = writeln!(
         output,
         "{} typed sentence(s) withheld for missing or unreviewed slots.",
@@ -4969,7 +5792,7 @@ mod tests {
             .find(|row| row.client == "Alex Rivera")
             .expect("the client called on three related matters");
         assert_eq!(
-            consolidated.matters.matches(" Â· ").count(),
+            consolidated.matters.matches(" · ").count(),
             2,
             "three court numbers on one row: {}",
             consolidated.matters
@@ -5339,7 +6162,7 @@ mod tests {
             .find(|row| row.time.contains("09:00") && row.client.contains("Rivera"))
             .expect("the setting is one docket row");
         assert!(
-            row.matters.contains("Â·") || row.matters.contains("CR-"),
+            row.matters.contains("·") || row.matters.contains("CR-"),
             "{}",
             row.matters
         );

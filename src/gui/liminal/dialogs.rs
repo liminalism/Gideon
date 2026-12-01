@@ -13,8 +13,8 @@ use office_core::{
 };
 
 use crate::gui::{
-    ClientDraft, CourtDetailView, CourtOutcomeDraft, DeadlineDraft, EvidenceLink,
-    GlobalSearchResults, MatterDraft, NoteDraft, SettingDraft, SheetField, Workspace,
+    ClientDraft, CourtDetailView, CourtOutcomeDraft, DeadlineDraft, EvidenceLink, MatterDraft,
+    NoteDraft, SettingDraft, SheetField, Workspace,
 };
 use crate::{
     AcousticEventCandidateRow, AcousticReadiness, AdvocacyKind, CaptionCandidateRow,
@@ -35,12 +35,6 @@ pub enum ModalAction {
     Toast(String),
     /// Jump straight to an office matter workspace.
     OpenMatter(String),
-    /// Jump straight to a client's first matter (or caseload filter).
-    OpenClient(String),
-    /// Jump straight to an evidence case in Discovery.
-    OpenEvidenceCase(CaseId),
-    /// Trigger one of the quick commands from `Ctrl+K`.
-    RunCommand(QuickCommand),
     /// Open native file picker to add files into the media importer.
     PickDiscoveryFiles,
     /// Open native folder picker to add a folder into the media importer.
@@ -62,47 +56,6 @@ pub enum ModalAction {
     WakeWithToast(String),
 }
 
-/// Quick actions reachable from the `Ctrl+K` command palette.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QuickCommand {
-    /// Open New Client modal.
-    NewClient,
-    /// Open New Matter modal.
-    NewMatter,
-    /// Open New Court Setting modal.
-    NewSetting,
-    /// Open New Deadline modal.
-    NewDeadline,
-    /// Switch the active user identity.
-    SwitchUser,
-    /// Open file picker to add discovery to the active case.
-    AddDiscoveryFiles,
-    /// Open folder picker to add discovery to the active case.
-    AddDiscoveryFolder,
-    /// Run deterministic tensions-and-gaps collation on the active case.
-    RunSuggestions,
-    /// Open modular Deep Analysis / Overnight passes modal.
-    DeepAnalysis,
-    /// Open GPU OCR & hardware setup status dialog.
-    HardwareSetup,
-    /// Seed demonstration office caseload and demo cases.
-    SeedDemo,
-}
-
-const QUICK_COMMANDS: [(&str, QuickCommand); 11] = [
-    ("Import Media Files...", QuickCommand::AddDiscoveryFiles),
-    ("Import Media Folder...", QuickCommand::AddDiscoveryFolder),
-    ("Deep Analysis / Audio Sync...", QuickCommand::DeepAnalysis),
-    ("Setup & Hardware...", QuickCommand::HardwareSetup),
-    ("New Client", QuickCommand::NewClient),
-    ("New Matter", QuickCommand::NewMatter),
-    ("New Court Setting", QuickCommand::NewSetting),
-    ("New Deadline", QuickCommand::NewDeadline),
-    ("Switch Acting User", QuickCommand::SwitchUser),
-    ("Find Tensions & Gaps", QuickCommand::RunSuggestions),
-    ("Load Demo Caseload", QuickCommand::SeedDemo),
-];
-
 /// Modal controller owned by the root screen.
 pub struct ModalHost {
     overlay: Overlay,
@@ -112,12 +65,6 @@ pub struct ModalHost {
 }
 
 enum ActiveModal {
-    CommandPalette {
-        query: TextFieldState,
-        last_query: String,
-        results: GlobalSearchResults,
-        scroll: ScrollState,
-    },
     SwitchUser {
         users: Vec<(String, String, String)>,
         name: TextFieldState,
@@ -344,24 +291,6 @@ impl ModalHost {
         self.overlay.handle_input(input, bounds, scale);
     }
 
-    /// Opens the `Ctrl+K` Global Office & Conflict Search Palette.
-    pub fn open_command_palette(&mut self, workspace: &Workspace) {
-        let results = workspace
-            .office_search("", 20)
-            .unwrap_or(GlobalSearchResults {
-                office_hits: Vec::new(),
-                conflict_mentions: Vec::new(),
-            });
-        self.active = Some(ActiveModal::CommandPalette {
-            query: TextFieldState::new(),
-            last_query: String::new(),
-            results,
-            scroll: ScrollState::default(),
-        });
-        self.error = None;
-        self.overlay.open_dialog((640, 480));
-    }
-
     /// Opens the Acting User switcher.
     pub fn open_switch_user(&mut self, workspace: &Workspace) {
         self.open_user_prompt(workspace, false);
@@ -388,7 +317,7 @@ impl ModalHost {
         self.error = None;
         self.focused_once = false;
         self.overlay
-            .open_dialog((460, if first_run { 240 } else { 340 }));
+            .open_dialog((560, if first_run { 290 } else { 390 }));
     }
 
     /// Opens the `Tools -> Setup & Hardware` dialog for GPU OCR status and compilation.
@@ -825,7 +754,6 @@ impl ModalHost {
             return ModalAction::None;
         }
         let title = match self.active.as_ref() {
-            Some(ActiveModal::CommandPalette { .. }) => "Search  (Ctrl+K)",
             Some(ActiveModal::SwitchUser {
                 first_run: true, ..
             }) => "Welcome to Gideon",
@@ -878,159 +806,6 @@ impl ModalHost {
             };
 
             match modal {
-                ActiveModal::CommandPalette {
-                    query,
-                    last_query,
-                    results,
-                    scroll,
-                } => {
-                    enum PaletteRow {
-                        Office(usize),
-                        Conflict(usize),
-                        Command(usize),
-                    }
-                    let rows = vstack(inner, gap, &[Length::Px(ui.px(30)), Length::FILL]);
-                    let enter_pressed = ui.input.keys().contains(&KeyInput::Enter);
-                    claim_initial_focus(ui, rows[0]);
-                    ui.text_field(
-                        query,
-                        rows[0],
-                        "Client, docket #, phone, or action...",
-                        false,
-                        false,
-                    );
-                    if query.text() != last_query.as_str() {
-                        query.text().clone_into(last_query);
-                        *results = workspace
-                            .office_search(last_query, 20)
-                            .unwrap_or(GlobalSearchResults {
-                                office_hits: Vec::new(),
-                                conflict_mentions: Vec::new(),
-                            });
-                    }
-
-                    // Build combined list of rows.
-                    let q_lower = query.text().trim().to_ascii_lowercase();
-                    let matching_cmds: Vec<(&str, QuickCommand)> = QUICK_COMMANDS
-                        .iter()
-                        .copied()
-                        .filter(|(label, _)| {
-                            q_lower.is_empty() || label.to_ascii_lowercase().contains(&q_lower)
-                        })
-                        .collect();
-
-                    let mut items = Vec::new();
-                    for i in 0..results.office_hits.len() {
-                        items.push(PaletteRow::Office(i));
-                    }
-                    for i in 0..results.conflict_mentions.len() {
-                        items.push(PaletteRow::Conflict(i));
-                    }
-                    for i in 0..matching_cmds.len() {
-                        items.push(PaletteRow::Command(i));
-                    }
-
-                    let row_h = ui.px(30);
-                    let heights = vec![row_h; items.len()];
-                    let mut picked: Option<usize> = None;
-                    ui.scroll_list(scroll, rows[1], &heights, |ui, idx, rect| {
-                        let hovered = ui.input.hovering(rect);
-                        if hovered {
-                            ui.painter.fill_rect(rect, palette::HOVER);
-                        }
-                        if ui.input.take_click(rect) {
-                            picked = Some(idx);
-                        }
-                        let cols = hstack(
-                            rect.inset(ui.px(3)),
-                            ui.px(6),
-                            &[Length::Px(ui.px(110)), Length::FILL],
-                        );
-                        match items[idx] {
-                            PaletteRow::Office(i) => {
-                                let hit = &results.office_hits[i];
-                                theme::status_badge(
-                                    ui,
-                                    cols[0],
-                                    &theme::pretty_enum(&hit.kind),
-                                    BadgeTone::Neutral,
-                                );
-                                let text = match &hit.client {
-                                    Some(c) => format!("{} - {} ({c})", hit.title, hit.excerpt),
-                                    None => format!("{} - {}", hit.title, hit.excerpt),
-                                };
-                                ui.desktop_label(
-                                    cols[1],
-                                    &theme::truncate_chars(&text, 76),
-                                    palette::INK,
-                                    Align::Left,
-                                );
-                            }
-                            PaletteRow::Conflict(i) => {
-                                let hit = &results.conflict_mentions[i];
-                                theme::status_badge(ui, cols[0], "CONFLICT HINT", BadgeTone::Warn);
-                                let role = if hit.is_client { "client" } else { &hit.kind };
-                                let text = format!(
-                                    "{} ({role}) in {}",
-                                    hit.display_name, hit.case_name
-                                );
-                                ui.desktop_label(
-                                    cols[1],
-                                    &theme::truncate_chars(&text, 76),
-                                    palette::WARN_TEXT,
-                                    Align::Left,
-                                );
-                            }
-                            PaletteRow::Command(i) => {
-                                theme::status_badge(ui, cols[0], "Action", BadgeTone::Ok);
-                                ui.desktop_label(
-                                    cols[1],
-                                    matching_cmds[i].0,
-                                    palette::INK,
-                                    Align::Left,
-                                );
-                            }
-                        }
-                    });
-
-                    if picked.is_none() && enter_pressed && !items.is_empty() {
-                        picked = Some(0);
-                    }
-
-                    if let Some(idx) = picked {
-                        match items[idx] {
-                            PaletteRow::Office(i) => {
-                                let hit = &results.office_hits[i];
-                                match hit.kind.as_str() {
-                                    "matter" => {
-                                        action = ModalAction::OpenMatter(hit.subject_id.clone());
-                                    }
-                                    "client" => {
-                                        action = ModalAction::OpenClient(hit.subject_id.clone());
-                                    }
-                                    _ => {
-                                        action = ModalAction::Toast(format!(
-                                            "{}: {}",
-                                            hit.kind, hit.title
-                                        ));
-                                    }
-                                }
-                                close_now = true;
-                            }
-                            PaletteRow::Conflict(i) => {
-                                action = ModalAction::OpenEvidenceCase(
-                                    results.conflict_mentions[i].case_id.clone(),
-                                );
-                                close_now = true;
-                            }
-                            PaletteRow::Command(i) => {
-                                action = ModalAction::RunCommand(matching_cmds[i].1);
-                                close_now = true;
-                            }
-                        }
-                    }
-                }
-
                 ActiveModal::SwitchUser {
                     users,
                     name,
@@ -1044,7 +819,8 @@ impl ModalHost {
                         &[
                             Length::FILL,
                             Length::Px(ui.px(28)),
-                            Length::Px(ui.px(28)),
+                            Length::Px(ui.px(18)),
+                            Length::Px(ui.px(66)),
                             Length::Px(ui.px(32)),
                         ],
                     );
@@ -1068,7 +844,7 @@ impl ModalHost {
                             let (_, uname, urole) = &users[i];
                             ui.desktop_label(
                                 rect.inset(ui.px(4)),
-                                &format!("{uname}  ({urole})"),
+                                &format!("{uname}  ({})", theme::pretty_enum(urole)),
                                 palette::INK,
                                 Align::Left,
                             );
@@ -1084,16 +860,30 @@ impl ModalHost {
                     claim_initial_focus(ui, rows[1]);
                     ui.text_field(name, rows[1], "Full name", false, false);
 
-                    let role_row = hstack(rows[2], gap, &[Length::Px(ui.px(70)), Length::FILL]);
-                    ui.desktop_label(role_row[0], "Role", palette::MUTED, Align::Left);
-                    if let Some(i) =
-                        ui.segmented(role_row[1], &USER_ROLES, *role_idx, mono, neutral, 2)
-                    {
-                        *role_idx = i;
+                    ui.desktop_label(rows[2], "Account Role", palette::MUTED, Align::Left);
+                    let role_grid =
+                        vstack(rows[3], ui.px(6), &[Length::Flex(1.0), Length::Flex(1.0)]);
+                    for (row_idx, chunk) in USER_ROLES.chunks(3).enumerate() {
+                        let Some(&row_rect) = role_grid.get(row_idx) else {
+                            break;
+                        };
+                        let cols = hstack(
+                            row_rect,
+                            ui.px(6),
+                            &[Length::Flex(1.0), Length::Flex(1.0), Length::Flex(1.0)],
+                        );
+                        for (col_idx, &role) in chunk.iter().enumerate() {
+                            let idx = row_idx * 3 + col_idx;
+                            let style = if *role_idx == idx { primary } else { neutral };
+                            let label = theme::pretty_enum(role);
+                            if theme::btn(ui, cols[col_idx], &label, body_style, style) {
+                                *role_idx = idx;
+                            }
+                        }
                     }
 
                     let btns = hstack(
-                        rows[3],
+                        rows[4],
                         gap,
                         &[Length::FILL, Length::Px(ui.px(96)), Length::Px(ui.px(110))],
                     );

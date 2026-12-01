@@ -30,6 +30,7 @@ use crate::{
 
 use super::audio_player::{AudioPlayerAction, EmbeddedAudioPlayer, format_ms};
 use super::pdf_viewer::{EmbeddedPdfViewer, PdfViewerAction};
+use super::search_bar::OpenCaseContext;
 use super::theme::{self, BadgeTone, DesktopLabels as _, MONO_FONT, UI_FONT, palette};
 
 /// Actions bubbled from the Matter workspace up to the root shell.
@@ -232,6 +233,157 @@ impl MatterScreen {
     /// Whether the caseload browser (rather than an open matter/case) is shown.
     pub const fn is_caseload_view(&self) -> bool {
         self.selected_matter_id.is_none() && self.standalone_case_id.is_none()
+    }
+
+    /// Returns the currently opened matter/case context for the top-bar search,
+    /// or `None` when viewing the caseload browser.
+    pub fn open_case_context(&self, workspace: &Workspace) -> Option<OpenCaseContext> {
+        if let Some(mid) = self.selected_matter_id.as_deref() {
+            let label = workspace.matter_workspace(mid).map_or_else(
+                |_| "Current Matter".to_owned(),
+                |mv| match mv.matter.court_number.as_deref() {
+                    Some(num) => format!("{} ({num})", mv.client.display_name),
+                    None => mv.client.display_name,
+                },
+            );
+            return Some(OpenCaseContext {
+                matter_id: Some(mid.to_owned()),
+                case_id: None, // Resolved from the matter itself so unlinked matters stay isolated.
+                label,
+            });
+        }
+        if let Some(cid) = self.standalone_case_id.as_ref() {
+            let label = workspace
+                .cases()
+                .iter()
+                .find(|(id, _)| id == cid)
+                .map_or_else(|| "Current Case".to_owned(), |(_, name)| name.clone());
+            return Some(OpenCaseContext {
+                matter_id: None,
+                case_id: Some(cid.clone()),
+                label,
+            });
+        }
+        None
+    }
+
+    /// Opens an evidence case via its linked office matter when one exists, or
+    /// as a standalone evidence case otherwise.
+    pub fn open_case_or_linked_matter(&mut self, workspace: &mut Workspace, case_id: CaseId) {
+        if let Some(mid) = workspace.matter_id_for_case(&case_id) {
+            self.open_matter(workspace, &mid);
+        } else {
+            self.open_evidence_case(workspace, case_id);
+        }
+    }
+
+    /// Jumps straight to one discovery source in `Discovery & Viewer`.
+    pub fn jump_to_source(&mut self, workspace: &Workspace, source_id: &str) {
+        self.active_tab = 1;
+        self.visual_search_mode = false;
+        self.visual_results = None;
+        self.search_results = None;
+        self.selected_source_id = Some(source_id.to_owned());
+        self.selected_content_id = None;
+        self.current_preview = None;
+        self.still_preview_cache = None;
+        self.pdf_viewer.clear();
+        self.audio_player.stop();
+        if let Ok(passages) = workspace.source_passages(source_id)
+            && let Some(first) = passages.first()
+        {
+            self.selected_content_id = Some(first.content_id.clone());
+            self.sync_preview_for_passage(workspace, first);
+        } else if let Ok(sources) = workspace.enrichment_sources()
+            && let Some(src) = sources.iter().find(|s| s.source_id == source_id)
+        {
+            self.sync_preview_for_source(workspace, &src.source_id, &src.kind);
+        }
+    }
+
+    /// Jumps straight to a specific passage in `Discovery & Viewer`, syncing
+    /// both the embedded viewer and the local Discovery hit list.
+    pub fn jump_to_passage(
+        &mut self,
+        workspace: &Workspace,
+        content_id: &str,
+        source_name: &str,
+        query: &str,
+    ) {
+        self.active_tab = 1;
+        self.visual_search_mode = false;
+        self.visual_results = None;
+        self.selected_content_id = Some(content_id.to_owned());
+        if !query.trim().is_empty() {
+            self.search_field.set_text(query.trim());
+            let hits = workspace.live_search_hits(query, 100);
+            self.search_results = (!hits.is_empty()).then_some(hits);
+        }
+        let sources = workspace.enrichment_sources().unwrap_or_default();
+        for src in &sources {
+            if src.name == source_name
+                && let Ok(passages) = workspace.source_passages(&src.source_id)
+                && let Some(found) = passages.into_iter().find(|p| p.content_id == content_id)
+            {
+                self.selected_source_id = Some(src.source_id.clone());
+                self.sync_preview_for_passage(workspace, &found);
+                return;
+            }
+        }
+        // Fallback: scan all sources if the display name was non-unique.
+        for src in &sources {
+            if let Ok(passages) = workspace.source_passages(&src.source_id)
+                && let Some(found) = passages.into_iter().find(|p| p.content_id == content_id)
+            {
+                self.selected_source_id = Some(src.source_id.clone());
+                self.sync_preview_for_passage(workspace, &found);
+                return;
+            }
+        }
+    }
+
+    /// Jumps to `Discovery & Viewer` pre-searched for a person/entity name so
+    /// every passage mentioning them in this case is immediately listed.
+    pub fn jump_to_person_search(&mut self, workspace: &Workspace, name: &str) {
+        self.active_tab = 1;
+        self.visual_search_mode = false;
+        self.visual_results = None;
+        self.search_field.set_text(name.trim());
+        let hits = workspace.live_search_hits(name, 100);
+        let first_hit = hits.first().cloned();
+        self.search_results = Some(hits);
+        if let Some(hit) = first_hit {
+            self.selected_content_id = Some(hit.id.clone());
+            let sources = workspace.enrichment_sources().unwrap_or_default();
+            for src in &sources {
+                if src.name == hit.source
+                    && let Ok(passages) = workspace.source_passages(&src.source_id)
+                    && let Some(found) = passages.into_iter().find(|p| p.content_id == hit.id)
+                {
+                    self.selected_source_id = Some(src.source_id.clone());
+                    self.sync_preview_for_passage(workspace, &found);
+                    break;
+                }
+            }
+        } else {
+            self.selected_content_id = None;
+            self.current_preview = None;
+            self.still_preview_cache = None;
+            self.pdf_viewer.clear();
+            self.audio_player.stop();
+        }
+    }
+
+    /// Jumps to the `Client Sheet` tab of the open matter.
+    pub fn jump_to_client_sheet(&mut self) {
+        self.active_tab = 0;
+    }
+
+    /// Jumps to `Case Analysis` on a specific subtab (`0`=Standing,
+    /// `1`=Timeline, `2`=Charges & Packets, `3`=Privileged Issues).
+    pub fn jump_to_analysis(&mut self, subtab: usize) {
+        self.active_tab = 2;
+        self.analysis_subtab = subtab.min(3);
     }
 
     /// Refreshes discovery state after a drop-folder ingestion.

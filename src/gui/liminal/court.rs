@@ -168,7 +168,12 @@ impl CourtScreen {
                 gap,
                 &[Length::Px(ui.px(24)), Length::Px(ui.px(32)), Length::FILL],
             );
-            ui.desktop_label(empty_rows[0], "No settings.", palette::MUTED, Align::Left);
+            ui.desktop_label(
+                empty_rows[0],
+                "No court settings for this day.",
+                palette::MUTED,
+                Align::Left,
+            );
             if workspace.office_matters().map_or(true, |m| m.is_empty()) {
                 let seed_btn = Rect::new(
                     empty_rows[1].x,

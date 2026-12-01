@@ -24,6 +24,7 @@ pub mod court;
 pub mod dialogs;
 pub mod matter;
 pub mod pdf_viewer;
+pub mod search_bar;
 pub mod sweep;
 pub mod theme;
 
@@ -42,8 +43,9 @@ use crate::gui::Workspace;
 use crate::{DemoFixture, ExportAudience, HardwareStatus, IntakeCoordinator};
 
 use court::{CourtAction, CourtScreen};
-use dialogs::{ModalAction, ModalHost, QuickCommand};
+use dialogs::{ModalAction, ModalHost};
 use matter::{MatterAction, MatterScreen};
+use search_bar::{OpenCaseContext, SearchBar, SearchBarAction};
 use sweep::{SweepAction, SweepView};
 use theme::{DesktopLabels as _, MONO_FONT, UI_FONT, palette};
 
@@ -52,6 +54,18 @@ enum TopScreen {
     Today,
     Cases,
     Deadlines,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolsCommand {
+    NewClient,
+    NewMatter,
+    NewSetting,
+    SwitchUser,
+    AddDiscoveryFiles,
+    AddDiscoveryFolder,
+    HardwareSetup,
+    SeedDemo,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -82,6 +96,7 @@ struct GideonDesktop {
     court: CourtScreen,
     matter: MatterScreen,
     sweep: SweepView,
+    search_bar: SearchBar,
     modals: ModalHost,
     tools_menu: Menu,
     deadlines_scroll: ScrollState,
@@ -142,6 +157,7 @@ impl GideonDesktop {
             court,
             matter: MatterScreen::new(),
             sweep: SweepView::new(),
+            search_bar: SearchBar::new(),
             modals,
             tools_menu: Menu::new(),
             deadlines_scroll: ScrollState::default(),
@@ -282,49 +298,52 @@ impl GideonDesktop {
         false
     }
 
-    fn run_quick_command(&mut self, cmd: QuickCommand) {
+    fn current_open_case_context(&self) -> Option<OpenCaseContext> {
+        if self.sweep.is_active() || self.active_screen == TopScreen::Cases {
+            if let Some(ctx) = self.matter.open_case_context(&self.workspace) {
+                return Some(ctx);
+            }
+            if self.sweep.is_active()
+                && let Some((cid, name)) = self.workspace.active_case()
+            {
+                return Some(OpenCaseContext {
+                    matter_id: None,
+                    case_id: Some(cid.clone()),
+                    label: name.clone(),
+                });
+            }
+        }
+        None
+    }
+
+    fn run_tools_command(&mut self, cmd: ToolsCommand) {
+        self.search_bar.close();
         match cmd {
-            QuickCommand::NewClient => {
+            ToolsCommand::NewClient => {
                 if self.require_user_or_prompt() {
                     self.modals.open_new_client();
                 }
             }
-            QuickCommand::NewMatter => {
+            ToolsCommand::NewMatter => {
                 if self.require_user_or_prompt() {
                     self.modals.open_new_matter(&self.workspace);
                 }
             }
-            QuickCommand::NewSetting => {
+            ToolsCommand::NewSetting => {
                 if self.require_user_or_prompt() {
                     self.modals.open_new_setting(&self.workspace);
                 }
             }
-            QuickCommand::NewDeadline => {
-                if self.require_user_or_prompt() {
-                    self.modals.open_new_deadline(&self.workspace, None);
-                }
-            }
-            QuickCommand::SwitchUser => {
+            ToolsCommand::SwitchUser => {
                 self.modals.open_switch_user(&self.workspace);
             }
-            QuickCommand::AddDiscoveryFiles => {
+            ToolsCommand::AddDiscoveryFiles => {
                 let _ = self.picker_tx.send(PickerRequest::DiscoveryFiles);
             }
-            QuickCommand::AddDiscoveryFolder => {
+            ToolsCommand::AddDiscoveryFolder => {
                 let _ = self.picker_tx.send(PickerRequest::DiscoveryFolder);
             }
-            QuickCommand::RunSuggestions => match self.workspace.suggest_all() {
-                Ok(_) => "Tensions & gaps updated.".clone_into(&mut self.toast),
-                Err(err) => self.toast = err.to_string(),
-            },
-            QuickCommand::DeepAnalysis => {
-                if self.workspace.active_case().is_some() {
-                    self.modals.open_deep_analysis(&self.workspace);
-                } else {
-                    "Open a matter with a linked discovery case first.".clone_into(&mut self.toast);
-                }
-            }
-            QuickCommand::HardwareSetup => {
+            ToolsCommand::HardwareSetup => {
                 if !self.ocr_compile_running {
                     self.hardware = self.workspace.hardware_status();
                 }
@@ -334,13 +353,89 @@ impl GideonDesktop {
                     self.ocr_compile_logs.clone(),
                 );
             }
-            QuickCommand::SeedDemo => {
+            ToolsCommand::SeedDemo => {
                 let _ = self.workspace.seed_office();
                 let _ = self.workspace.seed(DemoFixture::HitAndRun);
                 let _ = self.workspace.seed(DemoFixture::VehicleStop);
                 let _ = self.workspace.auto_select_single_user();
                 let _ = self.workspace.refresh_court();
+                self.search_bar.invalidate();
                 "Demo caseload loaded.".clone_into(&mut self.toast);
+            }
+        }
+    }
+
+    fn handle_search_action(&mut self, action: SearchBarAction) {
+        match action {
+            SearchBarAction::None => {}
+            SearchBarAction::OpenMatter(mid) => {
+                self.sweep.close();
+                self.matter.open_matter(&mut self.workspace, &mid);
+                self.active_screen = TopScreen::Cases;
+            }
+            SearchBarAction::OpenClient(cid) => {
+                self.sweep.close();
+                if let Ok(matters) = self.workspace.office_matters_of_client(&cid)
+                    && let Some((mid, _)) = matters.first()
+                {
+                    self.matter.open_matter(&mut self.workspace, mid);
+                    self.matter.jump_to_client_sheet();
+                } else {
+                    let name = self
+                        .workspace
+                        .client_profile(&cid)
+                        .map_or_else(|_| "Client".to_owned(), |c| c.display_name);
+                    self.toast =
+                        format!("{name} has no matters yet - create one with + New Matter.");
+                }
+                self.active_screen = TopScreen::Cases;
+            }
+            SearchBarAction::OpenEvidenceCase(cid) => {
+                self.sweep.close();
+                self.matter.open_evidence_case(&mut self.workspace, cid);
+                self.active_screen = TopScreen::Cases;
+            }
+            SearchBarAction::OpenCaseWithPersonSearch {
+                case_id,
+                person_name,
+            } => {
+                self.sweep.close();
+                self.matter
+                    .open_case_or_linked_matter(&mut self.workspace, case_id);
+                self.matter
+                    .jump_to_person_search(&self.workspace, &person_name);
+                self.active_screen = TopScreen::Cases;
+            }
+            SearchBarAction::JumpToSource { source_id } => {
+                self.sweep.close();
+                self.matter.jump_to_source(&self.workspace, &source_id);
+                self.active_screen = TopScreen::Cases;
+            }
+            SearchBarAction::JumpToPassage {
+                content_id,
+                source_name,
+                query,
+            } => {
+                self.sweep.close();
+                self.matter
+                    .jump_to_passage(&self.workspace, &content_id, &source_name, &query);
+                self.active_screen = TopScreen::Cases;
+            }
+            SearchBarAction::JumpToCasePerson { display_name } => {
+                self.sweep.close();
+                self.matter
+                    .jump_to_person_search(&self.workspace, &display_name);
+                self.active_screen = TopScreen::Cases;
+            }
+            SearchBarAction::JumpToClientSheet => {
+                self.sweep.close();
+                self.matter.jump_to_client_sheet();
+                self.active_screen = TopScreen::Cases;
+            }
+            SearchBarAction::JumpToAnalysis { subtab } => {
+                self.sweep.close();
+                self.matter.jump_to_analysis(subtab);
+                self.active_screen = TopScreen::Cases;
             }
         }
     }
@@ -475,11 +570,13 @@ impl Screen for GideonDesktop {
             if self.modals.is_open() {
                 self.modals.close();
             } else {
-                self.modals.open_command_palette(&self.workspace);
+                self.tools_menu.close();
+                let open_case = self.current_open_case_context();
+                self.search_bar.toggle_from_shortcut(open_case.as_ref());
             }
             return true;
         }
-        if !self.modals.is_open() && self.sweep.is_active() {
+        if !self.modals.is_open() && !self.search_bar.is_open() && self.sweep.is_active() {
             return self.sweep.handle_key(&mut self.workspace, key, modifiers);
         }
         false
@@ -489,6 +586,9 @@ impl Screen for GideonDesktop {
         let row_h = ctx.scale.px(theme::desktop_theme().row_height);
         self.tools_menu.handle_input(input, bounds, row_h);
         self.modals.handle_input(input, bounds, ctx.scale);
+        if !self.modals.is_open() && !self.tools_menu.is_open() {
+            self.search_bar.before_frame(input, bounds, ctx.scale);
+        }
     }
 
     fn draw(&mut self, ui: &mut Ui<'_>, ctx: &mut Context) {
@@ -555,6 +655,7 @@ impl Screen for GideonDesktop {
         ) {
             screen_idx = i;
             self.sweep.close();
+            self.search_bar.close();
             ctx.reset_focus = true;
             self.active_screen = match screen_idx {
                 0 => {
@@ -569,11 +670,11 @@ impl Screen for GideonDesktop {
             };
         }
 
-        if theme::btn(ui, tcols[1], "Search... (Ctrl+K)", body, neutral) {
-            self.modals.open_command_palette(&self.workspace);
-        }
+        let open_case = self.current_open_case_context();
+        self.search_bar.draw_field(ui, tcols[1], open_case.as_ref());
 
         if theme::btn(ui, tcols[2], "+ Import Media", body, primary) {
+            self.search_bar.close();
             self.modals.open_import_media(&self.workspace, None);
         }
 
@@ -582,10 +683,12 @@ impl Screen for GideonDesktop {
             None => "Acting As".to_owned(),
         };
         if theme::btn(ui, tcols[3], &user_label, body, neutral) {
+            self.search_bar.close();
             self.modals.open_switch_user(&self.workspace);
         }
 
         if theme::btn(ui, tcols[4], "Tools", body, neutral) {
+            self.search_bar.close();
             let w = ui.menu_width(&TOOLS_ITEMS);
             let x = (tcols[4].right() - w).max(bounds.x);
             self.tools_menu
@@ -637,7 +740,7 @@ impl Screen for GideonDesktop {
                             self.modals.open_new_client();
                         }
                     }
-                    CourtAction::SeedDemo => self.run_quick_command(QuickCommand::SeedDemo),
+                    CourtAction::SeedDemo => self.run_tools_command(ToolsCommand::SeedDemo),
                     CourtAction::Toast(msg) => self.toast = msg,
                 },
                 TopScreen::Cases => match self.matter.draw(ui, main_rect, &mut self.workspace) {
@@ -787,40 +890,38 @@ impl Screen for GideonDesktop {
         ui.label_styled(footer[1], db_name, mono, palette::MUTED, Align::Right);
 
         // --- Floating Popups & Modals (drawn last) ---
+        if !self.modals.is_open() && !self.tools_menu.is_open() {
+            let search_action =
+                self.search_bar
+                    .draw_popover(ui, bounds, &self.workspace, open_case.as_ref());
+            self.handle_search_action(search_action);
+        }
+
         if let Some(picked) = self.tools_menu.draw(ui, bounds) {
             match picked {
-                0 => self.run_quick_command(QuickCommand::AddDiscoveryFiles),
-                1 => self.run_quick_command(QuickCommand::AddDiscoveryFolder),
-                2 => self.run_quick_command(QuickCommand::HardwareSetup),
-                3 => self.run_quick_command(QuickCommand::SeedDemo),
-                4 => self.run_quick_command(QuickCommand::NewClient),
-                5 => self.run_quick_command(QuickCommand::NewMatter),
-                6 => self.run_quick_command(QuickCommand::NewSetting),
-                _ => self.run_quick_command(QuickCommand::SwitchUser),
+                0 => self.run_tools_command(ToolsCommand::AddDiscoveryFiles),
+                1 => self.run_tools_command(ToolsCommand::AddDiscoveryFolder),
+                2 => self.run_tools_command(ToolsCommand::HardwareSetup),
+                3 => self.run_tools_command(ToolsCommand::SeedDemo),
+                4 => self.run_tools_command(ToolsCommand::NewClient),
+                5 => self.run_tools_command(ToolsCommand::NewMatter),
+                6 => self.run_tools_command(ToolsCommand::NewSetting),
+                _ => self.run_tools_command(ToolsCommand::SwitchUser),
             }
         }
 
         let was_modal_open = self.modals.is_open();
         match self.modals.draw(ui, bounds, &mut self.workspace) {
             ModalAction::None => {}
-            ModalAction::Toast(msg) => self.toast = msg,
+            ModalAction::Toast(msg) => {
+                self.search_bar.invalidate();
+                self.toast = msg;
+            }
             ModalAction::OpenMatter(mid) => {
                 self.matter.open_matter(&mut self.workspace, &mid);
                 self.active_screen = TopScreen::Cases;
+                self.search_bar.invalidate();
             }
-            ModalAction::OpenClient(cid) => {
-                if let Ok(matters) = self.workspace.office_matters_of_client(&cid)
-                    && let Some((mid, _)) = matters.first()
-                {
-                    self.matter.open_matter(&mut self.workspace, mid);
-                }
-                self.active_screen = TopScreen::Cases;
-            }
-            ModalAction::OpenEvidenceCase(cid) => {
-                self.matter.open_evidence_case(&mut self.workspace, cid);
-                self.active_screen = TopScreen::Cases;
-            }
-            ModalAction::RunCommand(cmd) => self.run_quick_command(cmd),
             ModalAction::PickDiscoveryFiles => {
                 let _ = self.picker_tx.send(PickerRequest::DiscoveryFiles);
             }
@@ -843,6 +944,7 @@ impl Screen for GideonDesktop {
                     self.matter.open_evidence_case(&mut self.workspace, case_id);
                 }
                 self.matter.after_discovery_ingested();
+                self.search_bar.invalidate();
                 self.active_screen = TopScreen::Cases;
                 self.toast = message;
             }
@@ -863,7 +965,7 @@ impl Screen for GideonDesktop {
                 self.toast = msg;
             }
         }
-        if was_modal_open && !self.modals.is_open() {
+        if (was_modal_open && !self.modals.is_open()) || self.search_bar.take_reset_focus() {
             ctx.reset_focus = true;
         }
     }

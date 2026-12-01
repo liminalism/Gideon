@@ -169,6 +169,188 @@ fn office_search_surfaces_clients_matters_notes_and_conservative_conflict_mentio
 }
 
 #[test]
+fn global_search_view_pins_docket_omits_notes_and_matches_standalone_cases() {
+    let mut ws = workspace_with_user();
+    ws.seed_office().expect("seed office");
+    let hit_case = ws.seed(DemoFixture::HitAndRun).expect("seed hit and run");
+    ws.open_case_json(r#"{"name":"Unlinked Suppression Case"}"#)
+        .expect("open standalone case");
+    let standalone_id = ws.active_case().expect("standalone active case").0.clone();
+    ws.create_client(&ClientDraft {
+        display_name: "Casey Morgan".to_owned(),
+        phone: Some("555-0144".to_owned()),
+        ..ClientDraft::default()
+    })
+    .expect("create client");
+    let morgan_id = ws
+        .office_clients()
+        .expect("clients")
+        .into_iter()
+        .find(|(_, name)| name == "Casey Morgan")
+        .expect("Casey Morgan client")
+        .0;
+    ws.write_office_note(&NoteDraft {
+        scope: NoteScope::Client,
+        subject_id: morgan_id,
+        body: "UniqueNoteTokenXyz987 about hatchback receipt.".to_owned(),
+    })
+    .expect("write note");
+
+    // Zero-query: Today's docket is pinned, matters & clients are listed,
+    // linked cases are NOT duplicated as standalone cases, and truly unlinked
+    // cases appear in standalone_cases.
+    let zero = ws.global_search_view("", 25);
+    assert!(
+        !zero.docket_today.is_empty(),
+        "today's docket should be pinned at top of global zero-query view"
+    );
+    assert!(!zero.matters.is_empty(), "office matters should be listed");
+    assert!(
+        !zero.standalone_cases.iter().any(|(id, _)| id == &hit_case),
+        "office-linked Hit-and-Run case must not duplicate into standalone_cases"
+    );
+    assert!(
+        zero.standalone_cases
+            .iter()
+            .any(|(id, _)| id == &standalone_id),
+        "unlinked standalone evidence case should appear in standalone_cases"
+    );
+    assert!(
+        zero.clients
+            .iter()
+            .any(|c| c.display_name == "Casey Morgan"),
+        "clients should appear in global zero-query view"
+    );
+
+    // Typed query omits office notes from global search.
+    let note_hits = ws.global_search_view("UniqueNoteTokenXyz987", 25);
+    assert!(
+        note_hits.office_hits.is_empty(),
+        "office notes must be omitted from global search"
+    );
+
+    // Prefix typing matches client + conservative cross-case entity mention.
+    let person_hits = ws.global_search_view("Morg", 25);
+    assert!(
+        person_hits
+            .office_hits
+            .iter()
+            .any(|h| h.kind == "client" && h.title == "Casey Morgan"),
+        "prefix query should match Casey Morgan"
+    );
+    assert!(
+        !person_hits.conflict_mentions.is_empty(),
+        "cross-case entity mentions should surface for Morg"
+    );
+
+    // Standalone evidence case is searchable by case name.
+    let case_hits = ws.global_search_view("Unlinked Suppression", 25);
+    assert!(
+        case_hits
+            .standalone_cases
+            .iter()
+            .any(|(id, _)| id == &standalone_id),
+        "standalone evidence case should be searchable by case name"
+    );
+}
+
+#[test]
+fn case_search_view_searches_open_case_and_preserves_isolation() {
+    let mut ws = workspace_with_user();
+    let vehicle_case = ws
+        .seed(DemoFixture::VehicleStop)
+        .expect("seed vehicle stop");
+    let _hit_case = ws.seed(DemoFixture::HitAndRun).expect("seed hit and run");
+
+    // Zero-query on Vehicle Stop returns its own sources, entities, and issues.
+    let zero = ws.case_search_view(None, Some(&vehicle_case), "", 25);
+    assert!(
+        !zero.sources.is_empty(),
+        "case quick-jump lists discovery files"
+    );
+    assert!(
+        !zero.entities.is_empty(),
+        "case quick-jump lists people/entities"
+    );
+    assert!(
+        !zero.analysis.is_empty(),
+        "case quick-jump lists privileged issues"
+    );
+    assert!(
+        zero.passages.is_empty(),
+        "zero-query should not run full-text passage search"
+    );
+
+    // Prefix query inside Vehicle Stop finds passages, timeline/issues, and never leaks Hit-and-Run.
+    let search = ws.case_search_view(None, Some(&vehicle_case), "consen", 25);
+    assert!(
+        !search.passages.is_empty(),
+        "prefix query should match consent passages inside Vehicle Stop"
+    );
+    assert!(
+        !search.analysis.is_empty(),
+        "case search should surface matching propositions/charges/issues"
+    );
+
+    // Searching for a Hit-and-Run entity inside Vehicle Stop must stay isolated.
+    let leaked = ws.case_search_view(None, Some(&vehicle_case), "Morgan", 25);
+    assert!(
+        leaked.entities.is_empty() && leaked.passages.is_empty(),
+        "in-case search must never leak entities or passages from another case"
+    );
+
+    // An unlinked office matter must search its own client sheet/notes without leaking active_case discovery.
+    ws.create_client(&ClientDraft {
+        display_name: "Jordan Ellis".to_owned(),
+        ..ClientDraft::default()
+    })
+    .expect("create client");
+    let client_id = ws
+        .office_clients()
+        .expect("clients")
+        .into_iter()
+        .find(|(_, name)| name == "Jordan Ellis")
+        .expect("client")
+        .0;
+    ws.open_matter(&MatterDraft {
+        client_id,
+        caption: "State v. Ellis".to_owned(),
+        court_number: Some("CR-2026-909".to_owned()),
+        court_id: None,
+        status: MatterStatus::Open,
+        custody_state: CustodyState::Out,
+        offer_state: OfferState::None,
+        charge_summary: Some("Trespass".to_owned()),
+        evidence: EvidenceLink::None,
+    })
+    .expect("open unlinked matter");
+    let unlinked_mid = ws
+        .office_matters()
+        .expect("matters")
+        .into_iter()
+        .find(|(_, label)| label.contains("CR-2026-909"))
+        .expect("Ellis matter")
+        .0;
+    ws.write_office_note(&NoteDraft {
+        scope: NoteScope::Matter,
+        subject_id: unlinked_mid.clone(),
+        body: "Discussed diversion eligibility with client.".to_owned(),
+    })
+    .expect("write matter note");
+
+    let unlinked = ws.case_search_view(Some(&unlinked_mid), None, "diversion", 25);
+    assert!(
+        !unlinked.sheet_items.is_empty(),
+        "case search should surface client sheet / case log notes on the matter"
+    );
+    let no_leak = ws.case_search_view(Some(&unlinked_mid), None, "consent", 25);
+    assert!(
+        no_leak.passages.is_empty(),
+        "unlinked matter must not leak discovery passages from another active_case"
+    );
+}
+
+#[test]
 fn verify_in_context_requires_verified_preview_and_records_exact_locator() {
     let mut ws = workspace_with_user();
     ws.seed(DemoFixture::HitAndRun).expect("seed hit and run");
@@ -526,7 +708,7 @@ fn redropping_existing_video_skips_active_and_requeues_failed_without_orphan_pro
         .expect("plan drop");
 
     let first = ws
-        .ingest_dropped_plan_with_profiles("Discovery â€” Day 1", None, &plan, &profiles)
+        .ingest_dropped_plan_with_profiles("Discovery — Day 1", None, &plan, &profiles)
         .expect("first drop");
     assert_eq!(first.queued_video_jobs, 1);
     assert_eq!(first.duplicate_skipped, 0);
@@ -536,7 +718,7 @@ fn redropping_existing_video_skips_active_and_requeues_failed_without_orphan_pro
     // Re-dropping while the first job is still queued skips cleanly and reuses
     // the original production rather than creating an empty orphan production.
     let while_active = ws
-        .ingest_dropped_plan_with_profiles("Discovery â€” Day 2", None, &plan, &profiles)
+        .ingest_dropped_plan_with_profiles("Discovery — Day 2", None, &plan, &profiles)
         .expect("redrop while active");
     assert_eq!(while_active.queued_video_jobs, 0);
     assert_eq!(while_active.duplicate_skipped, 1);
@@ -559,7 +741,7 @@ fn redropping_existing_video_skips_active_and_requeues_failed_without_orphan_pro
     // Re-dropping after failure re-queues a fresh video job on the same source
     // and production instead of failing with UNIQUE(case_id, sha256).
     let retry = ws
-        .ingest_dropped_plan_with_profiles("Discovery â€” Day 3", None, &plan, &profiles)
+        .ingest_dropped_plan_with_profiles("Discovery — Day 3", None, &plan, &profiles)
         .expect("redrop after failure");
     assert_eq!(retry.queued_video_jobs, 1);
     assert_eq!(retry.duplicate_skipped, 0);
