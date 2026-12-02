@@ -105,6 +105,7 @@ fn courtroom_outcome_and_continue_updates_posture_and_schedules_next_setting() {
             appearance_id: detail.appearance_id.clone(),
             client_id: client_id.clone(),
             matter_ids: vec![matter_id.clone()],
+            per_matter: Vec::new(),
             outcome: "Released on PR bond; continued for pretrial".to_owned(),
             new_custody: Some(CustodyState::ReleasedOnBond),
             new_offer: Some(OfferState::Extended),
@@ -451,7 +452,7 @@ fn drop_folder_intake_extracts_native_pdf_text_and_registers_audio_without_gpu()
     .expect("write pdf");
     let wav_path = drop_dir.join("dispatch_911.wav");
     fs::write(&wav_path, b"RIFF0000WAVEfmt ").expect("write wav stub");
-    fs::write(drop_dir.join("notes.txt"), b"ignored non-media").expect("write txt");
+    fs::write(drop_dir.join("scratch.bin"), b"ignored non-media").expect("write bin");
 
     let mut ws = workspace_with_user();
     ws.open_case_json(r#"{"name":"State v. Hall"}"#)
@@ -1122,4 +1123,180 @@ fn gideon_escape(value: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
+}
+
+#[test]
+fn global_plea_outcome_resolves_one_matter_while_continuing_another() {
+    let mut ws = workspace_with_user();
+    ws.create_client(&ClientDraft {
+        display_name: "Elena Morales".to_owned(),
+        date_of_birth: Some("1991-03-14".to_owned()),
+        preferred_language: Some("Spanish".to_owned()),
+        ..ClientDraft::default()
+    })
+    .expect("create client");
+    let client_id = ws.office_clients().expect("clients")[0].0.clone();
+
+    ws.open_matter(&MatterDraft {
+        client_id: client_id.clone(),
+        caption: "State v. Morales (Count A)".to_owned(),
+        court_number: Some("CR-26-1001".to_owned()),
+        court_id: None,
+        status: MatterStatus::Open,
+        custody_state: CustodyState::InCustody,
+        offer_state: OfferState::None,
+        charge_summary: Some("Assault M1".to_owned()),
+        evidence: EvidenceLink::None,
+    })
+    .expect("m1");
+    ws.open_matter(&MatterDraft {
+        client_id: client_id.clone(),
+        caption: "State v. Morales (Count B)".to_owned(),
+        court_number: Some("CR-26-1002".to_owned()),
+        court_id: None,
+        status: MatterStatus::Open,
+        custody_state: CustodyState::InCustody,
+        offer_state: OfferState::None,
+        charge_summary: Some("Trespass M2".to_owned()),
+        evidence: EvidenceLink::None,
+    })
+    .expect("m2");
+    let matters = ws.office_matters().expect("matters");
+    let m1 = matters
+        .iter()
+        .find(|(_, label)| label.contains("Count A"))
+        .expect("m1 id")
+        .0
+        .clone();
+    let m2 = matters
+        .iter()
+        .find(|(_, label)| label.contains("Count B"))
+        .expect("m2 id")
+        .0
+        .clone();
+
+    ws.open_custody_period(&m1, "2026-11-10", None)
+        .expect("open custody on m1");
+    ws.schedule_setting(&SettingDraft {
+        client_id: client_id.clone(),
+        matter_ids: vec![m1.clone(), m2.clone()],
+        date: "2026-11-23".to_owned(),
+        time: Some("09:00".to_owned()),
+        appearance_type: AppearanceType::Plea,
+        court_id: None,
+        judge: Some("Judge Lin".to_owned()),
+        notes: None,
+    })
+    .expect("schedule shared plea setting");
+    ws.set_docket_date("2026-11-23").expect("set date");
+    let app_id = ws.court_detail_view(0).expect("detail").appearance_id;
+
+    let res = ws
+        .record_outcome_and_continue(&CourtOutcomeDraft {
+            appearance_id: app_id,
+            client_id: client_id.clone(),
+            matter_ids: vec![m1.clone(), m2.clone()],
+            per_matter: vec![
+                gideon::gui::MatterOutcomeAction {
+                    matter_id: m1.clone(),
+                    override_note: None,
+                    new_custody: Some(CustodyState::Out),
+                    new_offer: Some(OfferState::Accepted),
+                    offer_summary: Some("Time served".to_owned()),
+                    continue_to_next_setting: false,
+                    resolve: Some(office_core::MatterResolutionDraft {
+                        status: office_core::MatterStatus::Closed,
+                        disposed_on: "2026-11-23".to_owned(),
+                        disposition_summary: Some("Guilty plea; time served".to_owned()),
+                        judgment: None,
+                        close_open_custody: true,
+                        cancel_future_appearances: true,
+                        deadlines: vec![office_core::ProposedDeadline {
+                            id: None,
+                            matter_id: m1.clone(),
+                            description: "Notice of Appeal due".to_owned(),
+                            due_date: "2026-12-23".to_owned(),
+                            origin: office_core::DeadlineOrigin::Statutory,
+                            author_user_id: String::new(),
+                        }],
+                        author_user_id: String::new(),
+                    }),
+                },
+                gideon::gui::MatterOutcomeAction {
+                    matter_id: m2.clone(),
+                    override_note: Some("Severed for pretrial".to_owned()),
+                    new_custody: Some(CustodyState::ReleasedOnBond),
+                    new_offer: None,
+                    offer_summary: None,
+                    continue_to_next_setting: true,
+                    resolve: None,
+                },
+            ],
+            outcome: "Plea entered on CR-26-1001; CR-26-1002 continued".to_owned(),
+            new_custody: None,
+            new_offer: None,
+            offer_summary: None,
+            mark_contacted_today: true,
+            note: None,
+            next_date: Some("2026-12-15".to_owned()),
+            next_time: Some("09:00".to_owned()),
+            next_type: Some(AppearanceType::Pretrial),
+            next_court_id: None,
+            next_judge: Some("Judge Lin".to_owned()),
+        })
+        .expect("global plea outcome");
+
+    assert_eq!(res.resolved_matters.len(), 1);
+    assert!(res.resolved_matters[0].closed_custody_period);
+    assert!(res.next_appearance_id.is_some());
+
+    let p1 = ws.matter_workspace(&m1).expect("m1 profile");
+    assert_eq!(p1.matter.status, "closed");
+    assert_eq!(p1.matter.disposed_on.as_deref(), Some("2026-11-23"));
+    assert_eq!(
+        p1.matter.custody_periods[0].ended_on.as_deref(),
+        Some("2026-11-23")
+    );
+    // Continued setting only covers m2, not resolved m1.
+    let p2 = ws.matter_workspace(&m2).expect("m2 profile");
+    assert_eq!(p2.matter.status, "open");
+    assert!(p2.matter.settings.iter().any(|s| s.date == "2026-12-15"));
+    assert!(!p1.matter.settings.iter().any(|s| s.date == "2026-12-15"));
+}
+
+#[test]
+fn charges_can_be_amended_and_disposed_in_kernel_views() {
+    let mut ws = workspace_with_user();
+    ws.seed(DemoFixture::HitAndRun).expect("seed");
+    let cases = ws.cases().to_vec();
+    let idx = cases
+        .iter()
+        .position(|(id, _)| id.0 == "case-hit-run-001")
+        .expect("hit and run case");
+    ws.select_case(idx).expect("select case");
+
+    let standing = ws.case_standing_data().expect("standing");
+    let first_charge_id = standing.charges[0].id.clone();
+    ws.dispose_charge(
+        &first_charge_id,
+        gideon::ChargePosture::Dismissed,
+        Some("Nolle pros per plea agreement"),
+        Some("46.2-896"),
+        Some("M1"),
+    )
+    .expect("dispose charge");
+
+    let updated = ws.case_standing_data().expect("updated");
+    let disposed = updated
+        .charges
+        .iter()
+        .find(|c| c.id == first_charge_id)
+        .expect("find disposed charge");
+    assert_eq!(disposed.posture, "dismissed");
+    assert_eq!(
+        disposed.disposition.as_deref(),
+        Some("Nolle pros per plea agreement")
+    );
+    assert_eq!(disposed.citation.as_deref(), Some("46.2-896"));
+    assert_eq!(disposed.grade.as_deref(), Some("M1"));
 }

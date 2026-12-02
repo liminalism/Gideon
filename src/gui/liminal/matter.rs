@@ -91,8 +91,37 @@ pub enum MatterAction {
     },
     /// Open New Charge modal.
     NewCharge,
-    /// Open New Privileged Issue modal.
+    /// Open New Privileged Issue modal (optional title prefill).
     NewIssue,
+    /// Open New Privileged Issue modal with a prefilled title (from Proof Outline).
+    NewIssuePrefilled(String),
+    /// Open in-place Add Proposition modal mapped to one statutory element.
+    NewPropositionForElement {
+        /// Element identifier.
+        element_id: String,
+        /// Element wording.
+        element_label: String,
+    },
+    /// Open dedicated count-by-count Record Judgment modal for a matter.
+    RecordJudgment(String),
+    /// Open Amsterdam procedural stage checklists for a matter.
+    OpenMatterChecklist {
+        /// Matter identifier.
+        matter_id: String,
+        /// Matter display label.
+        matter_label: String,
+        /// Client identifier.
+        client_id: String,
+        /// Whether an evidence case is linked.
+        has_evidence_case: bool,
+    },
+    /// Open privileged Pozner & Dodd Cross-Examination Chapter Builder for a witness.
+    OpenCrossChapters {
+        /// Witness entity identifier.
+        witness_entity_id: String,
+        /// Witness display name.
+        witness_name: String,
+    },
     /// Enter keyboard Deep Enrichment Sweep for the active case.
     OpenSweep(Option<String>),
     /// Open modular Deep Analysis / Overnight modal (audio sync, visual finder, diarization).
@@ -103,6 +132,8 @@ pub enum MatterAction {
     SaveJson(ExportAudience),
     /// Wake the background intake coordinator after queueing/retrying a job.
     WakeCoordinator,
+    /// Load the demo docket and discovery fixtures from an empty caseload.
+    SeedDemo,
 }
 
 /// Persistent state for the Clients & Cases / Matter Workspace screen.
@@ -134,6 +165,7 @@ pub struct MatterScreen {
     sources_scroll: ScrollState,
     passages_scroll: ScrollState,
     current_preview: Option<PreviewDescriptor>,
+    still_idx: usize,
     still_preview_cache: Option<(PathBuf, u32, u32, PreparedImage)>,
     pdf_viewer: EmbeddedPdfViewer,
     audio_player: EmbeddedAudioPlayer,
@@ -173,6 +205,7 @@ impl MatterScreen {
             sources_scroll: ScrollState::default(),
             passages_scroll: ScrollState::default(),
             current_preview: None,
+            still_idx: 0,
             still_preview_cache: None,
             pdf_viewer: EmbeddedPdfViewer::new(),
             audio_player: EmbeddedAudioPlayer::new(),
@@ -448,12 +481,24 @@ impl MatterScreen {
         }
 
         if entries.is_empty() {
-            ui.desktop_label(
-                panel.inset(ui.px(16)),
-                "No matters yet.",
-                palette::MUTED,
-                Align::Left,
+            let empty_area = panel.inset(ui.px(16));
+            let erows = vstack(
+                empty_area,
+                ui.px(10),
+                &[Length::Px(ui.px(24)), Length::Px(ui.px(32)), Length::FILL],
             );
+            ui.desktop_label(erows[0], "No matters yet.", palette::MUTED, Align::Left);
+            if filter.is_empty()
+                && theme::btn(
+                    ui,
+                    Rect::new(erows[1].x, erows[1].y, ui.px(260), erows[1].h),
+                    "Load Demo Docket & Discovery",
+                    body,
+                    theme::primary_button(),
+                )
+            {
+                action = MatterAction::SeedDemo;
+            }
             return action;
         }
 
@@ -780,6 +825,15 @@ impl MatterScreen {
                 done(workspace.satisfy_deadline(&id), "Deadline satisfied.")
             }
             SheetCommand::AddDeadline(matter_id) => MatterAction::NewDeadline(matter_id),
+            SheetCommand::OpenChecklist(matter_id, matter_label, has_evidence) => {
+                MatterAction::OpenMatterChecklist {
+                    matter_id,
+                    matter_label,
+                    client_id: sheet.client.id.clone(),
+                    has_evidence_case: has_evidence,
+                }
+            }
+            SheetCommand::RecordJudgment(matter_id) => MatterAction::RecordJudgment(matter_id),
         }
     }
 
@@ -1806,23 +1860,61 @@ impl MatterScreen {
                     palette::MUTED,
                     Align::Left,
                 );
-                if let Some(path) = original_path
-                    && theme::btn(
-                        ui,
-                        Rect::new(
-                            vstack_area[2].x,
-                            vstack_area[2].y,
-                            ui.px(190),
-                            vstack_area[2].h,
-                        ),
-                        "Open Video",
-                        body,
-                        primary,
-                    )
-                {
-                    let _ = theme::open_external(&path);
+                let mut controls = Vec::new();
+                if original_path.is_some() {
+                    controls.push(Length::Px(ui.px(220)));
                 }
-                if let Some(still_path) = frames.first()
+                if frames.len() > 1 {
+                    controls.push(Length::Px(ui.px(76)));
+                    controls.push(Length::Px(ui.px(76)));
+                    controls.push(Length::Px(ui.px(92)));
+                }
+                controls.push(Length::FILL);
+                let cbar = hstack(vstack_area[2], ui.px(6), &controls);
+                let mut col_i = 0;
+                if let Some(path) = original_path {
+                    let play_label = format!(
+                        "Play at {}",
+                        super::video_player::format_timestamp(start_ms)
+                    );
+                    if theme::btn(ui, cbar[col_i], &play_label, body, primary) {
+                        match super::video_player::open_video_at(&path, Some(start_ms)) {
+                            Ok(msg) => action = MatterAction::Toast(msg),
+                            Err(err) => {
+                                action = MatterAction::Toast(format!(
+                                    "Could not launch video player: {err}"
+                                ));
+                            }
+                        }
+                    }
+                    col_i += 1;
+                }
+                if frames.len() > 1 {
+                    if theme::btn(ui, cbar[col_i], "< Prev", body, neutral) {
+                        self.still_idx = if self.still_idx == 0 {
+                            frames.len() - 1
+                        } else {
+                            self.still_idx - 1
+                        };
+                    }
+                    if theme::btn(ui, cbar[col_i + 1], "Next >", body, neutral) {
+                        self.still_idx = (self.still_idx + 1) % frames.len();
+                    }
+                    let shown_idx = self.still_idx % frames.len();
+                    ui.label_styled(
+                        cbar[col_i + 2],
+                        &format!("Still {}/{}", shown_idx + 1, frames.len()),
+                        mono,
+                        palette::MUTED,
+                        Align::Centre,
+                    );
+                }
+                let selected_still = if frames.is_empty() {
+                    None
+                } else {
+                    frames.get(self.still_idx % frames.len())
+                };
+                if let Some(still_path) = selected_still
                     && vstack_area[3].w > 24
                     && vstack_area[3].h > 24
                 {
@@ -2042,6 +2134,33 @@ impl MatterScreen {
         area: Rect,
         workspace: &mut Workspace,
     ) -> MatterAction {
+        enum AnalysisRow {
+            Text(String, BadgeTone),
+            ChargeWithStatute {
+                text: String,
+                url: String,
+                portal: String,
+            },
+            ElementWithActions {
+                text: String,
+                tone: BadgeTone,
+                element_id: String,
+                element_label: String,
+            },
+            PassageJump {
+                text: String,
+                tone: BadgeTone,
+                content_id: String,
+                source: String,
+            },
+            WitnessCross {
+                entity_id: String,
+                name: String,
+                summary: String,
+                has_chapters: bool,
+            },
+        }
+
         let mut action = MatterAction::None;
         let gap = ui.px(8);
         let body = ui.text_style(TextStyle::new(UI_FONT, 13.0));
@@ -2055,15 +2174,17 @@ impl MatterScreen {
             ui.px(6),
             &[
                 Length::FILL,
+                Length::Px(ui.px(96)),
                 Length::Px(ui.px(110)),
-                Length::Px(ui.px(124)),
-                Length::Px(ui.px(140)),
+                Length::Px(ui.px(138)),
+                Length::Px(ui.px(122)),
             ],
         );
         let sub_labels = [
+            "Proof Outline",
             "Standing & Gaps",
             "Timeline",
-            "Charges & Packets",
+            "Witnesses & Cross",
             "Privileged Issues",
         ];
         if let Some(i) = ui.segmented(bar[0], &sub_labels, self.analysis_subtab, mono, neutral, 2) {
@@ -2075,7 +2196,16 @@ impl MatterScreen {
         if theme::btn(ui, bar[2], "+ Priv. Issue", body, neutral) {
             action = MatterAction::NewIssue;
         }
-        if theme::btn(ui, bar[3], "Find Tensions", body, primary) {
+        if theme::btn(ui, bar[3], "Print Proof Outline", body, neutral) {
+            match open_printable_proof_outline(workspace) {
+                Ok(path) => {
+                    action =
+                        MatterAction::Toast(format!("Opened proof outline: {}", path.display()));
+                }
+                Err(err) => action = MatterAction::Toast(err),
+            }
+        }
+        if theme::btn(ui, bar[4], "Find Tensions", body, primary) {
             match workspace.suggest_all() {
                 Ok(_) => {
                     action = MatterAction::Toast("Tensions & gaps updated.".to_owned());
@@ -2085,11 +2215,179 @@ impl MatterScreen {
         }
 
         let panel = ui.flat_panel(rows[1], palette::PANEL, palette::EDGE, false);
-        let mut lines: Vec<(String, BadgeTone)> = Vec::new();
+        let mut items: Vec<AnalysisRow> = Vec::new();
         match self.analysis_subtab {
             0 => {
+                // Plain-language courtroom Proof Outline (Anderson architecture, zero Wigmorean jargon, zero scores)
+                if let Ok(outline) = workspace.proof_outline(ExportAudience::WorkFile) {
+                    items.push(AnalysisRow::Text(
+                        format!(
+                            "{} | {} active charge(s) | {} dismissed/disposed",
+                            outline.case_name,
+                            outline.active_charges.len(),
+                            outline.dismissed_charges.len()
+                        ),
+                        BadgeTone::Neutral,
+                    ));
+                    if outline.active_charges.is_empty() {
+                        items.push(AnalysisRow::Text(
+                            "No active charges recorded yet. Click '+ Charge' to add a charge from Office Templates or scratch."
+                                .to_owned(),
+                            BadgeTone::Neutral,
+                        ));
+                    }
+                    for ch in &outline.active_charges {
+                        let cite_part = ch
+                            .citation
+                            .as_deref()
+                            .map(|c| format!(" [{c}]"))
+                            .unwrap_or_default();
+                        let ch_line = format!("CHARGE: {}{cite_part} ({})", ch.label, ch.posture);
+                        if let Some(link) = ch
+                            .citation
+                            .as_deref()
+                            .and_then(crate::statute_link::resolve_statute_url)
+                        {
+                            items.push(AnalysisRow::ChargeWithStatute {
+                                text: ch_line,
+                                url: link.url,
+                                portal: link.source_label,
+                            });
+                        } else {
+                            items.push(AnalysisRow::Text(ch_line, BadgeTone::Neutral));
+                        }
+                        for el in &ch.elements {
+                            let mut flag_bits = Vec::new();
+                            if el.flags.no_mapped_support {
+                                flag_bits.push("RULE 29: NO MAPPED SUPPORT".to_owned());
+                            }
+                            if el.flags.sole_reporting_lineage {
+                                flag_bits.push(format!(
+                                    "SOLE LINEAGE ({} -> {})",
+                                    el.supporting_citation_count,
+                                    el.supporting_independent_lineages
+                                ));
+                            }
+                            if el.flags.secondhand_only {
+                                flag_bits.push("SECONDHAND ONLY".to_owned());
+                            }
+                            if el.flags.unverified_supporting_locators > 0 {
+                                flag_bits.push(format!(
+                                    "{} UNVERIFIED",
+                                    el.flags.unverified_supporting_locators
+                                ));
+                            }
+                            let tone = if el.flags.no_mapped_support
+                                || el.flags.sole_reporting_lineage
+                                || el.flags.secondhand_only
+                            {
+                                BadgeTone::Danger
+                            } else if el.flags.unverified_supporting_locators > 0 {
+                                BadgeTone::Warn
+                            } else {
+                                BadgeTone::Ok
+                            };
+                            let flag_suffix = if flag_bits.is_empty() {
+                                String::new()
+                            } else {
+                                format!("  |  {}", flag_bits.join(" · "))
+                            };
+                            items.push(AnalysisRow::ElementWithActions {
+                                text: format!(
+                                    "  Element {}: {}  [{} citation(s) -> {} independent lineage(s)]{flag_suffix}",
+                                    el.ordinal,
+                                    theme::truncate_chars(&el.text, 64),
+                                    el.supporting_citation_count,
+                                    el.supporting_independent_lineages
+                                ),
+                                tone,
+                                element_id: el.element_id.clone(),
+                                element_label: el.text.clone(),
+                            });
+                            for prop in &el.propositions {
+                                let p_tone = match prop.assessment.as_str() {
+                                    "opposes" | "excluded" => BadgeTone::Ok,
+                                    "uncertain" => BadgeTone::Warn,
+                                    _ => BadgeTone::Neutral,
+                                };
+                                items.push(AnalysisRow::Text(
+                                    format!(
+                                        "    [{}] {} ({} file(s) -> {} lineage(s))",
+                                        prop.assessment.to_uppercase(),
+                                        theme::truncate_chars(&prop.text, 76),
+                                        prop.original_files,
+                                        prop.independent_lineages
+                                    ),
+                                    p_tone,
+                                ));
+                                for p in &prop.passages {
+                                    let perc = p
+                                        .perception_basis
+                                        .as_deref()
+                                        .map(|b| format!(" [{b}]"))
+                                        .unwrap_or_default();
+                                    let depth = if p.lineage_depth > 1 {
+                                        format!(" [depth {}]", p.lineage_depth)
+                                    } else {
+                                        String::new()
+                                    };
+                                    let anc = if p.ancillary_links.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(
+                                            " [{} impeachment/credibility link(s)]",
+                                            p.ancillary_links.len()
+                                        )
+                                    };
+                                    let v_tag = if p.review_state == "verified" {
+                                        "VERIFIED"
+                                    } else {
+                                        "UNVERIFIED"
+                                    };
+                                    let passage_tone = if p.review_state == "verified" {
+                                        BadgeTone::Neutral
+                                    } else {
+                                        BadgeTone::Warn
+                                    };
+                                    items.push(AnalysisRow::PassageJump {
+                                        text: format!(
+                                            "      -> {} @ {} ({v_tag}){perc}{depth}{anc}: {}",
+                                            p.source,
+                                            p.locator,
+                                            theme::truncate_chars(&p.text, 64)
+                                        ),
+                                        tone: passage_tone,
+                                        content_id: p.content_id.clone(),
+                                        source: p.source.clone(),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    if !outline.dismissed_charges.is_empty() {
+                        items.push(AnalysisRow::Text(
+                            "--- DISMISSED / DISPOSED CHARGES (collapsed from active exposure) ---"
+                                .to_owned(),
+                            BadgeTone::Neutral,
+                        ));
+                        for ch in &outline.dismissed_charges {
+                            let disp = ch.disposition.as_deref().unwrap_or("dismissed");
+                            items.push(AnalysisRow::Text(
+                                format!("  [DISMISSED] {} — {disp}", ch.label),
+                                BadgeTone::Neutral,
+                            ));
+                        }
+                    }
+                } else {
+                    items.push(AnalysisRow::Text(
+                        "No linked evidence case selected.".to_owned(),
+                        BadgeTone::Neutral,
+                    ));
+                }
+            }
+            1 => {
                 if let Ok(standing) = workspace.case_standing_data() {
-                    lines.push((
+                    items.push(AnalysisRow::Text(
                         format!(
                             "{} | {} charges | {} disputes | {} gaps",
                             standing.case_name,
@@ -2100,7 +2398,7 @@ impl MatterScreen {
                         BadgeTone::Neutral,
                     ));
                     for ch in &standing.charges {
-                        lines.push((
+                        items.push(AnalysisRow::Text(
                             format!("CHARGE: {} ({})", ch.charge, ch.posture),
                             BadgeTone::Neutral,
                         ));
@@ -2110,7 +2408,7 @@ impl MatterScreen {
                             } else {
                                 BadgeTone::Ok
                             };
-                            lines.push((
+                            items.push(AnalysisRow::Text(
                                 format!(
                                     "  {}. {} - {} supporting / {} opposing | {} file(s) | {} unchecked",
                                     el.ordinal,
@@ -2125,7 +2423,7 @@ impl MatterScreen {
                         }
                     }
                     for dispute in &standing.live_disputes {
-                        lines.push((
+                        items.push(AnalysisRow::Text(
                             format!(
                                 "DISPUTE: {} ({} supporting vs {} contradicting)",
                                 dispute.proposition,
@@ -2136,21 +2434,21 @@ impl MatterScreen {
                         ));
                     }
                     for g in &standing.open_gaps {
-                        lines.push((
+                        items.push(AnalysisRow::Text(
                             format!("GAP [{}]: {} - {}", g.analyzer, g.subject, g.summary),
                             BadgeTone::Danger,
                         ));
                     }
                 } else {
-                    lines.push((
+                    items.push(AnalysisRow::Text(
                         "No linked evidence case selected.".to_owned(),
                         BadgeTone::Neutral,
                     ));
                 }
             }
-            1 => {
+            2 => {
                 if let Ok(entries) = workspace.contested_timeline_data() {
-                    lines.push((
+                    items.push(AnalysisRow::Text(
                         format!("Timeline ({} entries)", entries.len()),
                         BadgeTone::Neutral,
                     ));
@@ -2161,52 +2459,54 @@ impl MatterScreen {
                             .or(e.raw_time.as_deref())
                             .unwrap_or("time unset");
                         let basis = e.time_basis.as_deref().unwrap_or("alignment not set");
-                        lines.push((
+                        items.push(AnalysisRow::Text(
                             format!("[{}] {} - {} ({basis})", e.lane, time, e.label),
                             BadgeTone::Neutral,
                         ));
                     }
                 }
             }
-            2 => {
-                if let Ok(packets) = workspace.proposition_packets_data() {
-                    lines.push((
-                        format!("Proposition Packets ({})", packets.len()),
+            3 => {
+                // Pozner & Dodd Witnesses & Cross-Examination surface
+                if let Ok(people) = workspace.case_person_entities() {
+                    items.push(AnalysisRow::Text(
+                        format!(
+                            "Case Witnesses & Person Entities ({}) — Print Cross Sheet or Build § 10.08 Chapters",
+                            people.len()
+                        ),
                         BadgeTone::Neutral,
                     ));
-                    for pkt in &packets {
-                        lines.push((
-                            format!(
-                                "PROPOSITION: {} [{}] - {} original(s), {} lineage(s)",
-                                pkt.proposition,
-                                pkt.status,
-                                pkt.count.original_files,
-                                pkt.count.reporting_lineages
+                    for (eid, name) in people {
+                        let stmt_count = workspace
+                            .witness_impeachment_sheet(&eid, ExportAudience::WorkFile)
+                            .map_or(0, |s| s.rows.len());
+                        let ch_count = workspace
+                            .cross_examination_plan(&eid)
+                            .map_or(0, |p| p.chapters.len());
+                        items.push(AnalysisRow::WitnessCross {
+                            entity_id: eid,
+                            name: name.clone(),
+                            summary: format!(
+                                "{name}  ({stmt_count} statement(s) | {ch_count} prepared chapter(s))"
                             ),
-                            BadgeTone::Warn,
-                        ));
-                        for sec in &pkt.sections {
-                            for item in &sec.items {
-                                lines.push((
-                                    format!(
-                                        "   [{}] {} @ {} - {}",
-                                        sec.title,
-                                        item.original,
-                                        item.locator,
-                                        theme::truncate_chars(&item.text, 76)
-                                    ),
-                                    BadgeTone::Neutral,
-                                ));
-                            }
-                        }
+                            has_chapters: ch_count > 0,
+                        });
                     }
+                } else {
+                    items.push(AnalysisRow::Text(
+                        "No linked evidence case selected.".to_owned(),
+                        BadgeTone::Neutral,
+                    ));
                 }
             }
             _ => {
-                lines.push(("Privileged Work Product".to_owned(), BadgeTone::Danger));
+                items.push(AnalysisRow::Text(
+                    "Privileged Work Product".to_owned(),
+                    BadgeTone::Danger,
+                ));
                 if let Ok(issues) = workspace.issue_workspaces_data() {
                     for iss in &issues {
-                        lines.push((
+                        items.push(AnalysisRow::Text(
                             format!(
                                 "[{}] {} - {}",
                                 iss.status,
@@ -2220,17 +2520,128 @@ impl MatterScreen {
             }
         }
 
-        let heights = vec![ui.px(26); lines.len()];
+        let mut jump_target: Option<(String, String)> = None;
+        let heights = vec![ui.px(28); items.len()];
         ui.scroll_list(&mut self.analysis_scroll, panel, &heights, |ui, i, r| {
-            let (text, tone) = &lines[i];
-            let colour = match tone {
+            let color_for = |tone: BadgeTone| match tone {
                 BadgeTone::Danger => palette::DANGER_TEXT,
                 BadgeTone::Warn => palette::WARN_TEXT,
                 BadgeTone::Ok => palette::OK_TEXT,
                 BadgeTone::Neutral => palette::INK,
             };
-            ui.desktop_label(r.inset(ui.px(3)), text, colour, Align::Left);
+            match &items[i] {
+                AnalysisRow::Text(text, tone) => {
+                    ui.desktop_label(r.inset(ui.px(3)), text, color_for(*tone), Align::Left);
+                }
+                AnalysisRow::ChargeWithStatute { text, url, portal } => {
+                    let cols = hstack(
+                        r.inset(ui.px(2)),
+                        ui.px(6),
+                        &[Length::FILL, Length::Px(ui.px(116))],
+                    );
+                    ui.desktop_label(cols[0], text, palette::INK, Align::Left);
+                    if theme::btn(ui, cols[1], "Open Statute", mono, neutral) {
+                        match crate::statute_link::open_statute_in_browser(url) {
+                            Ok(()) => {
+                                action =
+                                    MatterAction::Toast(format!("Opened {portal} in browser."));
+                            }
+                            Err(err) => action = MatterAction::Toast(err.to_string()),
+                        }
+                    }
+                }
+                AnalysisRow::ElementWithActions {
+                    text,
+                    tone,
+                    element_id,
+                    element_label,
+                } => {
+                    let cols = hstack(
+                        r.inset(ui.px(2)),
+                        ui.px(4),
+                        &[Length::FILL, Length::Px(ui.px(74)), Length::Px(ui.px(76))],
+                    );
+                    ui.label_styled(cols[0], text, mono, color_for(*tone), Align::Left);
+                    if theme::btn(ui, cols[1], "+ Prop", mono, neutral) {
+                        action = MatterAction::NewPropositionForElement {
+                            element_id: element_id.clone(),
+                            element_label: element_label.clone(),
+                        };
+                    }
+                    if theme::btn(ui, cols[2], "+ Issue", mono, neutral) {
+                        action = MatterAction::NewIssuePrefilled(format!(
+                            "Rule 29 / Proof gap: {}",
+                            theme::truncate_chars(element_label, 48)
+                        ));
+                    }
+                }
+                AnalysisRow::PassageJump {
+                    text,
+                    tone,
+                    content_id,
+                    source,
+                } => {
+                    let cols = hstack(
+                        r.inset(ui.px(2)),
+                        ui.px(4),
+                        &[Length::FILL, Length::Px(ui.px(68))],
+                    );
+                    ui.label_styled(cols[0], text, mono, color_for(*tone), Align::Left);
+                    if theme::btn(ui, cols[1], "Open", mono, neutral) {
+                        jump_target = Some((content_id.clone(), source.clone()));
+                    }
+                }
+                AnalysisRow::WitnessCross {
+                    entity_id,
+                    name,
+                    summary,
+                    has_chapters,
+                } => {
+                    let cols = hstack(
+                        r.inset(ui.px(2)),
+                        ui.px(4),
+                        &[
+                            Length::FILL,
+                            Length::Px(ui.px(122)),
+                            Length::Px(ui.px(118)),
+                            Length::Px(ui.px(116)),
+                        ],
+                    );
+                    ui.desktop_label(cols[0], summary, palette::INK, Align::Left);
+                    if theme::btn(ui, cols[1], "Print Cross Sheet", mono, neutral) {
+                        match open_printable_impeachment_sheet_for(workspace, entity_id) {
+                            Ok(path) => {
+                                action = MatterAction::Toast(format!(
+                                    "Opened cross sheet for {name}: {}",
+                                    path.display()
+                                ));
+                            }
+                            Err(err) => action = MatterAction::Toast(err),
+                        }
+                    }
+                    if theme::btn(ui, cols[2], "Cross Chapters", mono, primary) {
+                        action = MatterAction::OpenCrossChapters {
+                            witness_entity_id: entity_id.clone(),
+                            witness_name: name.clone(),
+                        };
+                    }
+                    if *has_chapters && theme::btn(ui, cols[3], "Print Cross Plan", mono, neutral) {
+                        match open_printable_cross_plan(workspace, entity_id) {
+                            Ok(path) => {
+                                action = MatterAction::Toast(format!(
+                                    "Opened cross plan for {name}: {}",
+                                    path.display()
+                                ));
+                            }
+                            Err(err) => action = MatterAction::Toast(err),
+                        }
+                    }
+                }
+            }
         });
+        if let Some((cid, src)) = jump_target {
+            self.jump_to_passage(workspace, &cid, &src, "");
+        }
 
         action
     }
@@ -2247,7 +2658,11 @@ impl MatterScreen {
         let neutral = theme::neutral_button();
         let primary = theme::primary_button();
 
-        let rows = vstack(area, gap, &[Length::Px(ui.px(34)), Length::FILL]);
+        let rows = vstack(
+            area,
+            gap,
+            &[Length::Px(ui.px(34)), Length::Px(ui.px(32)), Length::FILL],
+        );
         let bar = hstack(
             rows[0],
             ui.px(8),
@@ -2278,7 +2693,54 @@ impl MatterScreen {
             action = MatterAction::SaveJson(ExportAudience::WorkFile);
         }
 
-        let panel = ui.flat_panel(rows[1], palette::PANEL, palette::EDGE, false);
+        // Courtroom podium exports: Motion Timeline + Witness Cross + Proof Outline
+        let court_bar = hstack(
+            rows[1],
+            ui.px(8),
+            &[
+                Length::Px(ui.px(192)),
+                Length::Px(ui.px(224)),
+                Length::Px(ui.px(184)),
+                Length::FILL,
+            ],
+        );
+        if theme::btn(ui, court_bar[0], "Print Motion Timeline", body, neutral) {
+            match open_printable_motion_timeline(workspace) {
+                Ok(path) => {
+                    action =
+                        MatterAction::Toast(format!("Opened motion timeline: {}", path.display()));
+                }
+                Err(err) => action = MatterAction::Toast(err),
+            }
+        }
+        if theme::btn(
+            ui,
+            court_bar[1],
+            "Print Witness Impeachment Sheet",
+            body,
+            neutral,
+        ) {
+            match open_printable_impeachment_sheet(workspace) {
+                Ok(path) => {
+                    action = MatterAction::Toast(format!(
+                        "Opened witness impeachment sheet: {}",
+                        path.display()
+                    ));
+                }
+                Err(err) => action = MatterAction::Toast(err),
+            }
+        }
+        if theme::btn(ui, court_bar[2], "Print Proof Outline", body, neutral) {
+            match open_printable_proof_outline(workspace) {
+                Ok(path) => {
+                    action =
+                        MatterAction::Toast(format!("Opened proof outline: {}", path.display()));
+                }
+                Err(err) => action = MatterAction::Toast(err),
+            }
+        }
+
+        let panel = ui.flat_panel(rows[2], palette::PANEL, palette::EDGE, false);
         let mut lines = Vec::new();
         match workspace.case_digest_data(ExportAudience::WorkFile) {
             Ok(digest) => {
@@ -2347,6 +2809,7 @@ enum SheetRow {
         title: String,
         status: String,
         selected: bool,
+        has_evidence: bool,
     },
     /// Credit for time held, and the way to record a period or a release.
     Credit {
@@ -2397,6 +2860,8 @@ enum SheetCommand {
     FlagIssue,
     SatisfyDeadline(String),
     AddDeadline(String),
+    OpenChecklist(String, String, bool),
+    RecordJudgment(String),
 }
 
 /// Lays the sheet out as rows, top to bottom, the way the page reads.
@@ -2469,6 +2934,7 @@ fn push_matter(rows: &mut Vec<SheetRow>, block: &SheetMatter, selected: bool, wr
         title,
         status: matter.status.clone(),
         selected,
+        has_evidence: matter.evidence_case_id.is_some(),
     });
     let field = |which| SheetField::Matter(matter.id.clone(), which);
     push_field(rows, field(MatterField::Bond), matter.bond.as_deref(), wrap);
@@ -2559,6 +3025,48 @@ fn push_matter(rows: &mut Vec<SheetRow>, block: &SheetMatter, selected: bool, wr
             matter.disposed_on.as_deref(),
             wrap,
         );
+    }
+    if let Some(judgment) = &matter.current_judgment {
+        rows.push(SheetRow::Line(format!(
+            "Judgment v{} ({}) — {}",
+            judgment.version,
+            judgment.entered_on,
+            judgment.summary.as_deref().unwrap_or("Recorded")
+        )));
+        if let Some(granted) = judgment.credit_granted_days {
+            let delta = match matter.credit_comparison.delta_days {
+                Some(0) => " (matches recorded periods)".to_owned(),
+                Some(d) if d < 0 => format!(
+                    " (DISCREPANCY: {}d short of {}d actual)",
+                    d.abs(),
+                    matter.credit_comparison.actual_days_recorded.unwrap_or(0)
+                ),
+                Some(d) => format!(" (+{d}d vs actual)"),
+                None => String::new(),
+            };
+            rows.push(SheetRow::Line(format!(
+                "Credit on judgment: {granted}d{delta}"
+            )));
+        }
+        if judgment.appeal_rights_advised_on.is_some() || judgment.appeal_client_election.is_some()
+        {
+            rows.push(SheetRow::Line(format!(
+                "Appeal advice: {} | {}",
+                judgment.appeal_rights_advised_on.as_deref().unwrap_or("—"),
+                judgment
+                    .appeal_client_election
+                    .as_deref()
+                    .map_or_else(|| "Unrecorded".to_owned(), theme::pretty_enum)
+            )));
+        }
+        for count in &judgment.counts {
+            rows.push(SheetRow::Line(format!(
+                "  Ct {}: {} — {}",
+                count.count_ordinal,
+                count.count_label,
+                theme::pretty_enum(&count.manner)
+            )));
+        }
     }
     for deadline in &matter.deadlines {
         rows.push(SheetRow::Deadline {
@@ -2696,6 +3204,7 @@ fn draw_sheet_row(ui: &mut Ui<'_>, r: Rect, row: &SheetRow, wrap: usize) -> Opti
             title,
             status,
             selected,
+            has_evidence,
         } => {
             let fill = if *selected {
                 BAND_CAUSE_SELECTED
@@ -2706,15 +3215,31 @@ fn draw_sheet_row(ui: &mut Ui<'_>, r: Rect, row: &SheetRow, wrap: usize) -> Opti
             let cols = hstack(
                 band,
                 gap,
-                &[Length::FILL, Length::Px(ui.px(150)), Length::Px(ui.px(66))],
+                &[
+                    Length::FILL,
+                    Length::Px(ui.px(78)),
+                    Length::Px(ui.px(74)),
+                    Length::Px(ui.px(124)),
+                    Length::Px(ui.px(60)),
+                ],
             );
             ui.desktop_label(
                 cols[0],
-                &theme::truncate_chars(title, wrap.saturating_sub(20)),
+                &theme::truncate_chars(title, wrap.saturating_sub(32)),
                 palette::INK,
                 Align::Left,
             );
-            if ui.button(cols[1], &format!("Status: {}", theme::pretty_enum(status))) {
+            if ui.button(cols[1], "Checklists") {
+                return Some(SheetCommand::OpenChecklist(
+                    matter_id.clone(),
+                    title.clone(),
+                    *has_evidence,
+                ));
+            }
+            if ui.button(cols[2], "Judgment") {
+                return Some(SheetCommand::RecordJudgment(matter_id.clone()));
+            }
+            if ui.button(cols[3], &format!("Status: {}", theme::pretty_enum(status))) {
                 let at = MatterStatus::ALL
                     .iter()
                     .position(|known| known.as_str() == status)
@@ -2723,10 +3248,10 @@ fn draw_sheet_row(ui: &mut Ui<'_>, r: Rect, row: &SheetRow, wrap: usize) -> Opti
                 return Some(SheetCommand::CycleStatus(matter_id.clone(), next));
             }
             if *selected {
-                theme::status_badge(ui, cols[2], "Current", BadgeTone::Ok);
+                theme::status_badge(ui, cols[4], "Current", BadgeTone::Ok);
                 return None;
             }
-            ui.button(cols[2], "Switch")
+            ui.button(cols[4], "Switch")
                 .then(|| SheetCommand::OpenMatter(matter_id.clone()))
         }
         SheetRow::Credit {
@@ -2895,6 +3420,93 @@ pub fn open_printable_html(
         .active_case()
         .map_or_else(|| "case".to_owned(), |(id, _)| id.0.clone());
     let path = std::env::temp_dir().join(format!("evidence-{case_slug}-{suffix}.html"));
+    std::fs::write(&path, html).map_err(|err| err.to_string())?;
+    theme::open_external(&path).map_err(|err| err.to_string())?;
+    Ok(path)
+}
+
+/// Writes the multi-lane Suppression / Motion Timeline HTML export and opens it for printing.
+pub fn open_printable_motion_timeline(workspace: &Workspace) -> Result<PathBuf, String> {
+    let html = workspace
+        .motion_timeline_html(
+            &[
+                crate::TimelineLane::Recorded,
+                crate::TimelineLane::PoliceNarrative,
+                crate::TimelineLane::WitnessAccount,
+                crate::TimelineLane::ClientAccount,
+            ],
+            ExportAudience::Disclosable,
+        )
+        .map_err(|err| err.to_string())?;
+    let case_slug = workspace
+        .active_case()
+        .map_or_else(|| "case".to_owned(), |(id, _)| id.0.clone());
+    let path = std::env::temp_dir().join(format!("gideon-{case_slug}-motion-timeline.html"));
+    std::fs::write(&path, html).map_err(|err| err.to_string())?;
+    theme::open_external(&path).map_err(|err| err.to_string())?;
+    Ok(path)
+}
+
+/// Writes the Witness Cross / Impeachment Sheet HTML export for the first witness
+/// entity in the active case and opens it for printing.
+pub fn open_printable_impeachment_sheet(workspace: &Workspace) -> Result<PathBuf, String> {
+    let people = workspace
+        .case_person_entities()
+        .map_err(|err| err.to_string())?;
+    let (entity_id, _) = people
+        .first()
+        .ok_or_else(|| "No person entities recorded in this case yet.".to_owned())?;
+    open_printable_impeachment_sheet_for(workspace, entity_id)
+}
+
+/// Writes the Witness Cross / Impeachment Sheet HTML export for one specific
+/// witness entity and opens it for printing.
+pub fn open_printable_impeachment_sheet_for(
+    workspace: &Workspace,
+    entity_id: &str,
+) -> Result<PathBuf, String> {
+    let html = workspace
+        .witness_impeachment_html(entity_id, ExportAudience::WorkFile)
+        .map_err(|err| err.to_string())?;
+    let case_slug = workspace
+        .active_case()
+        .map_or_else(|| "case".to_owned(), |(id, _)| id.0.clone());
+    let path =
+        std::env::temp_dir().join(format!("gideon-{case_slug}-impeachment-{entity_id}.html"));
+    std::fs::write(&path, html).map_err(|err| err.to_string())?;
+    theme::open_external(&path).map_err(|err| err.to_string())?;
+    Ok(path)
+}
+
+/// Writes the privileged Pozner & Dodd § 10.08 Cross-Examination Plan HTML for
+/// one witness and opens it for printing.
+pub fn open_printable_cross_plan(
+    workspace: &Workspace,
+    witness_entity_id: &str,
+) -> Result<PathBuf, String> {
+    let html = workspace
+        .export_cross_plan_html(witness_entity_id)
+        .map_err(|err| err.to_string())?;
+    let case_slug = workspace
+        .active_case()
+        .map_or_else(|| "case".to_owned(), |(id, _)| id.0.clone());
+    let path = std::env::temp_dir().join(format!(
+        "gideon-{case_slug}-cross-plan-{witness_entity_id}.html"
+    ));
+    std::fs::write(&path, html).map_err(|err| err.to_string())?;
+    theme::open_external(&path).map_err(|err| err.to_string())?;
+    Ok(path)
+}
+
+/// Writes the plain-language courtroom Proof Outline HTML and opens it for printing.
+pub fn open_printable_proof_outline(workspace: &Workspace) -> Result<PathBuf, String> {
+    let html = workspace
+        .export_proof_outline_html(ExportAudience::WorkFile)
+        .map_err(|err| err.to_string())?;
+    let case_slug = workspace
+        .active_case()
+        .map_or_else(|| "case".to_owned(), |(id, _)| id.0.clone());
+    let path = std::env::temp_dir().join(format!("gideon-{case_slug}-proof-outline.html"));
     std::fs::write(&path, html).map_err(|err| err.to_string())?;
     theme::open_external(&path).map_err(|err| err.to_string())?;
     Ok(path)

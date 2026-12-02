@@ -8,22 +8,26 @@ use liminalkit::prelude::*;
 use liminalkit::text::TextStyle;
 use liminalkit::ui::Overlay;
 use office_core::{
-    ALERT_SUGGESTIONS, AppearanceType, CustodyState, DeadlineOrigin, MatterStatus, NoteScope,
-    OfferState, PossiblePerson, ProposedClientContact, USER_ROLES,
+    ALERT_SUGGESTIONS, AppealClientElection, AppearanceType, ChargeTemplateView,
+    ChecklistItemStatus, ChecklistStageTemplateView, CountDispositionManner, CustodyState,
+    DeadlineOrigin, MatterResolutionDraft, MatterStatus, MentionTag, NoteScope, OfferState,
+    PossiblePerson, ProposedChargeTemplate, ProposedChecklistItem, ProposedClientContact,
+    ProposedCountDisposition, ProposedDeadline, ProposedJudgment, SentenceConcurrency, USER_ROLES,
 };
 
 use crate::gui::{
     ClientDraft, CourtDetailView, CourtOutcomeDraft, DeadlineDraft, EvidenceLink, MatterDraft,
-    NoteDraft, SettingDraft, SheetField, Workspace,
+    MatterOutcomeAction, NoteDraft, SettingDraft, SheetField, Workspace,
 };
 use crate::{
     AcousticEventCandidateRow, AcousticReadiness, AdvocacyKind, CaptionCandidateRow,
     CaptionReadiness, CaseId, ChargePosture, DiarizationReadiness, DiarizeCandidateRow,
-    DiscoveryDropPlan, EdgeKind, HardwareStatus, NodeKind, NodeRef, OcrReadiness, ProposedCharge,
-    ProposedElement, SceneOcrCandidateRow, SpeechReadiness, SyncCandidateRow, VisualIndexCandidate,
-    VisualReadiness,
+    DiscoveryDropPlan, EdgeKind, ElementAssessment, HardwareStatus, NodeKind, NodeRef,
+    OcrReadiness, ProposedCharge, ProposedElement, ReferenceBinderEntry, SceneOcrCandidateRow,
+    SpeechReadiness, SyncCandidateRow, VisualIndexCandidate, VisualReadiness,
 };
 
+use super::pdf_viewer::EmbeddedPdfViewer;
 use super::theme::{self, BadgeTone, DesktopLabels as _, MONO_FONT, UI_FONT, palette};
 
 /// Events emitted by a modal dialog back to the root screen.
@@ -54,6 +58,32 @@ pub enum ModalAction {
     RefreshHardware,
     /// Wake the background intake coordinator and display a status toast.
     WakeWithToast(String),
+    /// Load the demo misdemeanor docket and both discovery fixtures.
+    SeedDemo,
+    /// Open native folder picker for the local Reference Binder.
+    PickReferenceFolder,
+    /// Open native file picker to import a `gideon-charge-pack/v1` JSON pack.
+    PickChargePackJson,
+    /// Open New Deadline modal for one matter (spawned from a checklist item).
+    OpenNewDeadline(String),
+    /// Open Add Alert modal for one client (spawned from a checklist item).
+    OpenAddAlert(String),
+    /// Open Quick Note modal with optional `@mention` prefill text.
+    OpenQuickNote {
+        /// Note scope.
+        scope: NoteScope,
+        /// Subject identifier.
+        subject_id: String,
+        /// Display label.
+        subject_label: String,
+        /// Optional prefill text.
+        prefill: String,
+    },
+    /// Open New Privileged Issue modal (spawned from Proof Outline or Checklist).
+    OpenNewIssue {
+        /// Optional title prefill.
+        title_prefill: String,
+    },
 }
 
 /// Modal controller owned by the root screen.
@@ -64,6 +94,7 @@ pub struct ModalHost {
     focused_once: bool,
 }
 
+#[allow(clippy::large_enum_variant, clippy::type_complexity)]
 enum ActiveModal {
     SwitchUser {
         users: Vec<(String, String, String)>,
@@ -121,9 +152,19 @@ enum ActiveModal {
     },
     LogOutcome {
         appearance_id: String,
+        appearance_date: String,
         client_id: String,
         client_name: String,
-        matter_ids: Vec<String>,
+        /// Per-matter rows: `(matter_id, label, resolve_now, target_status_idx, manner_idx, disposition, override_note)`.
+        matters: Vec<(
+            String,
+            String,
+            bool,
+            usize,
+            usize,
+            TextFieldState,
+            TextFieldState,
+        )>,
         outcome: TextFieldState,
         update_custody: bool,
         custody_idx: usize,
@@ -131,12 +172,19 @@ enum ActiveModal {
         offer_idx: usize,
         offer_summary: TextFieldState,
         contacted_today: bool,
+        close_open_custody: bool,
+        cancel_future_settings: bool,
+        credit_granted: TextFieldState,
+        appeal_election_idx: usize,
+        /// Statutory post-judgment deadlines: `(enabled, description, due_date)`.
+        statutory_deadlines: Vec<(bool, String, TextFieldState)>,
         note: TextAreaState,
         schedule_next: bool,
         next_date: TextFieldState,
         next_time: TextFieldState,
         next_type_idx: usize,
         next_judge: TextFieldState,
+        scroll: ScrollState,
     },
     QuickNote {
         scope: NoteScope,
@@ -163,10 +211,93 @@ enum ActiveModal {
         prop_scroll: ScrollState,
     },
     NewCharge {
+        templates: Vec<ChargeTemplateView>,
+        selected_template: Option<usize>,
+        template_notice: Option<String>,
         label: TextFieldState,
         citation: TextFieldState,
+        grade: TextFieldState,
         posture_idx: usize,
         elements: TextAreaState,
+        save_as_template: bool,
+        tpl_jurisdiction: TextFieldState,
+        tpl_pattern_ref: TextFieldState,
+        scroll: ScrollState,
+    },
+    NewPropositionForElement {
+        element_id: String,
+        element_label: String,
+        text: TextFieldState,
+        assessment_idx: usize,
+        notes: TextFieldState,
+    },
+    RecordJudgment {
+        matter_id: String,
+        matter_label: String,
+        client_id: String,
+        entered_on: TextFieldState,
+        status_idx: usize,
+        /// Per-count rows: `(evidence_charge_id, label, original_statute, amended_statute, amended_grade, manner_idx, sentence_terms)`.
+        counts: Vec<(
+            Option<String>,
+            TextFieldState,
+            TextFieldState,
+            TextFieldState,
+            TextFieldState,
+            usize,
+            TextFieldState,
+        )>,
+        incarceration_imposed: TextFieldState,
+        incarceration_suspended: TextFieldState,
+        supervision_term: TextFieldState,
+        fines_and_costs: TextFieldState,
+        restitution: TextFieldState,
+        calculated_credit_days: u32,
+        credit_granted: TextFieldState,
+        close_open_custody: bool,
+        cancel_future_settings: bool,
+        appeal_election_idx: usize,
+        statutory_deadlines: Vec<(bool, String, TextFieldState)>,
+        open_appeal_matter: bool,
+        appellate_court_number: TextFieldState,
+        scroll: ScrollState,
+    },
+    CrossChapters {
+        witness_entity_id: String,
+        witness_name: String,
+        new_title: TextFieldState,
+        new_goal: TextFieldState,
+        selected_chapter_id: Option<String>,
+        new_line_statement: TextFieldState,
+        new_line_tactic: TextFieldState,
+        /// Anchor options: `(Option<content_id>, short label)`.
+        anchor_options: Vec<(Option<String>, String)>,
+        anchor_idx: usize,
+        scroll: ScrollState,
+    },
+    MatterChecklist {
+        matter_id: String,
+        matter_label: String,
+        client_id: String,
+        has_evidence_case: bool,
+        stage_templates: Vec<ChecklistStageTemplateView>,
+        stage_idx: usize,
+        custom_label: TextFieldState,
+        scroll: ScrollState,
+    },
+    MentionTriage {
+        /// 0=All, 1=@investigator, 2=@socialwork, 3=@immigration, 4=@supervisor
+        tag_idx: usize,
+        active_only: bool,
+        scroll: ScrollState,
+    },
+    ReferenceBinder {
+        folder: Option<std::path::PathBuf>,
+        entries: Vec<ReferenceBinderEntry>,
+        filter: TextFieldState,
+        selected_idx: Option<usize>,
+        viewer: Box<EmbeddedPdfViewer>,
+        list_scroll: ScrollState,
     },
     NewIssue {
         kind_idx: usize,
@@ -249,10 +380,26 @@ const ADVOCACY_KINDS: [(&str, AdvocacyKind); 5] = [
     ("Mitigation", AdvocacyKind::MitigationTheme),
 ];
 
-const CHARGE_POSTURES: [(&str, ChargePosture); 3] = [
+const CHARGE_POSTURES: [(&str, ChargePosture); 4] = [
     ("Charged", ChargePosture::Charged),
     ("Lesser Candidate", ChargePosture::LesserCandidate),
     ("Alternative", ChargePosture::Alternative),
+    ("Dismissed", ChargePosture::Dismissed),
+];
+
+const RESOLUTION_STATUSES: [(&str, MatterStatus); 5] = [
+    ("Closed", MatterStatus::Closed),
+    ("Diversion", MatterStatus::DiversionSupervision),
+    ("Post-Conv.", MatterStatus::PostConviction),
+    ("On Appeal", MatterStatus::OnAppeal),
+    ("Withdrawn", MatterStatus::Withdrawn),
+];
+
+const APPEAL_ELECTIONS: [(&str, Option<AppealClientElection>); 4] = [
+    ("None", None),
+    ("Requested", Some(AppealClientElection::RequestedAppeal)),
+    ("Declined", Some(AppealClientElection::DeclinedInWriting)),
+    ("Undecided", Some(AppealClientElection::Undecided)),
 ];
 
 const CONTACT_KINDS: [(&str, office_core::ContactKind); 4] = [
@@ -445,12 +592,26 @@ impl ModalHost {
         self.overlay.open_dialog((520, 400));
     }
 
-    /// Opens the courtroom Outcome & Continue dialog for a docket setting.
+    /// Opens the courtroom Outcome & Continue / Resolve dialog for a docket setting.
     pub fn open_log_outcome(&mut self, detail: &CourtDetailView) {
-        let matter_ids = detail
+        let matters = detail
             .matters
             .iter()
-            .map(|m| m.matter.id.clone())
+            .map(|m| {
+                let label = m.matter.court_number.as_deref().map_or_else(
+                    || m.matter.caption.clone(),
+                    |num| format!("{num} — {}", m.matter.caption),
+                );
+                (
+                    m.matter.id.clone(),
+                    label,
+                    false,
+                    0usize,
+                    3usize, // default PleaGuilty when resolved
+                    TextFieldState::new(),
+                    TextFieldState::new(),
+                )
+            })
             .collect::<Vec<_>>();
         let custody_idx = detail
             .matters
@@ -477,12 +638,18 @@ impl ModalHost {
             .unwrap_or_default();
         let next_date = office_core::CivilDate::parse(&detail.date)
             .map_or_else(|| detail.date.clone(), |d| d.add_weeks(2).to_text());
+        let statutory_deadlines = Workspace::statutory_post_judgment_deadlines(&detail.date)
+            .into_iter()
+            .enumerate()
+            .map(|(i, (desc, due))| (i < 2, desc, TextFieldState::with_text(due)))
+            .collect();
 
         self.active = Some(ActiveModal::LogOutcome {
             appearance_id: detail.appearance_id.clone(),
+            appearance_date: detail.date.clone(),
             client_id: detail.client.id.clone(),
             client_name: detail.client.display_name.clone(),
-            matter_ids,
+            matters,
             outcome: TextFieldState::with_text(detail.outcome.as_deref().unwrap_or("")),
             update_custody: false,
             custody_idx,
@@ -490,15 +657,21 @@ impl ModalHost {
             offer_idx,
             offer_summary: TextFieldState::with_text(offer_summary),
             contacted_today: true,
+            close_open_custody: true,
+            cancel_future_settings: true,
+            credit_granted: TextFieldState::new(),
+            appeal_election_idx: 0,
+            statutory_deadlines,
             note: TextAreaState::new(),
             schedule_next: true,
             next_date: TextFieldState::with_text(next_date),
             next_time: TextFieldState::with_text(detail.time.as_deref().unwrap_or("09:00")),
-            next_type_idx: 1,
+            next_type_idx: 2, // Pretrial in AppearanceType::ALL
             next_judge: TextFieldState::with_text(detail.judge.as_deref().unwrap_or("")),
+            scroll: ScrollState::new(),
         });
         self.error = None;
-        self.overlay.open_dialog((600, 560));
+        self.overlay.open_dialog((680, 620));
     }
 
     /// Opens Quick Note modal pre-bound to a client, matter, or setting.
@@ -597,23 +770,267 @@ impl ModalHost {
         self.overlay.open_dialog((580, 490));
     }
 
-    /// Opens typed Add Charge & Elements dialog.
-    pub fn open_new_charge(&mut self) {
+    /// Opens typed Add Charge & Elements dialog with Office Charge Template picker.
+    pub fn open_new_charge(&mut self, workspace: &Workspace) {
+        let templates = workspace.list_charge_templates(None).unwrap_or_default();
         self.active = Some(ActiveModal::NewCharge {
+            templates,
+            selected_template: None,
+            template_notice: None,
             label: TextFieldState::new(),
             citation: TextFieldState::new(),
+            grade: TextFieldState::new(),
             posture_idx: 0,
             elements: TextAreaState::new(),
+            save_as_template: false,
+            tpl_jurisdiction: TextFieldState::with_text("LOCAL".to_owned()),
+            tpl_pattern_ref: TextFieldState::new(),
+            scroll: ScrollState::default(),
         });
         self.error = None;
-        self.overlay.open_dialog((540, 420));
+        self.overlay.open_dialog((640, 560));
     }
 
-    /// Opens typed Add Privileged Issue dialog.
+    /// Opens Quick Note modal with optional initial body text (for `@mention` spawns).
+    pub fn open_quick_note_prefilled(
+        &mut self,
+        scope: NoteScope,
+        subject_id: String,
+        subject_label: String,
+        prefill: String,
+    ) {
+        self.active = Some(ActiveModal::QuickNote {
+            scope,
+            subject_id,
+            subject_label,
+            body: TextAreaState::with_text(prefill),
+        });
+        self.error = None;
+        self.overlay.open_dialog((520, 340));
+    }
+
+    /// Opens in-place `+ Proposition` modal mapped directly to one element in Proof Outline.
+    pub fn open_new_proposition_for_element(&mut self, element_id: String, element_label: String) {
+        self.active = Some(ActiveModal::NewPropositionForElement {
+            element_id,
+            element_label,
+            text: TextFieldState::new(),
+            assessment_idx: 0,
+            notes: TextFieldState::new(),
+        });
+        self.error = None;
+        self.overlay.open_dialog((560, 320));
+    }
+
+    /// Opens dedicated count-by-count `RecordJudgment` modal auto-seeded from linked
+    /// `evidence.sqlite` charges (with live calculated custody credit sanity check).
+    pub fn open_record_judgment(&mut self, workspace: &Workspace, matter_id: &str) {
+        let Ok(profile) = workspace.office_matter_profile(matter_id) else {
+            return;
+        };
+        let today = workspace
+            .office_today()
+            .unwrap_or_else(|_| theme::today_date());
+        let mut counts = Vec::new();
+        if profile.evidence_case_id.is_some()
+            && let Ok(outline) = workspace.proof_outline(crate::ExportAudience::Disclosable)
+        {
+            for ch in outline.active_charges {
+                counts.push((
+                    Some(ch.charge_id),
+                    TextFieldState::with_text(ch.label),
+                    TextFieldState::with_text(ch.citation.unwrap_or_default()),
+                    TextFieldState::new(),
+                    TextFieldState::with_text(ch.grade.unwrap_or_default()),
+                    3usize, // Guilty Plea default
+                    TextFieldState::new(),
+                ));
+            }
+        }
+        if counts.is_empty() {
+            let label = profile
+                .charge_summary
+                .clone()
+                .unwrap_or_else(|| profile.caption.clone());
+            counts.push((
+                None,
+                TextFieldState::with_text(label),
+                TextFieldState::new(),
+                TextFieldState::new(),
+                TextFieldState::new(),
+                3usize,
+                TextFieldState::new(),
+            ));
+        }
+        let statutory_deadlines = Workspace::statutory_post_judgment_deadlines(&today)
+            .into_iter()
+            .map(|(desc, due)| (false, desc, TextFieldState::with_text(due)))
+            .collect();
+        let matter_label = profile.court_number.as_deref().map_or_else(
+            || profile.caption.clone(),
+            |num| format!("{num} — {}", profile.caption),
+        );
+        let calculated_credit_days = profile.credit_days;
+        let close_open_custody = profile.custody_periods.iter().any(|p| p.ended_on.is_none());
+        self.active = Some(ActiveModal::RecordJudgment {
+            matter_id: profile.id,
+            matter_label,
+            client_id: profile.client_id,
+            entered_on: TextFieldState::with_text(today),
+            status_idx: 0,
+            counts,
+            incarceration_imposed: TextFieldState::new(),
+            incarceration_suspended: TextFieldState::new(),
+            supervision_term: TextFieldState::new(),
+            fines_and_costs: TextFieldState::new(),
+            restitution: TextFieldState::new(),
+            calculated_credit_days,
+            credit_granted: TextFieldState::new(),
+            close_open_custody,
+            cancel_future_settings: true,
+            appeal_election_idx: 0,
+            statutory_deadlines,
+            open_appeal_matter: false,
+            appellate_court_number: TextFieldState::new(),
+            scroll: ScrollState::default(),
+        });
+        self.error = None;
+        self.overlay.open_dialog((780, 640));
+    }
+
+    /// Opens the privileged Pozner & Dodd § 10.08 Cross-Examination Chapter Builder.
+    pub fn open_cross_chapters(
+        &mut self,
+        workspace: &Workspace,
+        witness_entity_id: String,
+        witness_name: String,
+    ) {
+        let mut anchor_options: Vec<(Option<String>, String)> = vec![(
+            None,
+            "Framing / setup question (no pinned source)".to_owned(),
+        )];
+        if let Ok(sheet) =
+            workspace.witness_impeachment_sheet(&witness_entity_id, crate::ExportAudience::WorkFile)
+        {
+            for row in sheet.rows {
+                anchor_options.push((
+                    Some(row.statement_id),
+                    format!(
+                        "{} @ {} — {}",
+                        row.source,
+                        row.locator,
+                        theme::truncate_chars(&row.text, 44)
+                    ),
+                ));
+            }
+        }
+        let selected_chapter_id = workspace
+            .cross_examination_plan(&witness_entity_id)
+            .ok()
+            .and_then(|p| p.chapters.first().map(|c| c.id.clone()));
+        self.active = Some(ActiveModal::CrossChapters {
+            witness_entity_id,
+            witness_name,
+            new_title: TextFieldState::new(),
+            new_goal: TextFieldState::new(),
+            selected_chapter_id,
+            new_line_statement: TextFieldState::new(),
+            new_line_tactic: TextFieldState::new(),
+            anchor_options,
+            anchor_idx: 0,
+            scroll: ScrollState::default(),
+        });
+        self.error = None;
+        self.overlay.open_dialog((780, 600));
+    }
+
+    /// Opens Amsterdam / NLADA non-blocking procedural stage checklists for one matter.
+    pub fn open_matter_checklist(
+        &mut self,
+        workspace: &mut Workspace,
+        matter_id: String,
+        matter_label: String,
+        client_id: String,
+        has_evidence_case: bool,
+    ) {
+        let _ = workspace.ensure_default_checklist_templates();
+        let stage_templates = workspace.list_checklist_templates().unwrap_or_default();
+        self.active = Some(ActiveModal::MatterChecklist {
+            matter_id,
+            matter_label,
+            client_id,
+            has_evidence_case,
+            stage_templates,
+            stage_idx: 0,
+            custom_label: TextFieldState::new(),
+            scroll: ScrollState::default(),
+        });
+        self.error = None;
+        self.overlay.open_dialog((760, 580));
+    }
+
+    /// Opens the holistic `@Mention` Triage queue across the office.
+    pub fn open_mention_triage(&mut self) {
+        self.active = Some(ActiveModal::MentionTriage {
+            tag_idx: 0,
+            active_only: true,
+            scroll: ScrollState::default(),
+        });
+        self.error = None;
+        self.overlay.open_dialog((760, 560));
+    }
+
+    /// Opens the workstation-local Reference Binder PDF drawer (powered by `exprim`).
+    pub fn open_reference_binder(
+        &mut self,
+        workspace: &Workspace,
+        waker: Option<liminalkit::windowing::Waker>,
+    ) {
+        let folder = workspace.reference_binder_dir();
+        let entries = workspace.reference_binder_pdfs();
+        let viewer = Box::new(EmbeddedPdfViewer::new());
+        if let Some(w) = waker {
+            viewer.attach_waker(w);
+        }
+        self.active = Some(ActiveModal::ReferenceBinder {
+            folder,
+            entries,
+            filter: TextFieldState::new(),
+            selected_idx: None,
+            viewer,
+            list_scroll: ScrollState::default(),
+        });
+        self.error = None;
+        self.overlay.open_dialog((920, 660));
+    }
+
+    /// Refreshes the open Reference Binder modal after the user picks a new folder.
+    pub fn refresh_reference_binder(&mut self, workspace: &Workspace) {
+        if let Some(ActiveModal::ReferenceBinder {
+            folder,
+            entries,
+            selected_idx,
+            viewer,
+            ..
+        }) = self.active.as_mut()
+        {
+            *folder = workspace.reference_binder_dir();
+            *entries = workspace.reference_binder_pdfs();
+            *selected_idx = None;
+            viewer.clear();
+        }
+    }
+
+    /// Opens typed Add Privileged Issue dialog, with optional title prefill.
     pub fn open_new_issue(&mut self) {
+        self.open_new_issue_prefilled(String::new());
+    }
+
+    /// Opens typed Add Privileged Issue dialog prefilled with a title.
+    pub fn open_new_issue_prefilled(&mut self, title_prefill: String) {
         self.active = Some(ActiveModal::NewIssue {
             kind_idx: 0,
-            title: TextFieldState::new(),
+            title: TextFieldState::with_text(title_prefill),
             body: TextAreaState::new(),
         });
         self.error = None;
@@ -769,7 +1186,17 @@ impl ModalHost {
             Some(ActiveModal::QuickNote { .. }) => "Note",
             Some(ActiveModal::DropDiscovery { .. }) => "Import Media & Discovery",
             Some(ActiveModal::LinkEvidence { .. }) => "Link Evidence",
-            Some(ActiveModal::NewCharge { .. }) => "Add Charge",
+            Some(ActiveModal::NewCharge { .. }) => "Add Charge & Office Templates",
+            Some(ActiveModal::NewPropositionForElement { .. }) => "Add Proposition to Element",
+            Some(ActiveModal::RecordJudgment { .. }) => "Record Judgment & Count Dispositions",
+            Some(ActiveModal::CrossChapters { witness_name, .. }) => {
+                // Static fallback title; witness name is rendered in header inside modal.
+                let _ = witness_name;
+                "Cross-Examination Chapters (Privileged)"
+            }
+            Some(ActiveModal::MatterChecklist { .. }) => "Defense Procedural Checklists",
+            Some(ActiveModal::MentionTriage { .. }) => "Office @Mention Triage",
+            Some(ActiveModal::ReferenceBinder { .. }) => "Local Reference Binder (PDF)",
             Some(ActiveModal::NewIssue { .. }) => "Privileged Issue",
             Some(ActiveModal::AddContact { .. }) => "Add Contact",
             Some(ActiveModal::ReviseNote { .. }) => "Revise Note",
@@ -882,16 +1309,38 @@ impl ModalHost {
                         }
                     }
 
-                    let btns = hstack(
-                        rows[4],
-                        gap,
-                        &[Length::FILL, Length::Px(ui.px(96)), Length::Px(ui.px(110))],
-                    );
+                    let btns = if *first_run && users.is_empty() {
+                        hstack(
+                            rows[4],
+                            gap,
+                            &[
+                                Length::Px(ui.px(195)),
+                                Length::FILL,
+                                Length::Px(ui.px(84)),
+                                Length::Px(ui.px(110)),
+                            ],
+                        )
+                    } else {
+                        hstack(
+                            rows[4],
+                            gap,
+                            &[Length::FILL, Length::Px(ui.px(96)), Length::Px(ui.px(110))],
+                        )
+                    };
+                    let (cancel_rect, ok_rect) = if *first_run && users.is_empty() {
+                        if theme::btn(ui, btns[0], "Load Demo Docket", body_style, neutral) {
+                            action = ModalAction::SeedDemo;
+                            close_now = true;
+                        }
+                        (btns[2], btns[3])
+                    } else {
+                        (btns[1], btns[2])
+                    };
                     let cancel_label = if *first_run { "Skip" } else { "Cancel" };
-                    if theme::btn(ui, btns[1], cancel_label, body_style, neutral) {
+                    if theme::btn(ui, cancel_rect, cancel_label, body_style, neutral) {
                         close_now = true;
                     }
-                    if enter_pressed || theme::btn(ui, btns[2], "Continue", body_style, primary) {
+                    if enter_pressed || theme::btn(ui, ok_rect, "Continue", body_style, primary) {
                         let role = USER_ROLES[*role_idx % USER_ROLES.len()];
                         match workspace.set_acting_user(name.text(), role) {
                             Ok(msg) => {
@@ -1622,9 +2071,10 @@ impl ModalHost {
 
                 ActiveModal::LogOutcome {
                     appearance_id,
+                    appearance_date,
                     client_id,
                     client_name,
-                    matter_ids,
+                    matters,
                     outcome,
                     update_custody,
                     custody_idx,
@@ -1632,130 +2082,462 @@ impl ModalHost {
                     offer_idx,
                     offer_summary,
                     contacted_today,
+                    close_open_custody,
+                    cancel_future_settings,
+                    credit_granted,
+                    appeal_election_idx,
+                    statutory_deadlines,
                     note,
                     schedule_next,
                     next_date,
                     next_time,
                     next_type_idx,
                     next_judge,
+                    scroll,
                 } => {
-                    let mut flow = Flow::down(inner, ui.px(6));
+                    let any_resolved = matters.iter().any(|m| m.2);
+                    let any_continued = matters.iter().any(|m| !m.2);
+                    let footer_h = ui.px(56);
+                    let body_rect = Rect::new(
+                        inner.x,
+                        inner.y,
+                        inner.w,
+                        (inner.h - footer_h).max(ui.px(100)),
+                    );
+                    let footer_rect = Rect::new(
+                        inner.x,
+                        body_rect.bottom() + ui.px(4),
+                        inner.w,
+                        (inner.h - body_rect.h - ui.px(4)).max(ui.px(32)),
+                    );
+
+                    let content_h = ui.px(310)
+                        + ui.px(matters.len() as i32 * 56)
+                        + if any_resolved { ui.px(220) } else { 0 }
+                        + if any_continued && *schedule_next {
+                            ui.px(96)
+                        } else {
+                            0
+                        };
+                    ui.scroll_area(
+                        scroll,
+                        body_rect,
+                        (body_rect.w, content_h),
+                        |ui, content_rect, _| {
+                            let mut flow = Flow::down(content_rect, ui.px(6));
+
                     ui.desktop_label(
                         flow.take(ui.px(20)),
-                        &format!("{client_name} | {} covered matter(s)", matter_ids.len()),
+                        &format!("{client_name} | {} covered matter(s)", matters.len()),
                         palette::INK,
                         Align::Left,
                     );
 
-                    let orow = hstack(flow.take(ui.px(28)), gap, &[Length::Px(ui.px(88)), Length::FILL]);
+                    let orow = hstack(
+                        flow.take(ui.px(28)),
+                        gap,
+                        &[Length::Px(ui.px(96)), Length::FILL],
+                    );
                     ui.desktop_label(orow[0], "Outcome *", palette::MUTED, Align::Left);
                     claim_initial_focus(ui, orow[1]);
-                    ui.text_field(outcome, orow[1], "Outcome", false, false);
+                    ui.text_field(outcome, orow[1], "What happened in court", false, false);
 
-                    let crow = hstack(flow.take(ui.px(24)), gap, &[Length::Px(ui.px(130)), Length::FILL]);
+                    // Per-matter controls (continue vs. resolve/dispose)
+                    ui.desktop_label(
+                        flow.take(ui.px(18)),
+                        "Matters on this setting (check Resolve / Dispose per case for global pleas):",
+                        palette::MUTED,
+                        Align::Left,
+                    );
+                    for (
+                        _mid,
+                        label,
+                        resolve_now,
+                        status_idx,
+                        manner_idx,
+                        disp_field,
+                        override_field,
+                    ) in matters.iter_mut()
+                    {
+                        let mrow = hstack(
+                            flow.take(ui.px(24)),
+                            gap,
+                            &[Length::Px(ui.px(150)), Length::FILL],
+                        );
+                        ui.checkbox(mrow[0], resolve_now, "Resolve / Dispose");
+                        ui.desktop_label(mrow[1], label, palette::INK, Align::Left);
+
+                        if *resolve_now {
+                            let srow = hstack(
+                                flow.take(ui.px(24)),
+                                gap,
+                                &[Length::Px(ui.px(96)), Length::FILL],
+                            );
+                            ui.desktop_label(srow[0], "New status", palette::MUTED, Align::Left);
+                            let sl: Vec<&str> =
+                                RESOLUTION_STATUSES.iter().map(|(l, _)| *l).collect();
+                            if let Some(i) = ui.segmented(srow[1], &sl, *status_idx, mono, neutral, 2)
+                            {
+                                *status_idx = i;
+                            }
+
+                            let drow = hstack(
+                                flow.take(ui.px(26)),
+                                gap,
+                                &[Length::Px(ui.px(170)), Length::FILL],
+                            );
+                            let manner =
+                                CountDispositionManner::ALL[*manner_idx % CountDispositionManner::ALL.len()];
+                            if theme::btn(ui, drow[0], manner.label(), mono, neutral) {
+                                *manner_idx = (*manner_idx + 1) % CountDispositionManner::ALL.len();
+                            }
+                            ui.text_field(
+                                disp_field,
+                                drow[1],
+                                "Disposition / amended charge & sentence terms",
+                                false,
+                                false,
+                            );
+                        } else {
+                            let ov_row = hstack(
+                                flow.take(ui.px(24)),
+                                gap,
+                                &[Length::Px(ui.px(96)), Length::FILL],
+                            );
+                            ui.desktop_label(ov_row[0], "Override note", palette::MUTED, Align::Left);
+                            ui.text_field(
+                                override_field,
+                                ov_row[1],
+                                "Per-matter docket note (optional)",
+                                false,
+                                false,
+                            );
+                        }
+                    }
+
+                    if any_resolved {
+                        let r_opts = hstack(
+                            flow.take(ui.px(22)),
+                            gap,
+                            &[Length::FILL, Length::FILL],
+                        );
+                        ui.checkbox(r_opts[0], close_open_custody, "Close open custody periods");
+                        ui.checkbox(
+                            r_opts[1],
+                            cancel_future_settings,
+                            "Cancel/unlink future settings",
+                        );
+
+                        let cred_row = hstack(
+                            flow.take(ui.px(26)),
+                            gap,
+                            &[Length::Px(ui.px(130)), Length::Px(ui.px(90)), Length::FILL],
+                        );
+                        ui.desktop_label(
+                            cred_row[0],
+                            "Credit granted (days)",
+                            palette::MUTED,
+                            Align::Left,
+                        );
+                        ui.text_field(credit_granted, cred_row[1], "e.g. 14", false, false);
+                        let al: Vec<&str> = APPEAL_ELECTIONS.iter().map(|(l, _)| *l).collect();
+                        if let Some(i) =
+                            ui.segmented(cred_row[2], &al, *appeal_election_idx, mono, neutral, 2)
+                        {
+                            *appeal_election_idx = i;
+                        }
+
+                        ui.desktop_label(
+                            flow.take(ui.px(18)),
+                            "Statutory post-judgment deadlines (edit dates for your jurisdiction):",
+                            palette::MUTED,
+                            Align::Left,
+                        );
+                        for (enabled, desc, due_field) in statutory_deadlines.iter_mut() {
+                            let dl_row = hstack(
+                                flow.take(ui.px(24)),
+                                gap,
+                                &[Length::FILL, Length::Px(ui.px(110))],
+                            );
+                            ui.checkbox(dl_row[0], enabled, desc);
+                            ui.text_field(due_field, dl_row[1], "YYYY-MM-DD", false, false);
+                        }
+                    }
+
+                    let crow = hstack(
+                        flow.take(ui.px(24)),
+                        gap,
+                        &[Length::Px(ui.px(130)), Length::FILL],
+                    );
                     ui.checkbox(crow[0], update_custody, "Update custody");
                     if *update_custody {
                         let cl = ["Unknown", "Out", "In Custody", "Bond", "Hold"];
-                        if let Some(i) = ui.segmented(crow[1], &cl, *custody_idx, mono, neutral, 2) {
+                        if let Some(i) = ui.segmented(crow[1], &cl, *custody_idx, mono, neutral, 2)
+                        {
                             *custody_idx = i;
                         }
                     }
 
-                    let off_row = hstack(flow.take(ui.px(24)), gap, &[Length::Px(ui.px(130)), Length::FILL]);
+                    let off_row = hstack(
+                        flow.take(ui.px(24)),
+                        gap,
+                        &[Length::Px(ui.px(130)), Length::FILL],
+                    );
                     ui.checkbox(off_row[0], update_offer, "Update offer");
                     if *update_offer {
-                        let ol = ["None", "Extended", "Advisement", "Rejected", "Accepted", "Expired"];
-                        if let Some(i) = ui.segmented(off_row[1], &ol, *offer_idx, mono, neutral, 2) {
+                        let ol = [
+                            "None",
+                            "Extended",
+                            "Advisement",
+                            "Rejected",
+                            "Accepted",
+                            "Expired",
+                        ];
+                        if let Some(i) =
+                            ui.segmented(off_row[1], &ol, *offer_idx, mono, neutral, 2)
+                        {
                             *offer_idx = i;
                         }
                     }
                     if *update_offer {
-                        let srow = hstack(flow.take(ui.px(26)), gap, &[Length::Px(ui.px(130)), Length::FILL]);
+                        let srow = hstack(
+                            flow.take(ui.px(26)),
+                            gap,
+                            &[Length::Px(ui.px(130)), Length::FILL],
+                        );
                         ui.desktop_label(srow[0], "Offer terms", palette::MUTED, Align::Left);
                         ui.text_field(offer_summary, srow[1], "Offer terms", false, false);
                     }
 
                     ui.checkbox(flow.take(ui.px(22)), contacted_today, "Contacted today");
 
-                    let nrect = flow.take(ui.px(74));
-                    let ncols = hstack(nrect, gap, &[Length::Px(ui.px(88)), Length::FILL]);
+                    let nrect = flow.take(ui.px(64));
+                    let ncols = hstack(nrect, gap, &[Length::Px(ui.px(96)), Length::FILL]);
                     ui.desktop_label(ncols[0], "Note", palette::MUTED, Align::Left);
                     ui.text_area(note, ncols[1], "Court note", false);
 
-                    ui.checkbox(flow.take(ui.px(24)), schedule_next, "Schedule next setting");
-                    if *schedule_next {
-                        let nrow = hstack(
-                            flow.take(ui.px(28)),
-                            gap,
-                            &[
-                                Length::Px(ui.px(88)),
-                                Length::Px(ui.px(120)),
-                                Length::Px(ui.px(72)),
-                                Length::FILL,
-                            ],
+                    if any_continued {
+                        ui.checkbox(
+                            flow.take(ui.px(24)),
+                            schedule_next,
+                            "Schedule next setting (continued matters)",
                         );
-                        ui.desktop_label(nrow[0], "Next date", palette::MUTED, Align::Left);
-                        ui.text_field(next_date, nrow[1], "YYYY-MM-DD", false, false);
-                        ui.text_field(next_time, nrow[2], "HH:MM", false, false);
-                        ui.text_field(next_judge, nrow[3], "Judge", false, false);
+                        if *schedule_next {
+                            let nrow = hstack(
+                                flow.take(ui.px(28)),
+                                gap,
+                                &[
+                                    Length::Px(ui.px(96)),
+                                    Length::Px(ui.px(120)),
+                                    Length::Px(ui.px(72)),
+                                    Length::FILL,
+                                ],
+                            );
+                            ui.desktop_label(nrow[0], "Next date", palette::MUTED, Align::Left);
+                            ui.text_field(next_date, nrow[1], "YYYY-MM-DD", false, false);
+                            ui.text_field(next_time, nrow[2], "HH:MM", false, false);
+                            ui.text_field(next_judge, nrow[3], "Judge", false, false);
 
-                        let trow = hstack(flow.take(ui.px(26)), gap, &[Length::Px(ui.px(88)), Length::FILL]);
-                        ui.desktop_label(trow[0], "Next type", palette::MUTED, Align::Left);
-                        let tl = ["Arraign", "Pretrial", "Motions", "Plea", "Trial", "Sentencing"];
-                        if let Some(i) = ui.segmented(trow[1], &tl, *next_type_idx, mono, neutral, 2) {
-                            *next_type_idx = i;
+                            let trow = hstack(
+                                flow.take(ui.px(26)),
+                                gap,
+                                &[Length::Px(ui.px(96)), Length::FILL],
+                            );
+                            ui.desktop_label(trow[0], "Next type", palette::MUTED, Align::Left);
+                            let selected_type =
+                                AppearanceType::ALL[*next_type_idx % AppearanceType::ALL.len()];
+                            if theme::btn(
+                                ui,
+                                trow[1],
+                                &format!("{} (click to cycle)", theme::pretty_enum(selected_type.as_str())),
+                                mono,
+                                neutral,
+                            ) {
+                                *next_type_idx = (*next_type_idx + 1) % AppearanceType::ALL.len();
+                            }
                         }
                     }
+                        },
+                    );
 
+                    let mut fflow = Flow::down(footer_rect, ui.px(4));
                     if let Some(err) = &error_out {
-                        ui.desktop_label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
+                        ui.desktop_label(
+                            fflow.take(ui.px(18)),
+                            err,
+                            palette::DANGER_TEXT,
+                            Align::Left,
+                        );
                     }
                     let btns = hstack(
-                        flow.take(ui.px(32)),
+                        fflow.take(ui.px(32)),
                         gap,
-                        &[Length::FILL, Length::Px(ui.px(96)), Length::Px(ui.px(150))],
+                        &[Length::FILL, Length::Px(ui.px(96)), Length::Px(ui.px(160))],
                     );
                     if theme::btn(ui, btns[1], "Cancel", body_style, neutral) {
                         close_now = true;
                     }
                     if theme::btn(ui, btns[2], "Save Outcome", body_style, primary) {
-                        let next_type = [
-                            AppearanceType::Arraignment,
-                            AppearanceType::Pretrial,
-                            AppearanceType::Motion,
-                            AppearanceType::Plea,
-                            AppearanceType::Trial,
-                            AppearanceType::Sentencing,
-                        ][*next_type_idx % 6];
-                        let draft = CourtOutcomeDraft {
-                            appearance_id: appearance_id.clone(),
-                            client_id: client_id.clone(),
-                            matter_ids: matter_ids.clone(),
-                            outcome: outcome.text().trim().to_owned(),
-                            new_custody: update_custody
-                                .then(|| CustodyState::ALL[*custody_idx % CustodyState::ALL.len()]),
-                            new_offer: update_offer
-                                .then(|| OfferState::ALL[*offer_idx % OfferState::ALL.len()]),
-                            offer_summary: update_offer.then(|| opt(offer_summary.text())).flatten(),
-                            mark_contacted_today: *contacted_today,
-                            note: opt(note.text()),
-                            next_date: schedule_next.then(|| opt(next_date.text())).flatten(),
-                            next_time: schedule_next.then(|| opt(next_time.text())).flatten(),
-                            next_type: schedule_next.then_some(next_type),
-                            next_court_id: None,
-                            next_judge: schedule_next.then(|| opt(next_judge.text())).flatten(),
-                        };
-                        match workspace.record_outcome_and_continue(&draft) {
-                            Ok(res) => {
-                                let msg = if res.next_appearance_id.is_some() {
-                                    format!("Outcome logged and next setting scheduled for {}.", next_date.text().trim())
+                        let parsed_credit = match opt(credit_granted.text()) {
+                            Some(raw) => {
+                                if let Ok(days) = raw.parse::<u32>() {
+                                    Some(days)
                                 } else {
-                                    "Court outcome recorded.".to_owned()
-                                };
-                                action = ModalAction::Toast(msg);
-                                close_now = true;
+                                    error_out = Some(
+                                        "Credit granted must be a whole number of days.".to_owned(),
+                                    );
+                                    None
+                                }
                             }
-                            Err(err) => error_out = Some(err.to_string()),
+                            None => None,
+                        };
+                        if error_out.is_none() {
+                            let next_type =
+                                AppearanceType::ALL[*next_type_idx % AppearanceType::ALL.len()];
+                            let appeal_election =
+                                APPEAL_ELECTIONS[*appeal_election_idx % APPEAL_ELECTIONS.len()].1;
+                            let per_matter: Vec<MatterOutcomeAction> = matters
+                                .iter()
+                                .map(
+                                    |(
+                                        mid,
+                                        label,
+                                        resolve_now,
+                                        status_idx,
+                                        manner_idx,
+                                        disp_field,
+                                        override_field,
+                                    )| {
+                                        let resolve = resolve_now.then(|| {
+                                            let status = RESOLUTION_STATUSES
+                                                [*status_idx % RESOLUTION_STATUSES.len()]
+                                            .1;
+                                            let manner = CountDispositionManner::ALL
+                                                [*manner_idx % CountDispositionManner::ALL.len()];
+                                            let disp_text = opt(disp_field.text())
+                                                .or_else(|| Some(manner.label().to_owned()));
+                                            let deadlines: Vec<ProposedDeadline> =
+                                                statutory_deadlines
+                                                    .iter()
+                                                    .filter(|(on, _, due)| {
+                                                        *on && !due.text().trim().is_empty()
+                                                    })
+                                                    .map(|(_, desc, due)| ProposedDeadline {
+                                                        id: None,
+                                                        matter_id: mid.clone(),
+                                                        description: desc.clone(),
+                                                        due_date: due.text().trim().to_owned(),
+                                                        origin: DeadlineOrigin::Statutory,
+                                                        author_user_id: String::new(),
+                                                    })
+                                                    .collect();
+                                            MatterResolutionDraft {
+                                                status,
+                                                disposed_on: appearance_date.clone(),
+                                                disposition_summary: disp_text.clone(),
+                                                judgment: Some(ProposedJudgment {
+                                                    id: None,
+                                                    matter_id: mid.clone(),
+                                                    entered_on: appearance_date.clone(),
+                                                    summary: disp_text.clone(),
+                                                    incarceration_imposed: None,
+                                                    incarceration_suspended: None,
+                                                    sentence_concurrency:
+                                                        SentenceConcurrency::NotApplicable,
+                                                    concurrent_with_matter_id: None,
+                                                    credit_granted_days: parsed_credit,
+                                                    supervision_term: None,
+                                                    supervision_ends_on: None,
+                                                    fines_and_costs: None,
+                                                    restitution: None,
+                                                    diversion_review_on: None,
+                                                    collateral_terms: None,
+                                                    appeal_rights_advised_on: appeal_election
+                                                        .map(|_| appearance_date.clone()),
+                                                    appeal_client_election: appeal_election,
+                                                    appeal_advice_notes: None,
+                                                    counts: vec![ProposedCountDisposition {
+                                                        count_ordinal: 1,
+                                                        count_label: label.clone(),
+                                                        original_statute: None,
+                                                        original_grade: None,
+                                                        amended_statute: None,
+                                                        amended_grade: None,
+                                                        manner,
+                                                        sentence_terms: disp_text,
+                                                        notes: None,
+                                                        evidence_charge_id: None,
+                                                    }],
+                                                    author_user_id: String::new(),
+                                                }),
+                                                close_open_custody: *close_open_custody,
+                                                cancel_future_appearances: *cancel_future_settings,
+                                                deadlines,
+                                                author_user_id: String::new(),
+                                            }
+                                        });
+                                        MatterOutcomeAction {
+                                            matter_id: mid.clone(),
+                                            override_note: opt(override_field.text()),
+                                            new_custody: None,
+                                            new_offer: None,
+                                            offer_summary: None,
+                                            continue_to_next_setting: !*resolve_now,
+                                            resolve,
+                                        }
+                                    },
+                                )
+                                .collect();
+                            let draft = CourtOutcomeDraft {
+                                appearance_id: appearance_id.clone(),
+                                client_id: client_id.clone(),
+                                matter_ids: matters.iter().map(|m| m.0.clone()).collect(),
+                                per_matter,
+                                outcome: outcome.text().trim().to_owned(),
+                                new_custody: update_custody.then(|| {
+                                    CustodyState::ALL[*custody_idx % CustodyState::ALL.len()]
+                                }),
+                                new_offer: update_offer
+                                    .then(|| OfferState::ALL[*offer_idx % OfferState::ALL.len()]),
+                                offer_summary: update_offer
+                                    .then(|| opt(offer_summary.text()))
+                                    .flatten(),
+                                mark_contacted_today: *contacted_today,
+                                note: opt(note.text()),
+                                next_date: (*schedule_next && any_continued)
+                                    .then(|| opt(next_date.text()))
+                                    .flatten(),
+                                next_time: (*schedule_next && any_continued)
+                                    .then(|| opt(next_time.text()))
+                                    .flatten(),
+                                next_type: (*schedule_next && any_continued).then_some(next_type),
+                                next_court_id: None,
+                                next_judge: (*schedule_next && any_continued)
+                                    .then(|| opt(next_judge.text()))
+                                    .flatten(),
+                            };
+                            match workspace.record_outcome_and_continue(&draft) {
+                                Ok(res) => {
+                                    let resolved_n = res.resolved_matters.len();
+                                    let msg = match (resolved_n, res.next_appearance_id.is_some()) {
+                                        (n, true) if n > 0 => format!(
+                                            "Outcome logged: {n} matter(s) resolved; remaining continued to {}.",
+                                            next_date.text().trim()
+                                        ),
+                                        (n, false) if n > 0 => {
+                                            format!("Outcome logged: {n} matter(s) resolved.")
+                                        }
+                                        (0, true) => format!(
+                                            "Outcome logged and next setting scheduled for {}.",
+                                            next_date.text().trim()
+                                        ),
+                                        _ => "Court outcome recorded.".to_owned(),
+                                    };
+                                    action = ModalAction::Toast(msg);
+                                    close_now = true;
+                                }
+                                Err(err) => error_out = Some(err.to_string()),
+                            }
                         }
                     }
                 }
@@ -2135,40 +2917,199 @@ impl ModalHost {
                 }
 
                 ActiveModal::NewCharge {
+                    templates,
+                    selected_template,
+                    template_notice,
                     label,
                     citation,
+                    grade,
                     posture_idx,
                     elements,
+                    save_as_template,
+                    tpl_jurisdiction,
+                    tpl_pattern_ref,
+                    scroll,
                 } => {
-                    let mut flow = Flow::down(inner, ui.px(6));
-                    for (idx, (lbl, field, ph)) in [
-                        ("Offense *", &mut *label, "Offense"),
-                        ("Citation", &mut *citation, "Statute citation"),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        let cols = hstack(flow.take(ui.px(28)), gap, &[Length::Px(ui.px(88)), Length::FILL]);
-                        ui.desktop_label(cols[0], lbl, palette::MUTED, Align::Left);
-                        if idx == 0 {
-                            claim_initial_focus(ui, cols[1]);
+                    let body_h = (inner.h - ui.px(44)).max(ui.px(120));
+                    let body_rect = Rect::new(inner.x, inner.y, inner.w, body_h);
+                    let footer_rect =
+                        Rect::new(inner.x, inner.y + body_h + ui.px(6), inner.w, ui.px(34));
+                    let content_h = ui.px(560);
+                    ui.scroll_area(scroll, body_rect, (body_rect.w, content_h), |ui, cr, _| {
+                        let mut flow = Flow::down(cr, ui.px(6));
+                        let tpl_bar = hstack(
+                            flow.take(ui.px(26)),
+                            gap,
+                            &[Length::FILL, Length::Px(ui.px(164))],
+                        );
+                        ui.desktop_label(
+                            tpl_bar[0],
+                            &format!("Office Charge Templates ({} saved)", templates.len()),
+                            palette::MUTED,
+                            Align::Left,
+                        );
+                        if theme::btn(ui, tpl_bar[1], "Import JSON Pack...", body_style, neutral) {
+                            action = ModalAction::PickChargePackJson;
                         }
-                        ui.text_field(field, cols[1], ph, false, false);
-                    }
-                    let prow = hstack(flow.take(ui.px(26)), gap, &[Length::Px(ui.px(88)), Length::FILL]);
-                    ui.desktop_label(prow[0], "Posture", palette::MUTED, Align::Left);
-                    let plabels = CHARGE_POSTURES.map(|(l, _)| l);
-                    if let Some(i) = ui.segmented(prow[1], &plabels, *posture_idx, mono, neutral, 2) {
-                        *posture_idx = i;
-                    }
-                    ui.desktop_label(flow.take(ui.px(18)), "Elements (one per line)", palette::MUTED, Align::Left);
-                    let er = flow.take(ui.px(160));
-                    ui.text_area(elements, er, "One element per line", false);
-                    if let Some(err) = &error_out {
-                        ui.desktop_label(flow.take(ui.px(20)), err, palette::DANGER_TEXT, Align::Left);
-                    }
+                        if !templates.is_empty() {
+                            let trow = hstack(
+                                flow.take(ui.px(28)),
+                                gap,
+                                &[Length::Px(ui.px(92)), Length::FILL, Length::Px(ui.px(110))],
+                            );
+                            ui.desktop_label(trow[0], "Template", palette::MUTED, Align::Left);
+                            let idx = selected_template.unwrap_or(0) % templates.len();
+                            let tpl = &templates[idx];
+                            let tpl_summary = format!(
+                                "[{}] {} ({})",
+                                tpl.jurisdiction,
+                                tpl.label,
+                                tpl.citation.as_deref().unwrap_or("no cite")
+                            );
+                            if theme::btn(ui, trow[1], &tpl_summary, mono, neutral) {
+                                *selected_template = Some((idx + 1) % templates.len());
+                            }
+                            if theme::btn(ui, trow[2], "Apply", body_style, primary) {
+                                let chosen = &templates[idx];
+                                label.set_text(chosen.label.clone());
+                                citation.set_text(chosen.citation.clone().unwrap_or_default());
+                                grade.set_text(chosen.default_grade.clone().unwrap_or_default());
+                                let joined = chosen
+                                    .elements
+                                    .iter()
+                                    .map(|e| e.text.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                elements.set_text(joined);
+                                let eff = match (
+                                    chosen.effective_from.as_deref(),
+                                    chosen.effective_until.as_deref(),
+                                ) {
+                                    (Some(f), Some(u)) => format!(" (effective {f} to {u})"),
+                                    (Some(f), None) => format!(" (effective from {f})"),
+                                    _ => String::new(),
+                                };
+                                let pat = chosen
+                                    .pattern_instruction_ref
+                                    .as_deref()
+                                    .map(|r| format!(" [{r}]"))
+                                    .unwrap_or_default();
+                                *template_notice = Some(format!(
+                                    "OFFENSE-DATE CHECK{pat}{eff}: Verify statute & pattern jury instructions effective on the alleged offense date."
+                                ));
+                            }
+                        }
+                        if let Some(notice) = template_notice.as_deref() {
+                            ui.label_styled(
+                                flow.take(ui.px(22)),
+                                notice,
+                                mono,
+                                palette::WARN_TEXT,
+                                Align::Left,
+                            );
+                        }
+
+                        let off_row = hstack(
+                            flow.take(ui.px(28)),
+                            gap,
+                            &[Length::Px(ui.px(92)), Length::FILL],
+                        );
+                        ui.desktop_label(off_row[0], "Offense *", palette::MUTED, Align::Left);
+                        claim_initial_focus(ui, off_row[1]);
+                        ui.text_field(label, off_row[1], "Offense", false, false);
+
+                        let cite_link = crate::statute_link::resolve_statute_url(citation.text());
+                        let cite_row = hstack(
+                            flow.take(ui.px(28)),
+                            gap,
+                            &[
+                                Length::Px(ui.px(92)),
+                                Length::FILL,
+                                Length::Px(ui.px(124)),
+                            ],
+                        );
+                        ui.desktop_label(cite_row[0], "Citation", palette::MUTED, Align::Left);
+                        ui.text_field(
+                            citation,
+                            cite_row[1],
+                            "e.g. RCW 46.61.502 or 18 U.S.C. § 922(g)(1)",
+                            false,
+                            false,
+                        );
+                        if let Some(link) = cite_link
+                            && theme::btn(ui, cite_row[2], "Open Statute", mono, neutral)
+                        {
+                            match crate::statute_link::open_statute_in_browser(&link.url) {
+                                Ok(()) => {
+                                    action = ModalAction::Toast(format!(
+                                        "Opened {} in browser.",
+                                        link.source_label
+                                    ));
+                                }
+                                Err(err) => error_out = Some(err.to_string()),
+                            }
+                        }
+
+                        let grade_row = hstack(
+                            flow.take(ui.px(28)),
+                            gap,
+                            &[Length::Px(ui.px(92)), Length::FILL],
+                        );
+                        ui.desktop_label(grade_row[0], "Grade", palette::MUTED, Align::Left);
+                        ui.text_field(grade, grade_row[1], "e.g. Gross Misdemeanor / F5", false, false);
+
+                        let prow = hstack(
+                            flow.take(ui.px(26)),
+                            gap,
+                            &[Length::Px(ui.px(92)), Length::FILL],
+                        );
+                        ui.desktop_label(prow[0], "Posture", palette::MUTED, Align::Left);
+                        let plabels = CHARGE_POSTURES.map(|(l, _)| l);
+                        if let Some(i) = ui.segmented(prow[1], &plabels, *posture_idx, mono, neutral, 2)
+                        {
+                            *posture_idx = i;
+                        }
+                        ui.desktop_label(
+                            flow.take(ui.px(18)),
+                            "Elements (one per line)",
+                            palette::MUTED,
+                            Align::Left,
+                        );
+                        let er = flow.take(ui.px(140));
+                        ui.text_area(elements, er, "One statutory / pattern-instruction element per line", false);
+
+                        ui.checkbox(
+                            flow.take(ui.px(24)),
+                            save_as_template,
+                            "Save charge & elements to Office Charge Templates",
+                        );
+                        if *save_as_template {
+                            let tr = hstack(
+                                flow.take(ui.px(28)),
+                                gap,
+                                &[
+                                    Length::Px(ui.px(92)),
+                                    Length::Px(ui.px(100)),
+                                    Length::Px(ui.px(96)),
+                                    Length::FILL,
+                                ],
+                            );
+                            ui.desktop_label(tr[0], "Jurisdiction", palette::MUTED, Align::Left);
+                            ui.text_field(tpl_jurisdiction, tr[1], "WA / US", false, false);
+                            ui.desktop_label(tr[2], "Pattern Ref", palette::MUTED, Align::Left);
+                            ui.text_field(tpl_pattern_ref, tr[3], "e.g. WPIC 92.02", false, false);
+                        }
+                        if let Some(err) = &error_out {
+                            ui.desktop_label(
+                                flow.take(ui.px(20)),
+                                err,
+                                palette::DANGER_TEXT,
+                                Align::Left,
+                            );
+                        }
+                    });
                     let btns = hstack(
-                        flow.take(ui.px(32)),
+                        footer_rect,
                         gap,
                         &[Length::FILL, Length::Px(ui.px(96)), Length::Px(ui.px(120))],
                     );
@@ -2191,16 +3132,1160 @@ impl ModalHost {
                             label: label.text().trim().to_owned(),
                             citation: opt(citation.text()),
                             posture: CHARGE_POSTURES[*posture_idx % CHARGE_POSTURES.len()].1,
-                            grade: None,
-                            elements: parsed_elements,
+                            grade: opt(grade.text()),
+                            elements: parsed_elements.clone(),
                         };
                         match workspace.author_charge_typed(&proposal) {
                             Ok(ch) => {
-                                action = ModalAction::Toast(format!("Recorded charge '{}'.", ch.label));
+                                let mut note_msg = format!("Recorded charge '{}'.", ch.label);
+                                if *save_as_template && !parsed_elements.is_empty() {
+                                    let _ = workspace.save_charge_template(
+                                        &ProposedChargeTemplate {
+                                            id: None,
+                                            jurisdiction: opt(tpl_jurisdiction.text())
+                                                .unwrap_or_else(|| "OFFICE".to_owned()),
+                                            label: proposal.label.clone(),
+                                            citation: proposal.citation.clone(),
+                                            default_grade: proposal.grade.clone(),
+                                            pattern_instruction_ref: opt(tpl_pattern_ref.text()),
+                                            effective_from: None,
+                                            effective_until: None,
+                                            notes: None,
+                                            elements: parsed_elements
+                                                .into_iter()
+                                                .map(|e| e.text)
+                                                .collect(),
+                                            author_user_id: String::new(),
+                                        },
+                                    );
+                                    note_msg.push_str(" Saved to Office Charge Templates.");
+                                }
+                                action = ModalAction::Toast(note_msg);
                                 close_now = true;
                             }
                             Err(err) => error_out = Some(err.to_string()),
                         }
+                    }
+                }
+
+                ActiveModal::NewPropositionForElement {
+                    element_id,
+                    element_label,
+                    text,
+                    assessment_idx,
+                    notes,
+                } => {
+                    let mut flow = Flow::down(inner, ui.px(8));
+                    ui.label_styled(
+                        flow.take(ui.px(22)),
+                        &format!("Element: {}", theme::truncate_chars(element_label, 72)),
+                        mono,
+                        palette::MUTED,
+                        Align::Left,
+                    );
+                    let trow = hstack(
+                        flow.take(ui.px(28)),
+                        gap,
+                        &[Length::Px(ui.px(96)), Length::FILL],
+                    );
+                    ui.desktop_label(trow[0], "Proposition *", palette::MUTED, Align::Left);
+                    claim_initial_focus(ui, trow[1]);
+                    ui.text_field(
+                        text,
+                        trow[1],
+                        "Factual proposition bearing on this element",
+                        false,
+                        false,
+                    );
+                    let arow = hstack(
+                        flow.take(ui.px(26)),
+                        gap,
+                        &[Length::Px(ui.px(96)), Length::FILL],
+                    );
+                    ui.desktop_label(arow[0], "Direction", palette::MUTED, Align::Left);
+                    let assessments = [
+                        ("Supports", ElementAssessment::Supports),
+                        ("Opposes", ElementAssessment::Opposes),
+                        ("Uncertain", ElementAssessment::Uncertain),
+                        ("Excluded", ElementAssessment::Excluded),
+                    ];
+                    let alabels = assessments.map(|(l, _)| l);
+                    if let Some(i) =
+                        ui.segmented(arow[1], &alabels, *assessment_idx, mono, neutral, 2)
+                    {
+                        *assessment_idx = i;
+                    }
+                    let nrow = hstack(
+                        flow.take(ui.px(28)),
+                        gap,
+                        &[Length::Px(ui.px(96)), Length::FILL],
+                    );
+                    ui.desktop_label(nrow[0], "Rationale", palette::MUTED, Align::Left);
+                    ui.text_field(notes, nrow[1], "Optional mapping rationale", false, false);
+                    if let Some(err) = &error_out {
+                        ui.desktop_label(
+                            flow.take(ui.px(20)),
+                            err,
+                            palette::DANGER_TEXT,
+                            Align::Left,
+                        );
+                    }
+                    let btns = hstack(
+                        flow.take(ui.px(32)),
+                        gap,
+                        &[Length::FILL, Length::Px(ui.px(96)), Length::Px(ui.px(148))],
+                    );
+                    if theme::btn(ui, btns[1], "Cancel", body_style, neutral) {
+                        close_now = true;
+                    }
+                    if theme::btn(ui, btns[2], "Save & Map", body_style, primary) {
+                        let prop_text = text.text().trim().to_owned();
+                        if prop_text.is_empty() {
+                            error_out = Some("Proposition text is required.".to_owned());
+                        } else {
+                            match workspace.author_proposition(&prop_text) {
+                                Ok(prop) => {
+                                    let assessment =
+                                        assessments[*assessment_idx % assessments.len()].1;
+                                    match workspace.map_element_typed(
+                                        element_id,
+                                        &prop.id,
+                                        assessment,
+                                        opt(notes.text()).as_deref(),
+                                    ) {
+                                        Ok(_) => {
+                                            action = ModalAction::Toast(
+                                                "Proposition recorded and mapped to element."
+                                                    .to_owned(),
+                                            );
+                                            close_now = true;
+                                        }
+                                        Err(err) => error_out = Some(err.to_string()),
+                                    }
+                                }
+                                Err(err) => error_out = Some(err.to_string()),
+                            }
+                        }
+                    }
+                }
+
+                ActiveModal::RecordJudgment {
+                    matter_id,
+                    matter_label,
+                    client_id,
+                    entered_on,
+                    status_idx,
+                    counts,
+                    incarceration_imposed,
+                    incarceration_suspended,
+                    supervision_term,
+                    fines_and_costs,
+                    restitution,
+                    calculated_credit_days,
+                    credit_granted,
+                    close_open_custody,
+                    cancel_future_settings,
+                    appeal_election_idx,
+                    statutory_deadlines,
+                    open_appeal_matter,
+                    appellate_court_number,
+                    scroll,
+                } => {
+                    let body_h = (inner.h - ui.px(44)).max(ui.px(160));
+                    let body_rect = Rect::new(inner.x, inner.y, inner.w, body_h);
+                    let footer_rect =
+                        Rect::new(inner.x, inner.y + body_h + ui.px(6), inner.w, ui.px(34));
+                    let content_h = ui.px(520 + (counts.len() as i32 * 64));
+                    let mut add_count_clicked = false;
+                    ui.scroll_area(scroll, body_rect, (body_rect.w, content_h), |ui, cr, _| {
+                        let mut flow = Flow::down(cr, ui.px(6));
+                        ui.desktop_label(
+                            flow.take(ui.px(22)),
+                            matter_label,
+                            palette::INK,
+                            Align::Left,
+                        );
+                        let top = hstack(
+                            flow.take(ui.px(28)),
+                            gap,
+                            &[
+                                Length::Px(ui.px(84)),
+                                Length::Px(ui.px(116)),
+                                Length::Px(ui.px(68)),
+                                Length::FILL,
+                            ],
+                        );
+                        ui.desktop_label(top[0], "Entered *", palette::MUTED, Align::Left);
+                        claim_initial_focus(ui, top[1]);
+                        ui.text_field(entered_on, top[1], "YYYY-MM-DD", false, false);
+                        ui.desktop_label(top[2], "Status", palette::MUTED, Align::Left);
+                        let slabels = RESOLUTION_STATUSES.map(|(l, _)| l);
+                        if let Some(i) =
+                            ui.segmented(top[3], &slabels, *status_idx, mono, neutral, 2)
+                        {
+                            *status_idx = i;
+                        }
+
+                        // Count-by-count grid
+                        let hdr = hstack(
+                            flow.take(ui.px(24)),
+                            gap,
+                            &[Length::FILL, Length::Px(ui.px(108))],
+                        );
+                        ui.desktop_label(
+                            hdr[0],
+                            &format!("Count-by-Count Dispositions ({})", counts.len()),
+                            palette::MUTED,
+                            Align::Left,
+                        );
+                        if theme::btn(ui, hdr[1], "+ Add Count", mono, neutral) {
+                            add_count_clicked = true;
+                        }
+                        for (
+                            idx,
+                            (
+                                ev_id,
+                                clabel,
+                                orig_stat,
+                                amend_stat,
+                                amend_grade,
+                                manner_idx,
+                                terms,
+                            ),
+                        ) in counts.iter_mut().enumerate()
+                        {
+                            let r1 = hstack(
+                                flow.take(ui.px(26)),
+                                ui.px(4),
+                                &[
+                                    Length::Px(ui.px(46)),
+                                    Length::Flex(1.4),
+                                    Length::Flex(1.0),
+                                    Length::Px(ui.px(164)),
+                                ],
+                            );
+                            let tag = if ev_id.is_some() {
+                                format!("Ct {}*", idx + 1)
+                            } else {
+                                format!("Ct {}", idx + 1)
+                            };
+                            ui.label_styled(r1[0], &tag, mono, palette::MUTED, Align::Left);
+                            ui.text_field(clabel, r1[1], "Count offense", false, false);
+                            ui.text_field(orig_stat, r1[2], "Original statute", false, false);
+                            let manner =
+                                CountDispositionManner::ALL[*manner_idx % CountDispositionManner::ALL.len()];
+                            if theme::btn(ui, r1[3], manner.label(), mono, neutral) {
+                                *manner_idx = (*manner_idx + 1) % CountDispositionManner::ALL.len();
+                            }
+                            let r2 = hstack(
+                                flow.take(ui.px(26)),
+                                ui.px(4),
+                                &[
+                                    Length::Px(ui.px(46)),
+                                    Length::Flex(1.0),
+                                    Length::Px(ui.px(88)),
+                                    Length::Flex(1.5),
+                                ],
+                            );
+                            ui.label_styled(r2[0], "Amend", mono, palette::MUTED, Align::Left);
+                            ui.text_field(amend_stat, r2[1], "Amended statute", false, false);
+                            ui.text_field(amend_grade, r2[2], "Grade", false, false);
+                            ui.text_field(terms, r2[3], "Count sentence / notes", false, false);
+                        }
+
+                        // Aggregate sentence & live custody credit check
+                        let s1 = hstack(
+                            flow.take(ui.px(28)),
+                            gap,
+                            &[
+                                Length::Px(ui.px(74)),
+                                Length::FILL,
+                                Length::Px(ui.px(82)),
+                                Length::FILL,
+                            ],
+                        );
+                        ui.desktop_label(s1[0], "Imposed", palette::MUTED, Align::Left);
+                        ui.text_field(incarceration_imposed, s1[1], "e.g. 12m jail", false, false);
+                        ui.desktop_label(s1[2], "Suspended", palette::MUTED, Align::Left);
+                        ui.text_field(incarceration_suspended, s1[3], "e.g. 10m susp", false, false);
+
+                        let s2 = hstack(
+                            flow.take(ui.px(28)),
+                            gap,
+                            &[
+                                Length::Px(ui.px(74)),
+                                Length::FILL,
+                                Length::Px(ui.px(82)),
+                                Length::FILL,
+                            ],
+                        );
+                        ui.desktop_label(s2[0], "Supervision", palette::MUTED, Align::Left);
+                        ui.text_field(supervision_term, s2[1], "e.g. 24m prob", false, false);
+                        ui.desktop_label(s2[2], "Fines/Rest.", palette::MUTED, Align::Left);
+                        ui.text_field(fines_and_costs, s2[3], "Fines & costs", false, false);
+
+                        let r_rest = hstack(
+                            flow.take(ui.px(28)),
+                            gap,
+                            &[Length::Px(ui.px(74)), Length::FILL],
+                        );
+                        ui.desktop_label(r_rest[0], "Restitution", palette::MUTED, Align::Left);
+                        ui.text_field(restitution, r_rest[1], "Restitution amount / terms", false, false);
+
+                        // Live Custody Credit Sanity Check
+                        let cred = hstack(
+                            flow.take(ui.px(28)),
+                            gap,
+                            &[
+                                Length::Px(ui.px(110)),
+                                Length::Px(ui.px(92)),
+                                Length::FILL,
+                            ],
+                        );
+                        ui.desktop_label(cred[0], "Credit Granted", palette::MUTED, Align::Left);
+                        ui.text_field(credit_granted, cred[1], "days", false, false);
+                        let calc_text = match opt(credit_granted.text()).and_then(|s| s.parse::<u32>().ok()) {
+                            Some(g) if g < *calculated_credit_days => format!(
+                                "SHORTCHANGE WARNING: Granted {g}d vs Calculated {}d actual ({}d short!)",
+                                *calculated_credit_days,
+                                *calculated_credit_days - g
+                            ),
+                            Some(g) => format!(
+                                "Calculated Custody Credit: {}d actual (delta {:+}d)",
+                                *calculated_credit_days,
+                                i64::from(g) - i64::from(*calculated_credit_days)
+                            ),
+                            None => format!(
+                                "Calculated Custody Credit: {} actual day(s) from custody periods",
+                                *calculated_credit_days
+                            ),
+                        };
+                        let calc_color = match opt(credit_granted.text()).and_then(|s| s.parse::<u32>().ok()) {
+                            Some(g) if g < *calculated_credit_days => palette::DANGER_TEXT,
+                            _ => palette::OK_TEXT,
+                        };
+                        ui.label_styled(cred[2], &calc_text, mono, calc_color, Align::Left);
+
+                        let flags_row = hstack(
+                            flow.take(ui.px(24)),
+                            gap,
+                            &[Length::FILL, Length::FILL],
+                        );
+                        ui.checkbox(
+                            flags_row[0],
+                            close_open_custody,
+                            "Close open custody period on entered date",
+                        );
+                        ui.checkbox(
+                            flags_row[1],
+                            cancel_future_settings,
+                            "Cancel/unlink future settings",
+                        );
+
+                        // Flores-Ortega Appeal Election & Statutory Deadlines
+                        let arow = hstack(
+                            flow.take(ui.px(26)),
+                            gap,
+                            &[Length::Px(ui.px(110)), Length::FILL],
+                        );
+                        ui.desktop_label(arow[0], "Appeal Election", palette::MUTED, Align::Left);
+                        let alabels = APPEAL_ELECTIONS.map(|(l, _)| l);
+                        if let Some(i) =
+                            ui.segmented(arow[1], &alabels, *appeal_election_idx, mono, neutral, 2)
+                        {
+                            *appeal_election_idx = i;
+                        }
+                        for (enabled, desc, due_field) in statutory_deadlines.iter_mut() {
+                            let drow = hstack(
+                                flow.take(ui.px(24)),
+                                gap,
+                                &[Length::FILL, Length::Px(ui.px(114))],
+                            );
+                            ui.checkbox(drow[0], enabled, desc);
+                            ui.text_field(due_field, drow[1], "YYYY-MM-DD", false, false);
+                        }
+                        let ap_row = hstack(
+                            flow.take(ui.px(26)),
+                            gap,
+                            &[Length::Px(ui.px(240)), Length::FILL],
+                        );
+                        ui.checkbox(
+                            ap_row[0],
+                            open_appeal_matter,
+                            "Open linked Direct Appeal matter",
+                        );
+                        if *open_appeal_matter {
+                            ui.text_field(
+                                appellate_court_number,
+                                ap_row[1],
+                                "Appellate docket # (optional)",
+                                false,
+                                false,
+                            );
+                        }
+                        if let Some(err) = &error_out {
+                            ui.desktop_label(
+                                flow.take(ui.px(20)),
+                                err,
+                                palette::DANGER_TEXT,
+                                Align::Left,
+                            );
+                        }
+                    });
+                    if add_count_clicked {
+                        counts.push((
+                            None,
+                            TextFieldState::new(),
+                            TextFieldState::new(),
+                            TextFieldState::new(),
+                            TextFieldState::new(),
+                            3usize,
+                            TextFieldState::new(),
+                        ));
+                    }
+                    let btns = hstack(
+                        footer_rect,
+                        gap,
+                        &[Length::FILL, Length::Px(ui.px(96)), Length::Px(ui.px(164))],
+                    );
+                    if theme::btn(ui, btns[1], "Cancel", body_style, neutral) {
+                        close_now = true;
+                    }
+                    if theme::btn(ui, btns[2], "Record Judgment", body_style, primary) {
+                        let parsed_credit = match opt(credit_granted.text()) {
+                            Some(raw) => {
+                                if let Ok(days) = raw.parse::<u32>() {
+                                    Some(days)
+                                } else {
+                                    error_out = Some(
+                                        "Credit granted must be a whole number of days.".to_owned(),
+                                    );
+                                    None
+                                }
+                            }
+                            None => None,
+                        };
+                        if error_out.is_none() {
+                            let entered = entered_on.text().trim().to_owned();
+                            let target_status =
+                                RESOLUTION_STATUSES[*status_idx % RESOLUTION_STATUSES.len()].1;
+                            let appeal_election =
+                                APPEAL_ELECTIONS[*appeal_election_idx % APPEAL_ELECTIONS.len()].1;
+                            let mut prop_counts = Vec::new();
+                            let mut summary_parts = Vec::new();
+                            for (
+                                idx,
+                                (
+                                    ev_id,
+                                    clabel,
+                                    orig_stat,
+                                    amend_stat,
+                                    amend_grade,
+                                    manner_idx,
+                                    terms,
+                                ),
+                            ) in counts.iter().enumerate()
+                            {
+                                let name = clabel.text().trim();
+                                if name.is_empty() {
+                                    continue;
+                                }
+                                let manner = CountDispositionManner::ALL
+                                    [*manner_idx % CountDispositionManner::ALL.len()];
+                                summary_parts.push(format!("Ct {}: {}", idx + 1, manner.label()));
+                                prop_counts.push(ProposedCountDisposition {
+                                    count_ordinal: u32::try_from(idx + 1).unwrap_or(1),
+                                    count_label: name.to_owned(),
+                                    original_statute: opt(orig_stat.text()),
+                                    original_grade: None,
+                                    amended_statute: opt(amend_stat.text()),
+                                    amended_grade: opt(amend_grade.text()),
+                                    manner,
+                                    sentence_terms: opt(terms.text()),
+                                    notes: None,
+                                    evidence_charge_id: ev_id.clone(),
+                                });
+                            }
+                            let summary = if summary_parts.is_empty() {
+                                None
+                            } else {
+                                Some(summary_parts.join("; "))
+                            };
+                            let deadlines: Vec<ProposedDeadline> = statutory_deadlines
+                                .iter()
+                                .filter(|(en, _, due)| *en && !due.text().trim().is_empty())
+                                .map(|(_, desc, due)| ProposedDeadline {
+                                    id: None,
+                                    matter_id: matter_id.clone(),
+                                    description: desc.clone(),
+                                    due_date: due.text().trim().to_owned(),
+                                    origin: DeadlineOrigin::Statutory,
+                                    author_user_id: String::new(),
+                                })
+                                .collect();
+                            let draft = MatterResolutionDraft {
+                                status: target_status,
+                                disposed_on: entered.clone(),
+                                disposition_summary: summary.clone(),
+                                judgment: Some(ProposedJudgment {
+                                    id: None,
+                                    matter_id: matter_id.clone(),
+                                    entered_on: entered.clone(),
+                                    summary,
+                                    incarceration_imposed: opt(incarceration_imposed.text()),
+                                    incarceration_suspended: opt(incarceration_suspended.text()),
+                                    sentence_concurrency: SentenceConcurrency::NotApplicable,
+                                    concurrent_with_matter_id: None,
+                                    credit_granted_days: parsed_credit,
+                                    supervision_term: opt(supervision_term.text()),
+                                    supervision_ends_on: None,
+                                    fines_and_costs: opt(fines_and_costs.text()),
+                                    restitution: opt(restitution.text()),
+                                    diversion_review_on: None,
+                                    collateral_terms: None,
+                                    appeal_rights_advised_on: appeal_election
+                                        .map(|_| entered.clone()),
+                                    appeal_client_election: appeal_election,
+                                    appeal_advice_notes: None,
+                                    counts: prop_counts,
+                                    author_user_id: String::new(),
+                                }),
+                                close_open_custody: *close_open_custody,
+                                cancel_future_appearances: *cancel_future_settings,
+                                deadlines,
+                                author_user_id: String::new(),
+                            };
+                            match workspace.resolve_matter(matter_id, &draft) {
+                                Ok(_) => {
+                                    if *open_appeal_matter {
+                                        let _ = workspace.open_appeal_matter_linked(
+                                            matter_id,
+                                            client_id,
+                                            &format!("Appeal — {matter_label}"),
+                                            opt(appellate_court_number.text()).as_deref(),
+                                            &entered,
+                                        );
+                                    }
+                                    action = ModalAction::Toast(
+                                        "Judgment & count dispositions recorded (linked kernel counts synced)."
+                                            .to_owned(),
+                                    );
+                                    close_now = true;
+                                }
+                                Err(err) => error_out = Some(err.to_string()),
+                            }
+                        }
+                    }
+                }
+
+                ActiveModal::CrossChapters {
+                    witness_entity_id,
+                    witness_name,
+                    new_title,
+                    new_goal,
+                    selected_chapter_id,
+                    new_line_statement,
+                    new_line_tactic,
+                    anchor_options,
+                    anchor_idx,
+                    scroll,
+                } => {
+                    let plan = workspace.cross_examination_plan(witness_entity_id).ok();
+                    let body_h = (inner.h - ui.px(44)).max(ui.px(160));
+                    let body_rect = Rect::new(inner.x, inner.y, inner.w, body_h);
+                    let footer_rect =
+                        Rect::new(inner.x, inner.y + body_h + ui.px(6), inner.w, ui.px(34));
+                    let total_lines: usize = plan
+                        .as_ref()
+                        .map_or(0, |p| p.chapters.iter().map(|c| c.lines.len()).sum());
+                    let total_ch = plan.as_ref().map_or(0, |p| p.chapters.len());
+                    let content_h = ui.px(260 + (total_ch as i32 * 56) + (total_lines as i32 * 30));
+
+                    ui.scroll_area(scroll, body_rect, (body_rect.w, content_h), |ui, cr, _| {
+                        let mut flow = Flow::down(cr, ui.px(6));
+                        ui.desktop_label(
+                            flow.take(ui.px(22)),
+                            &format!(
+                                "Witness: {witness_name} — Pozner & Dodd § 10.08 Chapters (Privileged)"
+                            ),
+                            palette::DANGER_TEXT,
+                            Align::Left,
+                        );
+                        // Add chapter bar
+                        let add_ch = hstack(
+                            flow.take(ui.px(28)),
+                            gap,
+                            &[Length::Flex(1.2), Length::Flex(1.4), Length::Px(ui.px(110))],
+                        );
+                        ui.text_field(new_title, add_ch[0], "New chapter title", false, false);
+                        ui.text_field(new_goal, add_ch[1], "Chapter goal (optional)", false, false);
+                        if theme::btn(ui, add_ch[2], "+ Chapter", body_style, primary) {
+                            match workspace.create_cross_chapter(
+                                witness_entity_id,
+                                new_title.text(),
+                                opt(new_goal.text()).as_deref(),
+                            ) {
+                                Ok(cid) => {
+                                    *selected_chapter_id = Some(cid);
+                                    new_title.clear();
+                                    new_goal.clear();
+                                    error_out = None;
+                                }
+                                Err(err) => error_out = Some(err.to_string()),
+                            }
+                        }
+
+                        if let Some(plan) = &plan {
+                            let all_ids: Vec<String> =
+                                plan.chapters.iter().map(|c| c.id.clone()).collect();
+                            for (cidx, ch) in plan.chapters.iter().enumerate() {
+                                let is_sel = selected_chapter_id.as_deref() == Some(ch.id.as_str());
+                                let crow = hstack(
+                                    flow.take(ui.px(28)),
+                                    ui.px(4),
+                                    &[
+                                        Length::FILL,
+                                        Length::Px(ui.px(44)),
+                                        Length::Px(ui.px(52)),
+                                        Length::Px(ui.px(56)),
+                                    ],
+                                );
+                                let ch_btn_style = if is_sel { primary } else { neutral };
+                                if theme::btn(
+                                    ui,
+                                    crow[0],
+                                    &format!(
+                                        "Ch {}: {} ({} lines)",
+                                        ch.ordinal,
+                                        ch.title,
+                                        ch.lines.len()
+                                    ),
+                                    body_style,
+                                    ch_btn_style,
+                                ) {
+                                    *selected_chapter_id = Some(ch.id.clone());
+                                }
+                                if cidx > 0 && theme::btn(ui, crow[1], "Up", mono, neutral) {
+                                    let mut reordered = all_ids.clone();
+                                    reordered.swap(cidx - 1, cidx);
+                                    let _ = workspace
+                                        .reorder_cross_chapters(witness_entity_id, &reordered);
+                                }
+                                if cidx + 1 < all_ids.len()
+                                    && theme::btn(ui, crow[2], "Down", mono, neutral)
+                                {
+                                    let mut reordered = all_ids.clone();
+                                    reordered.swap(cidx, cidx + 1);
+                                    let _ = workspace
+                                        .reorder_cross_chapters(witness_entity_id, &reordered);
+                                }
+                                if theme::btn(ui, crow[3], "Del", mono, theme::danger_button()) {
+                                    let _ = workspace.delete_cross_chapter(&ch.id);
+                                    if is_sel {
+                                        *selected_chapter_id = None;
+                                    }
+                                }
+                                for line in &ch.lines {
+                                    let lrow = hstack(
+                                        flow.take(ui.px(24)),
+                                        ui.px(4),
+                                        &[Length::FILL, Length::Px(ui.px(44))],
+                                    );
+                                    let anchor = match (&line.source, &line.locator) {
+                                        (Some(s), Some(l)) => format!(" [{s} @ {l}]"),
+                                        _ => " [framing]".to_owned(),
+                                    };
+                                    ui.label_styled(
+                                        lrow[0],
+                                        &format!(
+                                            "  {}. {}{anchor}",
+                                            line.ordinal,
+                                            theme::truncate_chars(&line.leading_statement, 64)
+                                        ),
+                                        mono,
+                                        palette::INK,
+                                        Align::Left,
+                                    );
+                                    if theme::btn(ui, lrow[1], "x", mono, neutral) {
+                                        let _ = workspace.delete_cross_chapter_line(&line.id);
+                                    }
+                                }
+                            }
+                        }
+
+                        // Add leading-fact line to selected chapter
+                        if let Some(ch_id) = selected_chapter_id.clone() {
+                            ui.desktop_label(
+                                flow.take(ui.px(20)),
+                                "Add Leading-Fact Line to Selected Chapter",
+                                palette::MUTED,
+                                Align::Left,
+                            );
+                            let lr1 = hstack(
+                                flow.take(ui.px(28)),
+                                gap,
+                                &[Length::Flex(1.5), Length::Flex(1.0)],
+                            );
+                            ui.text_field(
+                                new_line_statement,
+                                lr1[0],
+                                "One short leading statement...",
+                                false,
+                                false,
+                            );
+                            ui.text_field(
+                                new_line_tactic,
+                                lr1[1],
+                                "Tactic / loop cue (optional)",
+                                false,
+                                false,
+                            );
+                            let lr2 = hstack(
+                                flow.take(ui.px(28)),
+                                gap,
+                                &[Length::FILL, Length::Px(ui.px(110))],
+                            );
+                            let a_idx = *anchor_idx % anchor_options.len().max(1);
+                            let a_label = anchor_options
+                                .get(a_idx)
+                                .map_or("Framing (no source)", |(_, lbl)| lbl.as_str());
+                            if theme::btn(ui, lr2[0], &format!("Source: {a_label}"), mono, neutral) {
+                                *anchor_idx = (a_idx + 1) % anchor_options.len().max(1);
+                            }
+                            if theme::btn(ui, lr2[1], "+ Add Line", body_style, primary) {
+                                let cid = anchor_options
+                                    .get(a_idx)
+                                    .and_then(|(id, _)| id.as_deref());
+                                match workspace.add_cross_chapter_line(
+                                    &ch_id,
+                                    new_line_statement.text(),
+                                    cid,
+                                    opt(new_line_tactic.text()).as_deref(),
+                                ) {
+                                    Ok(_) => {
+                                        new_line_statement.clear();
+                                        new_line_tactic.clear();
+                                        error_out = None;
+                                    }
+                                    Err(err) => error_out = Some(err.to_string()),
+                                }
+                            }
+                        }
+                        if let Some(err) = &error_out {
+                            ui.desktop_label(
+                                flow.take(ui.px(20)),
+                                err,
+                                palette::DANGER_TEXT,
+                                Align::Left,
+                            );
+                        }
+                    });
+
+                    let btns = hstack(
+                        footer_rect,
+                        gap,
+                        &[Length::Px(ui.px(210)), Length::FILL, Length::Px(ui.px(96))],
+                    );
+                    if theme::btn(ui, btns[0], "Print § 10.08 Cross Plan", body_style, primary) {
+                        match super::matter::open_printable_cross_plan(workspace, witness_entity_id)
+                        {
+                            Ok(path) => {
+                                action = ModalAction::Toast(format!(
+                                    "Opened cross plan: {}",
+                                    path.display()
+                                ));
+                            }
+                            Err(err) => error_out = Some(err),
+                        }
+                    }
+                    if theme::btn(ui, btns[2], "Close", body_style, neutral) {
+                        close_now = true;
+                    }
+                }
+
+                ActiveModal::MatterChecklist {
+                    matter_id,
+                    matter_label,
+                    client_id,
+                    has_evidence_case,
+                    stage_templates,
+                    stage_idx,
+                    custom_label,
+                    scroll,
+                } => {
+                    let items = workspace.matter_checklist(matter_id).unwrap_or_default();
+                    let body_h = (inner.h - ui.px(44)).max(ui.px(160));
+                    let body_rect = Rect::new(inner.x, inner.y, inner.w, body_h);
+                    let footer_rect =
+                        Rect::new(inner.x, inner.y + body_h + ui.px(6), inner.w, ui.px(34));
+                    let content_h = ui.px(180 + (items.len() as i32 * 56));
+                    ui.scroll_area(scroll, body_rect, (body_rect.w, content_h), |ui, cr, _| {
+                        let mut flow = Flow::down(cr, ui.px(6));
+                        ui.desktop_label(
+                            flow.take(ui.px(22)),
+                            &format!(
+                                "{matter_label} — Opt-In Procedural Memory Aids (Zero Scores)"
+                            ),
+                            palette::INK,
+                            Align::Left,
+                        );
+                        if !stage_templates.is_empty() {
+                            let srow = hstack(
+                                flow.take(ui.px(28)),
+                                gap,
+                                &[Length::FILL, Length::Px(ui.px(136))],
+                            );
+                            let idx = *stage_idx % stage_templates.len();
+                            let st = &stage_templates[idx];
+                            if theme::btn(
+                                ui,
+                                srow[0],
+                                &format!("Stage: {} ({} items)", st.stage_label, st.items.len()),
+                                body_style,
+                                neutral,
+                            ) {
+                                *stage_idx = (idx + 1) % stage_templates.len();
+                            }
+                            if theme::btn(ui, srow[1], "+ Apply Stage", body_style, primary) {
+                                match workspace.apply_checklist_stage(matter_id, &st.stage_key) {
+                                    Ok(n) => {
+                                        action = ModalAction::Toast(format!(
+                                            "Added {n} procedural item(s) from '{}'.",
+                                            st.stage_label
+                                        ));
+                                    }
+                                    Err(err) => error_out = Some(err.to_string()),
+                                }
+                            }
+                        }
+                        let crow = hstack(
+                            flow.take(ui.px(28)),
+                            gap,
+                            &[Length::FILL, Length::Px(ui.px(116))],
+                        );
+                        ui.text_field(
+                            custom_label,
+                            crow[0],
+                            "Add custom procedural step...",
+                            false,
+                            false,
+                        );
+                        if theme::btn(ui, crow[1], "+ Custom Step", body_style, neutral) {
+                            match workspace.add_checklist_item(&ProposedChecklistItem {
+                                matter_id: matter_id.clone(),
+                                stage_key: "custom".to_owned(),
+                                stage_label: "Custom Procedural Steps".to_owned(),
+                                label: custom_label.text().trim().to_owned(),
+                                status: ChecklistItemStatus::Open,
+                                note: None,
+                                suggested_mention: None,
+                                actor_user_id: String::new(),
+                                updated_on: None,
+                            }) {
+                                Ok(_) => {
+                                    custom_label.clear();
+                                    error_out = None;
+                                }
+                                Err(err) => error_out = Some(err.to_string()),
+                            }
+                        }
+
+                        if items.is_empty() {
+                            ui.desktop_label(
+                                flow.take(ui.px(24)),
+                                "No checklist stages applied to this matter yet. Pick a stage above to opt in.",
+                                palette::MUTED,
+                                Align::Left,
+                            );
+                        } else {
+                            for item in &items {
+                                let r1 = hstack(
+                                    flow.take(ui.px(24)),
+                                    ui.px(4),
+                                    &[
+                                        Length::FILL,
+                                        Length::Px(ui.px(52)),
+                                        Length::Px(ui.px(52)),
+                                        Length::Px(ui.px(46)),
+                                    ],
+                                );
+                                let color = match item.status.as_str() {
+                                    "done" => palette::OK_TEXT,
+                                    "not_applicable" => palette::MUTED,
+                                    _ => palette::INK,
+                                };
+                                ui.label_styled(
+                                    r1[0],
+                                    &format!("[{}] {}", item.stage_label, item.label),
+                                    mono,
+                                    color,
+                                    Align::Left,
+                                );
+                                let st_btn = |cur: bool| if cur { primary } else { neutral };
+                                if theme::btn(
+                                    ui,
+                                    r1[1],
+                                    "Open",
+                                    mono,
+                                    st_btn(item.status == "open"),
+                                ) {
+                                    let _ = workspace.set_checklist_item_status(
+                                        &item.id,
+                                        ChecklistItemStatus::Open,
+                                        None,
+                                    );
+                                }
+                                if theme::btn(
+                                    ui,
+                                    r1[2],
+                                    "Done",
+                                    mono,
+                                    st_btn(item.status == "done"),
+                                ) {
+                                    let _ = workspace.set_checklist_item_status(
+                                        &item.id,
+                                        ChecklistItemStatus::Done,
+                                        None,
+                                    );
+                                }
+                                if theme::btn(
+                                    ui,
+                                    r1[3],
+                                    "N/A",
+                                    mono,
+                                    st_btn(item.status == "not_applicable"),
+                                ) {
+                                    let _ = workspace.set_checklist_item_status(
+                                        &item.id,
+                                        ChecklistItemStatus::NotApplicable,
+                                        None,
+                                    );
+                                }
+
+                                // One-click spawn actions
+                                let r2 = hstack(
+                                    flow.take(ui.px(22)),
+                                    ui.px(4),
+                                    &[
+                                        Length::Px(ui.px(88)),
+                                        Length::Px(ui.px(70)),
+                                        Length::Px(ui.px(110)),
+                                        Length::Px(ui.px(96)),
+                                        Length::FILL,
+                                    ],
+                                );
+                                if theme::btn(ui, r2[0], "+ Deadline", mono, neutral) {
+                                    action = ModalAction::OpenNewDeadline(matter_id.clone());
+                                    close_now = true;
+                                }
+                                if theme::btn(ui, r2[1], "+ Alert", mono, neutral) {
+                                    action = ModalAction::OpenAddAlert(client_id.clone());
+                                    close_now = true;
+                                }
+                                let note_btn = item
+                                    .suggested_mention
+                                    .as_deref()
+                                    .map_or_else(|| "+ Note".to_owned(), |m| format!("+ @{m}"));
+                                if theme::btn(ui, r2[2], &note_btn, mono, neutral) {
+                                    let prefill = match item.suggested_mention.as_deref() {
+                                        Some(m) => format!("@{m} {}", item.label),
+                                        None => item.label.clone(),
+                                    };
+                                    action = ModalAction::OpenQuickNote {
+                                        scope: NoteScope::Matter,
+                                        subject_id: matter_id.clone(),
+                                        subject_label: matter_label.clone(),
+                                        prefill,
+                                    };
+                                    close_now = true;
+                                }
+                                if *has_evidence_case
+                                    && theme::btn(ui, r2[3], "+ Case Issue", mono, neutral)
+                                {
+                                    action = ModalAction::OpenNewIssue {
+                                        title_prefill: item.label.clone(),
+                                    };
+                                    close_now = true;
+                                }
+                                ui.label_styled(
+                                    r2[4],
+                                    &format!("{} ({})", item.updated_by, item.updated_on),
+                                    mono,
+                                    palette::MUTED,
+                                    Align::Right,
+                                );
+                            }
+                        }
+                        if let Some(err) = &error_out {
+                            ui.desktop_label(
+                                flow.take(ui.px(20)),
+                                err,
+                                palette::DANGER_TEXT,
+                                Align::Left,
+                            );
+                        }
+                    });
+                    let btns = hstack(footer_rect, gap, &[Length::FILL, Length::Px(ui.px(96))]);
+                    if theme::btn(ui, btns[1], "Close", body_style, neutral) {
+                        close_now = true;
+                    }
+                }
+
+                ActiveModal::MentionTriage {
+                    tag_idx,
+                    active_only,
+                    scroll,
+                } => {
+                    let tags: [(&str, Option<MentionTag>); 5] = [
+                        ("All", None),
+                        ("@investigator", Some(MentionTag::Investigator)),
+                        ("@socialwork", Some(MentionTag::SocialWork)),
+                        ("@immigration", Some(MentionTag::Immigration)),
+                        ("@supervisor", Some(MentionTag::Supervisor)),
+                    ];
+                    let top = hstack(
+                        Rect::new(inner.x, inner.y, inner.w, ui.px(28)),
+                        gap,
+                        &[Length::FILL, Length::Px(ui.px(164))],
+                    );
+                    let tlabels = tags.map(|(l, _)| l);
+                    if let Some(i) = ui.segmented(top[0], &tlabels, *tag_idx, mono, neutral, 2) {
+                        *tag_idx = i;
+                    }
+                    ui.checkbox(top[1], active_only, "Active matters only");
+
+                    let rows = workspace
+                        .open_mention_triage(tags[*tag_idx % tags.len()].1, *active_only)
+                        .unwrap_or_default();
+                    let list_rect = Rect::new(
+                        inner.x,
+                        inner.y + ui.px(36),
+                        inner.w,
+                        (inner.h - ui.px(78)).max(ui.px(100)),
+                    );
+                    let heights = vec![ui.px(44); rows.len().max(1)];
+                    ui.scroll_list(scroll, list_rect, &heights, |ui, i, r| {
+                        if rows.is_empty() {
+                            ui.desktop_label(
+                                r,
+                                "No open @mention notes match this filter.",
+                                palette::MUTED,
+                                Align::Left,
+                            );
+                            return;
+                        }
+                        let item = &rows[i];
+                        let cols = hstack(r.inset(ui.px(2)), gap, &[Length::FILL, Length::Px(ui.px(88))]);
+                        let who = item
+                            .matter_caption
+                            .as_deref()
+                            .map_or_else(
+                                || item.client_name.clone(),
+                                |cap| format!("{} — {cap}", item.client_name),
+                            );
+                        let line = format!(
+                            "@{} [{}] {} ({}) — {}",
+                            item.tag,
+                            item.date,
+                            who,
+                            item.author,
+                            theme::truncate_chars(&item.body, 88)
+                        );
+                        ui.label_styled(cols[0], &line, mono, palette::INK, Align::Left);
+                        if let Some(mid) = &item.matter_id
+                            && theme::btn(ui, cols[1], "Open", mono, neutral)
+                        {
+                            action = ModalAction::OpenMatter(mid.clone());
+                            close_now = true;
+                        }
+                    });
+                    let footer = hstack(
+                        Rect::new(inner.x, inner.bottom() - ui.px(32), inner.w, ui.px(32)),
+                        gap,
+                        &[Length::FILL, Length::Px(ui.px(96))],
+                    );
+                    if theme::btn(ui, footer[1], "Close", body_style, neutral) {
+                        close_now = true;
+                    }
+                }
+
+                ActiveModal::ReferenceBinder {
+                    folder,
+                    entries,
+                    filter,
+                    selected_idx,
+                    viewer,
+                    list_scroll,
+                } => {
+                    viewer.poll();
+                    let top = hstack(
+                        Rect::new(inner.x, inner.y, inner.w, ui.px(28)),
+                        gap,
+                        &[Length::FILL, Length::Px(ui.px(132))],
+                    );
+                    let folder_text = folder.as_ref().map_or_else(
+                        || "No local reference folder pinned yet (never touches evidence.sqlite)".to_owned(),
+                        |p| format!("Reference Folder: {}", p.display()),
+                    );
+                    ui.label_styled(top[0], &folder_text, mono, palette::MUTED, Align::Left);
+                    if theme::btn(ui, top[1], "Choose Folder...", body_style, primary) {
+                        action = ModalAction::PickReferenceFolder;
+                    }
+
+                    let split_rect = Rect::new(
+                        inner.x,
+                        inner.y + ui.px(34),
+                        inner.w,
+                        (inner.h - ui.px(74)).max(ui.px(160)),
+                    );
+                    let cols = hstack(split_rect, gap, &[Length::Px(ui.px(260)), Length::FILL]);
+                    let left_rows = vstack(cols[0], ui.px(6), &[Length::Px(ui.px(28)), Length::FILL]);
+                    ui.text_field(filter, left_rows[0], "Filter reference PDFs...", false, false);
+                    let q = filter.text().trim().to_ascii_lowercase();
+                    let visible: Vec<(usize, &ReferenceBinderEntry)> = entries
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, e)| {
+                            q.is_empty() || e.relative_label.to_ascii_lowercase().contains(&q)
+                        })
+                        .collect();
+                    let heights = vec![ui.px(28); visible.len().max(1)];
+                    ui.scroll_list(list_scroll, left_rows[1], &heights, |ui, i, r| {
+                        if visible.is_empty() {
+                            ui.desktop_label(
+                                r,
+                                "No PDFs in pinned folder.",
+                                palette::MUTED,
+                                Align::Left,
+                            );
+                            return;
+                        }
+                        let (orig_idx, entry) = visible[i];
+                        let st = if *selected_idx == Some(orig_idx) {
+                            primary
+                        } else {
+                            neutral
+                        };
+                        if theme::btn(ui, r, &entry.relative_label, mono, st) {
+                            *selected_idx = Some(orig_idx);
+                            viewer.show(entry.path.clone(), 1, None, false);
+                        }
+                    });
+                    let pdf_panel = ui.flat_panel(cols[1], palette::PANEL, palette::EDGE, false);
+                    if let super::pdf_viewer::PdfViewerAction::OpenExternal =
+                        viewer.draw(ui, pdf_panel)
+                        && let Some(p) = viewer.path()
+                    {
+                        let _ = theme::open_external(p);
+                    }
+
+                    let footer = hstack(
+                        Rect::new(inner.x, inner.bottom() - ui.px(32), inner.w, ui.px(32)),
+                        gap,
+                        &[Length::FILL, Length::Px(ui.px(96))],
+                    );
+                    if theme::btn(ui, footer[1], "Close", body_style, neutral) {
+                        close_now = true;
                     }
                 }
 

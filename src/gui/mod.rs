@@ -11,11 +11,14 @@ use std::path::{Path, PathBuf};
 
 use evidence_adapter_protocol::{AdapterJobRequest, AdapterResultManifest};
 use office_core::{
-    AppearanceType, COMMON_LANGUAGES, CivilDate, ClientField, ClientProfile, ContactKind,
-    CustodyState, DeadlineOrigin, DeadlineRow, MatterField, MatterProfile, MatterStatus, NoteEntry,
-    NoteKind, NoteScope, OfferState, OfficeFixture, OfficeSearchHit, PossiblePerson,
-    ProposedAppearance, ProposedClient, ProposedClientContact, ProposedCourt, ProposedDeadline,
-    ProposedMatter, ProposedNote, Sex, UpcomingDeadlines,
+    AppearanceType, COMMON_LANGUAGES, ChargeTemplatePack, ChargeTemplateView, ChecklistItemStatus,
+    ChecklistStageTemplateView, CivilDate, ClientField, ClientProfile, ContactKind,
+    CountDispositionManner, CustodyState, DeadlineOrigin, DeadlineRow, JudgmentView,
+    MatterChecklistItemRow, MatterField, MatterLinkRelation, MatterProfile, MatterResolutionDraft,
+    MatterStatus, MentionTag, MentionTriageRow, NoteEntry, NoteKind, NoteScope, OfferState,
+    OfficeFixture, OfficeSearchHit, PossiblePerson, ProposedAppearance, ProposedChargeTemplate,
+    ProposedChecklistItem, ProposedClient, ProposedClientContact, ProposedCourt, ProposedDeadline,
+    ProposedJudgment, ProposedMatter, ProposedNote, ResolutionResult, Sex, UpcomingDeadlines,
 };
 use serde::Serialize;
 
@@ -2247,10 +2250,10 @@ impl Workspace {
         Ok(case_id)
     }
 
-    /// Records what happened at a court setting, optionally updates custody,
-    /// offer, and last-contact on the covered matters, appends an optional
-    /// setting note, and optionally schedules the next court setting covering
-    /// the same matters — all in one courtroom action.
+    /// Records what happened at a court setting, supports per-matter resolution
+    /// (global plea / partial dismissal) or continuance, appends an optional
+    /// setting note, and schedules the next court setting only for matters that
+    /// remain open.
     pub fn record_outcome_and_continue(
         &mut self,
         draft: &CourtOutcomeDraft,
@@ -2261,26 +2264,87 @@ impl Workspace {
             return Err(GuiError::new("Record what happened at the setting."));
         }
         let today = self.office.as_ref().ok_or_else(no_office)?.today()?;
+        let mut resolved_matters: Vec<ResolutionResult> = Vec::new();
+        let mut continued_matter_ids: Vec<String> = Vec::new();
+
         {
             let office = self.office.as_mut().ok_or_else(no_office)?;
             office
                 .store()
                 .record_appearance_outcome(&draft.appearance_id, outcome)?;
-            for matter_id in &draft.matter_ids {
-                if let Some(custody) = draft.new_custody {
-                    office.store().update_custody_state(matter_id, custody)?;
+
+            if draft.per_matter.is_empty() {
+                for matter_id in &draft.matter_ids {
+                    if let Some(custody) = draft.new_custody {
+                        office.store().update_custody_state(matter_id, custody)?;
+                    }
+                    if let Some(offer) = draft.new_offer {
+                        office.store().update_offer_state(
+                            matter_id,
+                            offer,
+                            draft.offer_summary.as_deref(),
+                        )?;
+                    }
+                    if draft.mark_contacted_today {
+                        office.store().record_client_contact(matter_id, &today)?;
+                    }
+                    continued_matter_ids.push(matter_id.clone());
                 }
-                if let Some(offer) = draft.new_offer {
-                    office.store().update_offer_state(
-                        matter_id,
-                        offer,
-                        draft.offer_summary.as_deref(),
-                    )?;
-                }
-                if draft.mark_contacted_today {
-                    office.store().record_client_contact(matter_id, &today)?;
+            } else {
+                for item in &draft.per_matter {
+                    if let Some(override_note) = item.override_note.as_deref() {
+                        office.store().set_appearance_override_note(
+                            &draft.appearance_id,
+                            &item.matter_id,
+                            Some(override_note),
+                        )?;
+                    }
+                    let custody = item.new_custody.or(draft.new_custody);
+                    if let Some(custody) = custody {
+                        office
+                            .store()
+                            .update_custody_state(&item.matter_id, custody)?;
+                    }
+                    let offer = item.new_offer.or(draft.new_offer);
+                    if let Some(offer) = offer {
+                        let summary = item
+                            .offer_summary
+                            .as_deref()
+                            .or(draft.offer_summary.as_deref());
+                        office
+                            .store()
+                            .update_offer_state(&item.matter_id, offer, summary)?;
+                    }
+                    if draft.mark_contacted_today {
+                        office
+                            .store()
+                            .record_client_contact(&item.matter_id, &today)?;
+                    }
+                    if let Some(resolution) = &item.resolve {
+                        let mut resolution_draft = resolution.clone();
+                        if resolution_draft.author_user_id.trim().is_empty() {
+                            resolution_draft.author_user_id.clone_from(&author);
+                        }
+                        if let Some(judgment) = resolution_draft.judgment.as_mut()
+                            && judgment.author_user_id.trim().is_empty()
+                        {
+                            judgment.author_user_id.clone_from(&author);
+                        }
+                        for deadline in &mut resolution_draft.deadlines {
+                            if deadline.author_user_id.trim().is_empty() {
+                                deadline.author_user_id.clone_from(&author);
+                            }
+                        }
+                        let res = office
+                            .store_mut()
+                            .resolve_matter(&item.matter_id, &resolution_draft)?;
+                        resolved_matters.push(res);
+                    } else if item.continue_to_next_setting {
+                        continued_matter_ids.push(item.matter_id.clone());
+                    }
                 }
             }
+
             if let Some(note_body) = draft
                 .note
                 .as_deref()
@@ -2299,11 +2363,12 @@ impl Workspace {
                 })?;
             }
         }
-        let next_appearance_id = if let Some(next_date) = draft
-            .next_date
-            .as_deref()
-            .map(str::trim)
-            .filter(|date| !date.is_empty())
+        let next_appearance_id = if !continued_matter_ids.is_empty()
+            && let Some(next_date) = draft
+                .next_date
+                .as_deref()
+                .map(str::trim)
+                .filter(|date| !date.is_empty())
         {
             let office = self.office.as_mut().ok_or_else(no_office)?;
             let judge_id = match draft.next_judge.as_deref().map(str::trim) {
@@ -2319,7 +2384,7 @@ impl Workspace {
                 .schedule_appearance(&ProposedAppearance {
                     id: None,
                     client_id: draft.client_id.clone(),
-                    matter_ids: draft.matter_ids.clone(),
+                    matter_ids: continued_matter_ids,
                     court_id: draft.next_court_id.clone(),
                     judge_id,
                     appearance_date: next_date.to_owned(),
@@ -2336,7 +2401,631 @@ impl Workspace {
         Ok(CourtOutcomeResult {
             appearance_id: draft.appearance_id.clone(),
             next_appearance_id,
+            resolved_matters,
         })
+    }
+
+    /// Resolves or disposes a matter directly (outside a docket outcome flow).
+    pub fn resolve_matter(
+        &mut self,
+        matter_id: &str,
+        draft: &MatterResolutionDraft,
+    ) -> GuiResult<ResolutionResult> {
+        let author = self.acting_user_id()?;
+        let mut owned = draft.clone();
+        if owned.author_user_id.trim().is_empty() {
+            owned.author_user_id.clone_from(&author);
+        }
+        if let Some(judgment) = owned.judgment.as_mut()
+            && judgment.author_user_id.trim().is_empty()
+        {
+            judgment.author_user_id.clone_from(&author);
+        }
+        for deadline in &mut owned.deadlines {
+            if deadline.author_user_id.trim().is_empty() {
+                deadline.author_user_id.clone_from(&author);
+            }
+        }
+        let result = self
+            .office
+            .as_mut()
+            .ok_or_else(no_office)?
+            .store_mut()
+            .resolve_matter(matter_id, &owned)?;
+        if let Some(judgment) = &owned.judgment {
+            self.sync_judgment_counts_to_evidence(matter_id, judgment);
+        }
+        self.refresh_court().ok();
+        Ok(result)
+    }
+
+    /// Records or amends a structured judgment on a matter, syncing any linked
+    /// `evidence_charge_id` counts back to `evidence.sqlite`.
+    pub fn record_judgment(&mut self, proposal: &ProposedJudgment) -> GuiResult<JudgmentView> {
+        let author = self.acting_user_id()?;
+        let mut owned = proposal.clone();
+        if owned.author_user_id.trim().is_empty() {
+            owned.author_user_id = author;
+        }
+        let view = self
+            .office
+            .as_mut()
+            .ok_or_else(no_office)?
+            .store_mut()
+            .record_judgment(&owned)?;
+        self.sync_judgment_counts_to_evidence(&owned.matter_id, &owned);
+        self.refresh_court().ok();
+        Ok(view)
+    }
+
+    fn sync_judgment_counts_to_evidence(&mut self, matter_id: &str, judgment: &ProposedJudgment) {
+        let evidence_case_id = self
+            .office
+            .as_ref()
+            .and_then(|o| o.store().matter_profile(matter_id).ok())
+            .and_then(|m| m.evidence_case_id);
+        let Some(case_id) = evidence_case_id.map(CaseId) else {
+            return;
+        };
+        for count in &judgment.counts {
+            let Some(charge_id) = count
+                .evidence_charge_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let posture = match count.manner {
+                CountDispositionManner::DismissedPreTrial
+                | CountDispositionManner::NollePros
+                | CountDispositionManner::DiversionDeferred
+                | CountDispositionManner::BenchAcquittal
+                | CountDispositionManner::JuryAcquittal => crate::ChargePosture::Dismissed,
+                _ => crate::ChargePosture::Charged,
+            };
+            let mut disp = format!("{}: {}", judgment.entered_on, count.manner.label());
+            if let Some(terms) = count
+                .sentence_terms
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                disp.push_str(" — ");
+                disp.push_str(terms);
+            }
+            let _ = self.store.dispose_charge(
+                &case_id,
+                charge_id,
+                posture,
+                Some(&disp),
+                count.amended_statute.as_deref(),
+                count.amended_grade.as_deref(),
+            );
+        }
+    }
+
+    /// Links two matters of the same client with a typed relation and optional
+    /// appellate docket metadata.
+    pub fn link_matters_with_appellate_details(
+        &mut self,
+        matter_id: &str,
+        related_matter_id: &str,
+        relation: MatterLinkRelation,
+        appellate_court_number: Option<&str>,
+        record_transmitted_on: Option<&str>,
+    ) -> GuiResult<String> {
+        let id = self
+            .office
+            .as_ref()
+            .ok_or_else(no_office)?
+            .store()
+            .link_matters_with_appellate_details(
+                matter_id,
+                related_matter_id,
+                relation,
+                appellate_court_number,
+                record_transmitted_on,
+            )?;
+        self.refresh_court().ok();
+        Ok(id)
+    }
+
+    // ----- Office charge templates & Amsterdam checklists -------------------
+
+    /// Lists saved office charge templates, optionally filtered by jurisdiction.
+    pub fn list_charge_templates(
+        &self,
+        jurisdiction: Option<&str>,
+    ) -> GuiResult<Vec<ChargeTemplateView>> {
+        Ok(self
+            .office
+            .as_ref()
+            .ok_or_else(no_office)?
+            .store()
+            .list_charge_templates(jurisdiction)?)
+    }
+
+    /// Saves or updates one office charge template under the acting user.
+    pub fn save_charge_template(&mut self, proposal: &ProposedChargeTemplate) -> GuiResult<String> {
+        let author = self.acting_user_id()?;
+        let mut owned = proposal.clone();
+        if owned.author_user_id.trim().is_empty() {
+            owned.author_user_id = author;
+        }
+        Ok(self
+            .office
+            .as_mut()
+            .ok_or_else(no_office)?
+            .store_mut()
+            .save_charge_template(&owned)?)
+    }
+
+    /// Imports a `gideon-charge-pack/v1` JSON pack into the office store.
+    pub fn import_charge_template_pack(&mut self, pack: &ChargeTemplatePack) -> GuiResult<usize> {
+        let author = self.acting_user_id()?;
+        Ok(self
+            .office
+            .as_mut()
+            .ok_or_else(no_office)?
+            .store_mut()
+            .import_charge_template_pack(pack, &author)?)
+    }
+
+    /// Exports saved office charge templates as a `gideon-charge-pack/v1` document.
+    pub fn export_charge_template_pack(
+        &self,
+        jurisdiction: Option<&str>,
+        pack_name: &str,
+    ) -> GuiResult<ChargeTemplatePack> {
+        Ok(self
+            .office
+            .as_ref()
+            .ok_or_else(no_office)?
+            .store()
+            .export_charge_template_pack(jurisdiction, pack_name)?)
+    }
+
+    /// Ensures default Amsterdam/NLADA procedural stage templates exist when
+    /// an office has not yet loaded any checklist stages.
+    pub fn ensure_default_checklist_templates(&mut self) -> GuiResult<usize> {
+        let author = self.acting_user_id()?;
+        Ok(self
+            .office
+            .as_mut()
+            .ok_or_else(no_office)?
+            .store_mut()
+            .seed_default_checklist_templates(&author)?)
+    }
+
+    /// Lists configured procedural checklist stage templates.
+    pub fn list_checklist_templates(&self) -> GuiResult<Vec<ChecklistStageTemplateView>> {
+        Ok(self
+            .office
+            .as_ref()
+            .ok_or_else(no_office)?
+            .store()
+            .list_checklist_templates()?)
+    }
+
+    /// Returns procedural checklist items attached to a matter.
+    pub fn matter_checklist(&self, matter_id: &str) -> GuiResult<Vec<MatterChecklistItemRow>> {
+        Ok(self
+            .office
+            .as_ref()
+            .ok_or_else(no_office)?
+            .store()
+            .matter_checklist(matter_id)?)
+    }
+
+    /// Applies one procedural checklist stage template to a matter (opt-in).
+    pub fn apply_checklist_stage(&mut self, matter_id: &str, stage_key: &str) -> GuiResult<usize> {
+        let author = self.acting_user_id()?;
+        Ok(self
+            .office
+            .as_mut()
+            .ok_or_else(no_office)?
+            .store_mut()
+            .apply_checklist_stage_to_matter(matter_id, stage_key, &author)?)
+    }
+
+    /// Updates a procedural checklist item status (`open`, `done`, `not_applicable`).
+    pub fn set_checklist_item_status(
+        &mut self,
+        item_id: &str,
+        status: ChecklistItemStatus,
+        note: Option<&str>,
+    ) -> GuiResult<()> {
+        let author = self.acting_user_id()?;
+        self.office
+            .as_ref()
+            .ok_or_else(no_office)?
+            .store()
+            .set_checklist_item_status(item_id, status, note, &author)?;
+        Ok(())
+    }
+
+    /// Adds a custom procedural checklist item to a matter.
+    pub fn add_checklist_item(&mut self, proposal: &ProposedChecklistItem) -> GuiResult<String> {
+        let author = self.acting_user_id()?;
+        let mut owned = proposal.clone();
+        if owned.actor_user_id.trim().is_empty() {
+            owned.actor_user_id = author;
+        }
+        Ok(self
+            .office
+            .as_ref()
+            .ok_or_else(no_office)?
+            .store()
+            .add_checklist_item(&owned)?)
+    }
+
+    /// Lists current office notes carrying holistic role `@mentions` for triage.
+    pub fn open_mention_triage(
+        &self,
+        tag: Option<MentionTag>,
+        active_matters_only: bool,
+    ) -> GuiResult<Vec<MentionTriageRow>> {
+        Ok(self
+            .office
+            .as_ref()
+            .ok_or_else(no_office)?
+            .store()
+            .open_mention_triage(tag, active_matters_only)?)
+    }
+
+    // ----- Local Reference Binder (zero DB changes) -------------------------
+
+    /// Returns the workstation-local Reference Binder folder path, if configured.
+    #[must_use]
+    pub fn reference_binder_dir(&self) -> Option<PathBuf> {
+        let db = self.database()?;
+        crate::load_local_prefs(db).reference_binder_dir
+    }
+
+    /// Loads one office matter profile by identifier.
+    pub fn office_matter_profile(&self, matter_id: &str) -> GuiResult<MatterProfile> {
+        Ok(self
+            .office
+            .as_ref()
+            .ok_or_else(no_office)?
+            .store()
+            .matter_profile(matter_id)?)
+    }
+
+    /// Opens a linked Direct Appeal matter for a client and ties it to `trial_matter_id`
+    /// with `MatterLinkRelation::AppealOf` and optional appellate docket metadata.
+    pub fn open_appeal_matter_linked(
+        &mut self,
+        trial_matter_id: &str,
+        client_id: &str,
+        caption: &str,
+        appellate_court_number: Option<&str>,
+        entered_on: &str,
+    ) -> GuiResult<String> {
+        let author = self.acting_user_id()?;
+        let appeal_id = self
+            .office
+            .as_mut()
+            .ok_or_else(no_office)?
+            .store_mut()
+            .open_matter(&ProposedMatter {
+                id: None,
+                client_id: client_id.to_owned(),
+                caption: caption.to_owned(),
+                court_number: appellate_court_number
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                court_id: None,
+                status: Some(MatterStatus::OnAppeal),
+                custody_state: None,
+                offer_state: None,
+                offer_summary: None,
+                charge_summary: Some("Direct Appeal".to_owned()),
+                opened_on: Some(entered_on.to_owned()),
+                last_contact_on: None,
+                evidence_case_id: None,
+                author_user_id: author,
+            })?;
+        self.link_matters_with_appellate_details(
+            &appeal_id,
+            trial_matter_id,
+            MatterLinkRelation::AppealOf,
+            appellate_court_number,
+            None,
+        )?;
+        Ok(appeal_id)
+    }
+
+    /// Builds a Witness Cross / Impeachment Sheet read model for one person entity.
+    pub fn witness_impeachment_sheet(
+        &self,
+        entity_id: &str,
+        audience: ExportAudience,
+    ) -> GuiResult<crate::WitnessImpeachmentSheet> {
+        let case_id = self.active_case_id()?;
+        Ok(self
+            .store
+            .witness_impeachment_sheet(case_id, entity_id, audience)?)
+    }
+
+    /// Persists the workstation-local Reference Binder folder path.
+    pub fn set_reference_binder_dir(&self, dir: Option<PathBuf>) -> GuiResult<()> {
+        let Some(db) = self.database() else {
+            return Err(GuiError::new(
+                "open a workspace database before pinning a reference folder",
+            ));
+        };
+        let mut prefs = crate::load_local_prefs(db);
+        prefs.reference_binder_dir = dir;
+        crate::save_local_prefs(db, &prefs)
+            .map_err(|e| GuiError::new(format!("could not save local preferences: {e}")))
+    }
+
+    /// Lists `.pdf` files in the workstation-local Reference Binder folder.
+    #[must_use]
+    pub fn reference_binder_pdfs(&self) -> Vec<crate::ReferenceBinderEntry> {
+        self.reference_binder_dir()
+            .map(|dir| crate::list_reference_pdfs(&dir))
+            .unwrap_or_default()
+    }
+
+    // ----- Privileged Cross Chapter Builder & Proof Outline -----------------
+
+    /// Loads the Pozner & Dodd § 10.08 prepared Cross-Examination Plan for one witness.
+    pub fn cross_examination_plan(
+        &self,
+        witness_entity_id: &str,
+    ) -> GuiResult<crate::WitnessCrossPlan> {
+        let case_id = self.active_case_id()?;
+        Ok(self
+            .store
+            .cross_examination_plan(case_id, witness_entity_id)?)
+    }
+
+    /// Creates one editable Pozner & Dodd cross-examination chapter for a witness.
+    pub fn create_cross_chapter(
+        &mut self,
+        witness_entity_id: &str,
+        title: &str,
+        goal: Option<&str>,
+    ) -> GuiResult<String> {
+        let author = self.require_acting_name()?;
+        let case_id = self.active_case_id()?.clone();
+        Ok(self.store.create_cross_chapter(
+            &case_id,
+            &crate::ProposedCrossChapter {
+                witness_entity_id: witness_entity_id.to_owned(),
+                title: title.to_owned(),
+                goal: goal.map(str::to_owned),
+                author,
+            },
+        )?)
+    }
+
+    /// Appends one leading-fact line to a cross-examination chapter.
+    pub fn add_cross_chapter_line(
+        &mut self,
+        chapter_id: &str,
+        leading_statement: &str,
+        content_id: Option<&str>,
+        tactic_note: Option<&str>,
+    ) -> GuiResult<String> {
+        let author = self.require_acting_name()?;
+        let case_id = self.active_case_id()?.clone();
+        Ok(self.store.add_cross_chapter_line(
+            &case_id,
+            chapter_id,
+            &crate::ProposedCrossLine {
+                leading_statement: leading_statement.to_owned(),
+                content_id: content_id.map(str::to_owned),
+                tactic_note: tactic_note.map(str::to_owned),
+                author,
+            },
+        )?)
+    }
+
+    /// Deletes one cross-examination chapter (leaving underlying evidence untouched).
+    pub fn delete_cross_chapter(&mut self, chapter_id: &str) -> GuiResult<()> {
+        let case_id = self.active_case_id()?.clone();
+        Ok(self.store.delete_cross_chapter(&case_id, chapter_id)?)
+    }
+
+    /// Deletes one cross-examination leading-fact line (leaving evidence untouched).
+    pub fn delete_cross_chapter_line(&mut self, line_id: &str) -> GuiResult<()> {
+        let case_id = self.active_case_id()?.clone();
+        Ok(self.store.delete_cross_chapter_line(&case_id, line_id)?)
+    }
+
+    /// Reorders chapters for a witness.
+    pub fn reorder_cross_chapters(
+        &mut self,
+        witness_entity_id: &str,
+        ordered_ids: &[String],
+    ) -> GuiResult<()> {
+        let author = self.require_acting_name()?;
+        let case_id = self.active_case_id()?.clone();
+        Ok(self
+            .store
+            .reorder_cross_chapters(&case_id, witness_entity_id, ordered_ids, &author)?)
+    }
+
+    /// Renders a print-ready HTML Pozner & Dodd § 10.08 prepared Cross Plan.
+    pub fn export_cross_plan_html(&self, witness_entity_id: &str) -> GuiResult<String> {
+        let plan = self.cross_examination_plan(witness_entity_id)?;
+        Ok(crate::render_cross_plan_html(&plan))
+    }
+
+    /// Builds the plain-language courtroom Proof Outline for the active case.
+    pub fn proof_outline(&self, audience: ExportAudience) -> GuiResult<crate::ProofOutline> {
+        let case_id = self.active_case_id()?;
+        Ok(self.store.proof_outline(case_id, audience)?)
+    }
+
+    /// Renders a print-ready HTML courtroom Proof Outline for the active case.
+    pub fn export_proof_outline_html(&self, audience: ExportAudience) -> GuiResult<String> {
+        let outline = self.proof_outline(audience)?;
+        Ok(crate::render_proof_outline_html(&outline))
+    }
+
+    /// Links two matters of the same client with a typed relation (including appellate links).
+    pub fn link_matters(
+        &mut self,
+        matter_id: &str,
+        related_matter_id: &str,
+        relation: MatterLinkRelation,
+    ) -> GuiResult<String> {
+        let id = self
+            .office
+            .as_ref()
+            .ok_or_else(no_office)?
+            .store()
+            .link_matters_typed(matter_id, related_matter_id, relation)?;
+        self.refresh_court().ok();
+        Ok(id)
+    }
+
+    /// Updates a charge's posture in the active evidence case.
+    pub fn update_charge_posture(
+        &mut self,
+        charge_id: &str,
+        posture: crate::ChargePosture,
+    ) -> GuiResult<()> {
+        let case_id = self.active_case_id()?.clone();
+        self.store
+            .update_charge_posture(&case_id, charge_id, posture)?;
+        Ok(())
+    }
+
+    /// Records a charge's disposition (and optional amended citation/grade) in the active case.
+    pub fn dispose_charge(
+        &mut self,
+        charge_id: &str,
+        posture: crate::ChargePosture,
+        disposition: Option<&str>,
+        amended_citation: Option<&str>,
+        amended_grade: Option<&str>,
+    ) -> GuiResult<()> {
+        let case_id = self.active_case_id()?.clone();
+        self.store.dispose_charge(
+            &case_id,
+            charge_id,
+            posture,
+            disposition,
+            amended_citation,
+            amended_grade,
+        )?;
+        Ok(())
+    }
+
+    /// Re-assesses an existing element mapping in the active case by superseding it.
+    pub fn revise_element_mapping(
+        &mut self,
+        element_link_id: &str,
+        assessment: ElementAssessment,
+        notes: Option<String>,
+    ) -> GuiResult<AuthoredElementMapping> {
+        let case_id = self.active_case_id()?.clone();
+        let author = self
+            .acting_user()
+            .map(|u| u.display_name.clone())
+            .ok_or_else(|| GuiError::new("Choose an acting user first."))?;
+        Ok(self.store.revise_element_mapping(
+            &case_id,
+            element_link_id,
+            &crate::RevisedElementMapping {
+                id: None,
+                assessment,
+                notes,
+                author,
+            },
+        )?)
+    }
+
+    /// Sets the protective-order / redaction flag on a source in the active case.
+    pub fn set_source_disclosure_restriction(
+        &mut self,
+        source_id: &str,
+        restriction: crate::DisclosureRestriction,
+    ) -> GuiResult<()> {
+        let case_id = self.active_case_id()?.clone();
+        self.store
+            .set_source_disclosure_restriction(&case_id, source_id, restriction)?;
+        Ok(())
+    }
+
+    /// Sets the protective-order / redaction flag on a production in the active case.
+    pub fn set_production_disclosure_restriction(
+        &mut self,
+        production_id: &str,
+        restriction: crate::DisclosureRestriction,
+    ) -> GuiResult<()> {
+        let case_id = self.active_case_id()?.clone();
+        self.store
+            .set_production_disclosure_restriction(&case_id, production_id, restriction)?;
+        Ok(())
+    }
+
+    /// Renders a print-ready HTML Witness Cross / Impeachment Sheet for one witness entity.
+    pub fn witness_impeachment_html(
+        &self,
+        entity_id: &str,
+        audience: ExportAudience,
+    ) -> GuiResult<String> {
+        let case_id = self.active_case_id()?;
+        let sheet = self
+            .store
+            .witness_impeachment_sheet(case_id, entity_id, audience)?;
+        Ok(crate::render_witness_impeachment_html(&sheet))
+    }
+
+    /// Renders a print-ready HTML Suppression / Motion Timeline across the requested lanes.
+    pub fn motion_timeline_html(
+        &self,
+        lanes: &[crate::TimelineLane],
+        audience: ExportAudience,
+    ) -> GuiResult<String> {
+        let case_id = self.active_case_id()?;
+        let export = self
+            .store
+            .motion_timeline_export(case_id, lanes, audience)?;
+        Ok(crate::render_motion_timeline_html(&export))
+    }
+
+    /// Returns `(entity_id, display_name)` for person entities in the active case.
+    pub fn case_person_entities(&self) -> GuiResult<Vec<(String, String)>> {
+        let case_id = self.active_case_id()?;
+        let candidates = self.store.entity_candidates(case_id, "", 200)?;
+        Ok(candidates
+            .into_iter()
+            .filter(|e| e.kind == "person")
+            .map(|e| (e.id, e.display_name))
+            .collect())
+    }
+
+    /// Suggested jurisdiction-editable statutory post-judgment deadlines computed
+    /// from `entered_on` (`YYYY-MM-DD`). Defenders review and adjust each date
+    /// before saving.
+    pub fn statutory_post_judgment_deadlines(entered_on: &str) -> Vec<(String, String)> {
+        let base = CivilDate::parse(entered_on);
+        let add_days =
+            |days: i64| base.map_or_else(|| entered_on.to_owned(), |d| d.add_days(days).to_text());
+        vec![
+            ("Notice of Appeal due".to_owned(), add_days(30)),
+            (
+                "Motion for New Trial / Reconsider Sentence due".to_owned(),
+                add_days(14),
+            ),
+            (
+                "Appellate Counsel Appointment / Trial File Transfer".to_owned(),
+                add_days(14),
+            ),
+            (
+                "Expungement / Sealing eligibility review".to_owned(),
+                add_days(365),
+            ),
+        ]
     }
 
     /// Global office search paired with conservative cross-case entity mention
@@ -3854,6 +4543,26 @@ pub struct MatterWorkspaceView {
     pub standing: Option<CaseStanding>,
 }
 
+/// Per-matter instruction inside [`CourtOutcomeDraft`] supporting global pleas,
+/// partial dismissals, and mixed resolve/continue outcomes at one setting.
+#[derive(Debug, Clone)]
+pub struct MatterOutcomeAction {
+    /// Matter identifier attached to this appearance.
+    pub matter_id: String,
+    /// Optional per-matter override note saved on `appearance_matters.override_note`.
+    pub override_note: Option<String>,
+    /// Optional per-matter custody override (falls back to draft-level `new_custody`).
+    pub new_custody: Option<CustodyState>,
+    /// Optional per-matter offer override (falls back to draft-level `new_offer`).
+    pub new_offer: Option<OfferState>,
+    /// Optional per-matter offer summary override.
+    pub offer_summary: Option<String>,
+    /// Whether this matter carries forward to the next scheduled setting when not resolved.
+    pub continue_to_next_setting: bool,
+    /// When `Some`, resolves/disposes this matter instead of continuing it.
+    pub resolve: Option<MatterResolutionDraft>,
+}
+
 /// Input for the one-step courtroom outcome-and-continue action.
 #[derive(Debug, Clone)]
 pub struct CourtOutcomeDraft {
@@ -3861,8 +4570,10 @@ pub struct CourtOutcomeDraft {
     pub appearance_id: String,
     /// Owning client.
     pub client_id: String,
-    /// Covered matters.
+    /// Covered matters (used uniformly when `per_matter` is empty).
     pub matter_ids: Vec<String>,
+    /// Optional per-matter actions for global pleas, partial dismissals, or mixed continuances.
+    pub per_matter: Vec<MatterOutcomeAction>,
     /// What happened in court.
     pub outcome: String,
     /// Optional updated custody state for covered matters.
@@ -3875,7 +4586,7 @@ pub struct CourtOutcomeDraft {
     pub mark_contacted_today: bool,
     /// Optional courtroom note attached to this setting.
     pub note: Option<String>,
-    /// Optional next court date (`YYYY-MM-DD`) to schedule across the same matters.
+    /// Optional next court date (`YYYY-MM-DD`) to schedule across remaining continued matters.
     pub next_date: Option<String>,
     /// Optional next setting time (`HH:MM`).
     pub next_time: Option<String>,
@@ -3892,8 +4603,10 @@ pub struct CourtOutcomeDraft {
 pub struct CourtOutcomeResult {
     /// Appearance whose outcome was recorded.
     pub appearance_id: String,
-    /// Newly scheduled next appearance identifier, when requested.
+    /// Newly scheduled next appearance identifier, when requested for remaining open matters.
     pub next_appearance_id: Option<String>,
+    /// Matters resolved/disposed during this outcome.
+    pub resolved_matters: Vec<ResolutionResult>,
 }
 
 /// Combined global office search and conservative cross-case conflict hints.

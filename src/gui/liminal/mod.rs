@@ -27,6 +27,7 @@ pub mod pdf_viewer;
 pub mod search_bar;
 pub mod sweep;
 pub mod theme;
+pub mod video_player;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -64,6 +65,9 @@ enum ToolsCommand {
     SwitchUser,
     AddDiscoveryFiles,
     AddDiscoveryFolder,
+    ReferenceBinder,
+    MentionTriage,
+    ImportChargePack,
     HardwareSetup,
     SeedDemo,
 }
@@ -72,11 +76,15 @@ enum ToolsCommand {
 enum PickerRequest {
     DiscoveryFiles,
     DiscoveryFolder,
+    ReferenceBinderFolder,
+    ChargePackJson,
     SaveJson(ExportAudience),
 }
 
 enum PickerResult {
     DiscoveryPaths(Vec<PathBuf>),
+    ReferenceBinderFolder(PathBuf),
+    ChargePackJson(PathBuf),
     SaveJsonPath(ExportAudience, PathBuf),
 }
 
@@ -266,6 +274,43 @@ impl GideonDesktop {
                         Err(err) => self.toast = err.to_string(),
                     }
                 }
+                PickerResult::ReferenceBinderFolder(folder) => {
+                    match self
+                        .workspace
+                        .set_reference_binder_dir(Some(folder.clone()))
+                    {
+                        Ok(()) => {
+                            self.modals.refresh_reference_binder(&self.workspace);
+                            self.toast =
+                                format!("Pinned local Reference Binder: {}", folder.display());
+                        }
+                        Err(err) => self.toast = err.to_string(),
+                    }
+                }
+                PickerResult::ChargePackJson(path) => {
+                    if self.require_user_or_prompt() {
+                        match std::fs::read_to_string(&path)
+                            .map_err(|e| e.to_string())
+                            .and_then(|raw| {
+                                serde_json::from_str::<office_core::ChargeTemplatePack>(&raw)
+                                    .map_err(|e| e.to_string())
+                            })
+                            .and_then(|pack| {
+                                self.workspace
+                                    .import_charge_template_pack(&pack)
+                                    .map(|n| (n, pack.pack_name))
+                                    .map_err(|e| e.to_string())
+                            }) {
+                            Ok((n, name)) => {
+                                self.toast =
+                                    format!("Imported {n} charge template(s) from '{name}'.");
+                            }
+                            Err(err) => {
+                                self.toast = format!("Charge pack import failed: {err}");
+                            }
+                        }
+                    }
+                }
                 PickerResult::DiscoveryPaths(_) => {}
             }
         }
@@ -343,6 +388,18 @@ impl GideonDesktop {
             ToolsCommand::AddDiscoveryFolder => {
                 let _ = self.picker_tx.send(PickerRequest::DiscoveryFolder);
             }
+            ToolsCommand::ReferenceBinder => {
+                let waker = self.waker_slot.lock().ok().and_then(|s| s.clone());
+                self.modals.open_reference_binder(&self.workspace, waker);
+            }
+            ToolsCommand::MentionTriage => {
+                self.modals.open_mention_triage();
+            }
+            ToolsCommand::ImportChargePack => {
+                if self.require_user_or_prompt() {
+                    let _ = self.picker_tx.send(PickerRequest::ChargePackJson);
+                }
+            }
             ToolsCommand::HardwareSetup => {
                 if !self.ocr_compile_running {
                     self.hardware = self.workspace.hardware_status();
@@ -358,9 +415,13 @@ impl GideonDesktop {
                 let _ = self.workspace.seed(DemoFixture::HitAndRun);
                 let _ = self.workspace.seed(DemoFixture::VehicleStop);
                 let _ = self.workspace.auto_select_single_user();
+                if self.workspace.acting_user().is_none() {
+                    let _ = self.workspace.set_acting_user("A. Defender", "attorney");
+                }
                 let _ = self.workspace.refresh_court();
                 self.search_bar.invalidate();
-                "Demo caseload loaded.".clone_into(&mut self.toast);
+                "Demo docket & discovery loaded (acting as A. Defender)."
+                    .clone_into(&mut self.toast);
             }
         }
     }
@@ -527,9 +588,12 @@ impl GideonDesktop {
     }
 }
 
-const TOOLS_ITEMS: [&str; 8] = [
+const TOOLS_ITEMS: [&str; 11] = [
     "Import Media Files...",
     "Import Media Folder...",
+    "Reference Binder (Local PDFs)...",
+    "@Mentions Triage...",
+    "Import Charge Template Pack (JSON)...",
     "Setup & Hardware...",
     "Load Demo Caseload",
     "New Client",
@@ -820,12 +884,60 @@ impl Screen for GideonDesktop {
                     }
                     MatterAction::NewCharge => {
                         if self.require_user_or_prompt() {
-                            self.modals.open_new_charge();
+                            self.modals.open_new_charge(&self.workspace);
                         }
                     }
                     MatterAction::NewIssue => {
                         if self.require_user_or_prompt() {
                             self.modals.open_new_issue();
+                        }
+                    }
+                    MatterAction::NewIssuePrefilled(title_prefill) => {
+                        if self.require_user_or_prompt() {
+                            self.modals.open_new_issue_prefilled(title_prefill);
+                        }
+                    }
+                    MatterAction::NewPropositionForElement {
+                        element_id,
+                        element_label,
+                    } => {
+                        if self.require_user_or_prompt() {
+                            self.modals
+                                .open_new_proposition_for_element(element_id, element_label);
+                        }
+                    }
+                    MatterAction::RecordJudgment(matter_id) => {
+                        if self.require_user_or_prompt() {
+                            self.modals
+                                .open_record_judgment(&self.workspace, &matter_id);
+                        }
+                    }
+                    MatterAction::OpenMatterChecklist {
+                        matter_id,
+                        matter_label,
+                        client_id,
+                        has_evidence_case,
+                    } => {
+                        if self.require_user_or_prompt() {
+                            self.modals.open_matter_checklist(
+                                &mut self.workspace,
+                                matter_id,
+                                matter_label,
+                                client_id,
+                                has_evidence_case,
+                            );
+                        }
+                    }
+                    MatterAction::OpenCrossChapters {
+                        witness_entity_id,
+                        witness_name,
+                    } => {
+                        if self.require_user_or_prompt() {
+                            self.modals.open_cross_chapters(
+                                &self.workspace,
+                                witness_entity_id,
+                                witness_name,
+                            );
                         }
                     }
                     MatterAction::OpenSweep(source_id) => {
@@ -873,6 +985,9 @@ impl Screen for GideonDesktop {
                             coordinator.wake();
                         }
                     }
+                    MatterAction::SeedDemo => {
+                        self.run_tools_command(ToolsCommand::SeedDemo);
+                    }
                 },
                 TopScreen::Deadlines => self.draw_deadlines_screen(ui, main_rect),
             }
@@ -901,11 +1016,14 @@ impl Screen for GideonDesktop {
             match picked {
                 0 => self.run_tools_command(ToolsCommand::AddDiscoveryFiles),
                 1 => self.run_tools_command(ToolsCommand::AddDiscoveryFolder),
-                2 => self.run_tools_command(ToolsCommand::HardwareSetup),
-                3 => self.run_tools_command(ToolsCommand::SeedDemo),
-                4 => self.run_tools_command(ToolsCommand::NewClient),
-                5 => self.run_tools_command(ToolsCommand::NewMatter),
-                6 => self.run_tools_command(ToolsCommand::NewSetting),
+                2 => self.run_tools_command(ToolsCommand::ReferenceBinder),
+                3 => self.run_tools_command(ToolsCommand::MentionTriage),
+                4 => self.run_tools_command(ToolsCommand::ImportChargePack),
+                5 => self.run_tools_command(ToolsCommand::HardwareSetup),
+                6 => self.run_tools_command(ToolsCommand::SeedDemo),
+                7 => self.run_tools_command(ToolsCommand::NewClient),
+                8 => self.run_tools_command(ToolsCommand::NewMatter),
+                9 => self.run_tools_command(ToolsCommand::NewSetting),
                 _ => self.run_tools_command(ToolsCommand::SwitchUser),
             }
         }
@@ -964,6 +1082,46 @@ impl Screen for GideonDesktop {
                 }
                 self.toast = msg;
             }
+            ModalAction::SeedDemo => {
+                self.run_tools_command(ToolsCommand::SeedDemo);
+            }
+            ModalAction::PickReferenceFolder => {
+                let _ = self.picker_tx.send(PickerRequest::ReferenceBinderFolder);
+            }
+            ModalAction::PickChargePackJson => {
+                let _ = self.picker_tx.send(PickerRequest::ChargePackJson);
+            }
+            ModalAction::OpenNewDeadline(matter_id) => {
+                if self.require_user_or_prompt() {
+                    self.modals
+                        .open_new_deadline(&self.workspace, Some(&matter_id));
+                }
+            }
+            ModalAction::OpenAddAlert(client_id) => {
+                if self.require_user_or_prompt() {
+                    self.modals.open_add_alert(client_id);
+                }
+            }
+            ModalAction::OpenQuickNote {
+                scope,
+                subject_id,
+                subject_label,
+                prefill,
+            } => {
+                if self.require_user_or_prompt() {
+                    self.modals.open_quick_note_prefilled(
+                        scope,
+                        subject_id,
+                        subject_label,
+                        prefill,
+                    );
+                }
+            }
+            ModalAction::OpenNewIssue { title_prefill } => {
+                if self.require_user_or_prompt() {
+                    self.modals.open_new_issue_prefilled(title_prefill);
+                }
+            }
         }
         if (was_modal_open && !self.modals.is_open()) || self.search_bar.take_reset_focus() {
             ctx.reset_focus = true;
@@ -983,8 +1141,9 @@ fn file_dialog_worker(
                 .add_filter(
                     "Discovery Media & PDFs",
                     &[
-                        "pdf", "wav", "mp3", "m4a", "flac", "ogg", "opus", "aac", "mp4", "mov",
-                        "mkv", "avi", "webm", "m4v",
+                        "pdf", "wav", "wave", "mp3", "m4a", "flac", "ogg", "opus", "aac", "wma",
+                        "mp4", "mov", "mkv", "avi", "webm", "m4v", "ts", "mts", "wmv", "dav",
+                        "asf", "bvr", "csv", "xml", "json", "txt",
                     ],
                 )
                 .pick_files()
@@ -993,12 +1152,27 @@ fn file_dialog_worker(
                 .set_title("Choose Discovery Folder")
                 .pick_folder()
                 .map(|folder| PickerResult::DiscoveryPaths(vec![folder])),
-            PickerRequest::SaveJson(audience) => rfd::FileDialog::new()
-                .set_title("Save Source-Linked JSON Export")
-                .add_filter("JSON", &["json"])
-                .set_file_name("case-export-disclosable.json")
-                .save_file()
-                .map(|path| PickerResult::SaveJsonPath(audience, path)),
+            PickerRequest::ReferenceBinderFolder => rfd::FileDialog::new()
+                .set_title("Choose Local Reference Binder Folder (PDFs)")
+                .pick_folder()
+                .map(PickerResult::ReferenceBinderFolder),
+            PickerRequest::ChargePackJson => rfd::FileDialog::new()
+                .set_title("Import Office Charge Template Pack (gideon-charge-pack/v1)")
+                .add_filter("JSON Charge Pack", &["json"])
+                .pick_file()
+                .map(PickerResult::ChargePackJson),
+            PickerRequest::SaveJson(audience) => {
+                let default_name = match audience {
+                    ExportAudience::Disclosable => "case-export-disclosable.json",
+                    ExportAudience::WorkFile => "case-export-work-file.json",
+                };
+                rfd::FileDialog::new()
+                    .set_title("Save Source-Linked JSON Export")
+                    .add_filter("JSON", &["json"])
+                    .set_file_name(default_name)
+                    .save_file()
+                    .map(|path| PickerResult::SaveJsonPath(audience, path))
+            }
         };
         if let Some(res) = result {
             let _ = tx.send(res);

@@ -272,6 +272,53 @@ impl SweepView {
             Some(PreviewDescriptor::Audio { .. }) => {
                 audio_player.draw(ui, right_panel);
             }
+            Some(PreviewDescriptor::Video {
+                original_path,
+                start_ms,
+                end_ms,
+                frames,
+                ..
+            }) => {
+                let inset = right_panel.inset(ui.px(12));
+                let vrows = vstack(
+                    inset,
+                    ui.px(8),
+                    &[
+                        Length::Px(ui.px(24)),
+                        Length::Px(ui.px(22)),
+                        Length::Px(ui.px(32)),
+                        Length::FILL,
+                    ],
+                );
+                let name = original_path
+                    .as_deref()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("Video recording");
+                ui.desktop_label(vrows[0], name, palette::INK, Align::Left);
+                ui.label_styled(
+                    vrows[1],
+                    &format!(
+                        "Interval {} - {} | {} retained still(s)",
+                        super::video_player::format_timestamp(start_ms),
+                        super::video_player::format_timestamp(end_ms),
+                        frames.len()
+                    ),
+                    mono,
+                    palette::MUTED,
+                    Align::Left,
+                );
+                if let Some(path) = original_path {
+                    let label = format!(
+                        "Play at {}",
+                        super::video_player::format_timestamp(start_ms)
+                    );
+                    let btn_rect = Rect::new(vrows[2].x, vrows[2].y, ui.px(210), vrows[2].h);
+                    if theme::btn(ui, btn_rect, &label, body, theme::primary_button()) {
+                        let _ = super::video_player::open_video_at(&path, Some(start_ms));
+                    }
+                }
+            }
             Some(PreviewDescriptor::Unavailable { locator, reason }) => {
                 ui.desktop_label(
                     right_panel.inset(ui.px(12)),
