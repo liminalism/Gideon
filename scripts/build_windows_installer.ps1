@@ -230,6 +230,10 @@ try {
         $env:GIDEON_UNINSTALLER_PATH = $uninstallerPath
         $env:GIDEON_INSTALLER_FLAVOR = $Flavor
         $env:GIDEON_BUILD_INSTALLER = '1'
+        $staleInstaller = Join-Path $workspaceRoot 'target\release\gideon-installer.exe'
+        if (Test-Path -LiteralPath $staleInstaller -PathType Leaf) {
+            Remove-Item -LiteralPath $staleInstaller -Force
+        }
         Invoke-Native cargo @('build', '-p', 'gideon-installer', '--release', '--bin', 'gideon-installer') 'Installer build'
     }
     finally {
@@ -249,9 +253,10 @@ finally {
     Pop-Location
 }
 
+$anyBundled = ($SpeechRuntime -eq 'bundle' -or $VisualRuntime -eq 'bundle' -or $DiarizationRuntime -eq 'bundle' -or $AcousticRuntime -eq 'bundle' -or $CaptionRuntime -eq 'bundle')
 $installerName = if ($Flavor -ne 'nvidia') {
-    if ($SpeechRuntime -eq 'bundle' -or $VisualRuntime -eq 'bundle' -or $DiarizationRuntime -eq 'bundle') { 'Gideon-Offline-Setup-x64.exe' } else { 'Gideon-Setup-x64.exe' }
-} elseif ($TensorRTRuntime -eq 'bundle' -or $SpeechRuntime -eq 'bundle' -or $VisualRuntime -eq 'bundle' -or $DiarizationRuntime -eq 'bundle') {
+    if ($anyBundled) { 'Gideon-Offline-Setup-x64.exe' } else { 'Gideon-Setup-x64.exe' }
+} elseif ($TensorRTRuntime -eq 'bundle' -or $anyBundled) {
     'Gideon-NVIDIA-Offline-Setup-x64.exe'
 } else {
     'Gideon-NVIDIA-Setup-x64.exe'
@@ -273,7 +278,9 @@ if (-not $SkipSmokeInstall) {
         '--skip-trt-download',
         '--skip-speech-download',
         '--skip-visual-download',
-        '--skip-diarization-download'
+        '--skip-diarization-download',
+        '--skip-acoustic-download',
+        '--skip-caption-download'
     )
     $proc = Start-Process -FilePath $installerPath -ArgumentList $installArgs -Wait -PassThru -WindowStyle Hidden
     if ($proc.ExitCode -ne 0) {

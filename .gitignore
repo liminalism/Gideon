@@ -48,7 +48,12 @@ __pycache__/
 /agent-pack
 /agent-pack.exe
 /Evidence-intake-project-agent-pack-*.7z
+/Gideon-agent-pack-*.zip
 *.7z
+
+# Local review notes and public-defender reference sheets.
+/12-2-26-codereview.md
+/PD-reference/
 
 # Build SDKs for the NVIDIA edition, prepared by scripts/setup_windows_nvidia_sdk.ps1
 # (TensorRT extraction, OpenCV build, windows-nvidia.json). Local to this machine.

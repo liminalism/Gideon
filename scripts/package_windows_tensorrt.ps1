@@ -115,6 +115,11 @@ param(
     [string]$CaptionModelDir,
     [string]$LlamaServerDir,
     [string]$FfmpegDir,
+    # Optional directory holding portable clsid2/mpc-hc (mpc-hc64.exe + built-in LAV Filters, GPLv3).
+    # When absent and -IncludeVideoPlayer is set (or .sdk\mpc-hc exists), stages into bin\mpc-hc\.
+    [string]$MpcHcDir,
+    [string]$MpcHcArchiveUrl = 'https://github.com/clsid2/mpc-hc/releases/download/2.3.9/MPC-HC.2.3.9.x64.zip',
+    [switch]$IncludeVideoPlayer,
 
     [string[]]$ModelPacks = @(),
 
@@ -714,11 +719,41 @@ function Resolve-FfmpegBinDir {
     return $binDir
 }
 
+function Resolve-MpcHcDir {
+    if ($MpcHcDir) {
+        $dir = Resolve-RequiredDirectory $MpcHcDir 'Portable MPC-HC'
+        if (-not (Test-Path -LiteralPath (Join-Path $dir 'mpc-hc64.exe') -PathType Leaf)) {
+            throw "mpc-hc64.exe not found in $dir"
+        }
+        return $dir
+    }
+    $targetDir = Join-Path $SdkRoot 'mpc-hc'
+    if (Test-Path -LiteralPath (Join-Path $targetDir 'mpc-hc64.exe') -PathType Leaf) {
+        return $targetDir
+    }
+    if (-not $IncludeVideoPlayer) {
+        return $null
+    }
+    $downloads = Join-Path $SdkRoot 'downloads'
+    New-Item -ItemType Directory -Path $downloads, $targetDir -Force | Out-Null
+    $archive = Join-Path $downloads 'mpc-hc-x64-portable.zip'
+    if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {
+        Write-Host 'Downloading portable clsid2/mpc-hc (with built-in LAV Filters, GPLv3)...'
+        Invoke-Native curl.exe @('-fsSL', '-o', $archive, $MpcHcArchiveUrl) 'Portable MPC-HC download'
+    }
+    Invoke-Native tar @('-xf', $archive, '-C', $targetDir) 'Portable MPC-HC extract'
+    if (-not (Test-Path -LiteralPath (Join-Path $targetDir 'mpc-hc64.exe') -PathType Leaf)) {
+        throw "Extracted MPC-HC archive did not contain mpc-hc64.exe in $targetDir"
+    }
+    return $targetDir
+}
+
 $sherpaBinDir = Resolve-SherpaOnnxBinDir
 $speechModelDir = Resolve-SpeechModelDir
 $visualModelDir = Resolve-VisualModelDir
 $diarizeModelDir = Resolve-DiarizationModelDir
 $ffmpegBinDir = Resolve-FfmpegBinDir
+$mpcHcStageSource = Resolve-MpcHcDir
 
 # Rust's MSVC target links the C runtime dynamically, so every one of our .exe
 # files imports VCRUNTIME140.dll. A PC that never installed the Visual C++
@@ -757,6 +792,18 @@ Get-ChildItem -LiteralPath $ffmpegBinDir -Filter '*.dll' -File |
 $ffmpegLicense = Join-Path (Split-Path -Parent $ffmpegBinDir) 'LICENSE.txt'
 if (Test-Path -LiteralPath $ffmpegLicense -PathType Leaf) {
     Copy-Item -LiteralPath $ffmpegLicense -Destination (Join-Path $licensesDirectory 'FFmpeg-LGPL-LICENSE.txt')
+}
+
+# Optionally bundle standalone portable clsid2/mpc-hc (includes built-in LAV Filters,
+# GPLv3; zero system DirectShow/registry pollution, zero admin rights needed).
+if ($mpcHcStageSource) {
+    $mpcDest = Join-Path $binaryDirectory 'mpc-hc'
+    New-Item -ItemType Directory -Path $mpcDest -Force | Out-Null
+    Copy-Item -Path (Join-Path $mpcHcStageSource '*') -Destination $mpcDest -Recurse -Force
+    $mpcLicense = Join-Path $mpcHcStageSource 'COPYING.txt'
+    if (Test-Path -LiteralPath $mpcLicense -PathType Leaf) {
+        Copy-Item -LiteralPath $mpcLicense -Destination (Join-Path $licensesDirectory 'MPC-HC-GPL-LICENSE.txt')
+    }
 }
 
 Add-VCRuntimeBeside $binaryDirectory

@@ -121,6 +121,8 @@ fn main() {
     println!("cargo:rerun-if-changed={}", speech_lock_path.display());
     println!("cargo:rerun-if-changed={}", visual_lock_path.display());
     println!("cargo:rerun-if-changed={}", diarization_lock_path.display());
+    println!("cargo:rerun-if-changed={}", acoustic_lock_path.display());
+    println!("cargo:rerun-if-changed={}", caption_lock_path.display());
     println!("cargo:rerun-if-changed={}", payload_path.display());
     println!("cargo:rerun-if-changed={}", uninstaller_path.display());
 
