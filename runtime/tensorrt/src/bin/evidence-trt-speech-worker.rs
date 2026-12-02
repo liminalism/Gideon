@@ -20,7 +20,7 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use evidence_trt::frame::{read_frame, write_frame};
 use evidence_trt::manifest::{Artifact, MANIFEST_VERSION};
 use evidence_trt::{
@@ -60,22 +60,35 @@ struct Cli {
     command: WorkerCommand,
 }
 
+/// Backend model family handled by `sherpa-onnx-offline`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+enum SpeechModelKind {
+    /// NVIDIA Parakeet TDT (`--model-type=nemo_transducer`), 25 European languages including Spanish.
+    #[default]
+    NemoTransducer,
+    /// OpenAI Whisper ONNX (`--whisper-encoder` / `--whisper-decoder`), 99 languages.
+    Whisper,
+}
+
 #[derive(Debug, Subcommand)]
 enum WorkerCommand {
     /// Bridge the Evidence framed protocol to the pack's `sherpa-onnx-offline` binary.
     Serve {
+        /// Model family (`nemo-transducer` for Parakeet v3, `whisper` for multilingual Whisper ONNX).
+        #[arg(long, value_enum, default_value_t = SpeechModelKind::NemoTransducer)]
+        model_kind: SpeechModelKind,
         /// Native `sherpa-onnx-offline` executable, relative to the pack.
         #[arg(long)]
         engine: PathBuf,
-        /// Transducer encoder ONNX graph, relative to the pack.
+        /// Encoder ONNX graph, relative to the pack.
         #[arg(long)]
         encoder: PathBuf,
-        /// Transducer decoder ONNX graph, relative to the pack.
+        /// Decoder ONNX graph, relative to the pack.
         #[arg(long)]
         decoder: PathBuf,
-        /// Transducer joiner ONNX graph, relative to the pack.
+        /// Transducer joiner ONNX graph (required for `nemo-transducer`, omitted for `whisper`).
         #[arg(long)]
-        joiner: PathBuf,
+        joiner: Option<PathBuf>,
         /// Token vocabulary file (`tokens.txt`), relative to the pack.
         #[arg(long)]
         tokens: PathBuf,
@@ -89,9 +102,12 @@ enum WorkerCommand {
         #[arg(long, allow_hyphen_values = true)]
         engine_arg: Vec<OsString>,
     },
-    /// Assemble a checksummed `parakeet-tdt-0.6b-v3` model pack.
+    /// Assemble a checksummed speech model pack (Parakeet v3 or Whisper ONNX).
     Pack {
-        /// Directory holding `encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx`, `tokens.txt`.
+        /// Model family (`nemo-transducer` or `whisper`).
+        #[arg(long, value_enum, default_value_t = SpeechModelKind::NemoTransducer)]
+        model_kind: SpeechModelKind,
+        /// Directory holding encoder/decoder/(joiner)/tokens ONNX files.
         #[arg(long)]
         model_dir: PathBuf,
         /// Prebuilt `sherpa-onnx-offline` executable.
@@ -132,6 +148,7 @@ fn main() {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     match Cli::parse().command {
         WorkerCommand::Serve {
+            model_kind,
             engine,
             encoder,
             decoder,
@@ -141,16 +158,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             threads,
             engine_arg,
         } => serve(&EngineConfig::resolve(
+            model_kind,
             &engine,
             &encoder,
             &decoder,
-            &joiner,
+            joiner.as_deref(),
             &tokens,
             &runtime_dir,
             threads,
             engine_arg,
         )?),
         WorkerCommand::Pack {
+            model_kind,
             model_dir,
             engine,
             runtime_dll,
@@ -159,6 +178,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             estimated_bytes,
             threads,
         } => pack(&PackRequest {
+            model_kind,
             model_dir,
             engine,
             runtime_dlls: runtime_dll,
@@ -173,10 +193,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 #[derive(Debug)]
 struct EngineConfig {
+    model_kind: SpeechModelKind,
     engine: PathBuf,
     encoder: PathBuf,
     decoder: PathBuf,
-    joiner: PathBuf,
+    joiner: Option<PathBuf>,
     tokens: PathBuf,
     runtime_dirs: Vec<PathBuf>,
     threads: usize,
@@ -186,10 +207,11 @@ struct EngineConfig {
 impl EngineConfig {
     #[allow(clippy::too_many_arguments)]
     fn resolve(
+        model_kind: SpeechModelKind,
         engine: &Path,
         encoder: &Path,
         decoder: &Path,
-        joiner: &Path,
+        joiner: Option<&Path>,
         tokens: &Path,
         runtime_dirs: &[PathBuf],
         threads: Option<usize>,
@@ -203,11 +225,22 @@ impl EngineConfig {
         let default_threads = std::thread::available_parallelism()
             .map_or(4, std::num::NonZeroUsize::get)
             .clamp(1, 8);
+        let resolved_joiner = match (model_kind, joiner) {
+            (SpeechModelKind::NemoTransducer, Some(path)) => {
+                Some(resolve_pack_path(&pack_root, path)?)
+            }
+            (SpeechModelKind::NemoTransducer, None) => {
+                return Err("`--joiner` is required for `nemo-transducer` packs".into());
+            }
+            (SpeechModelKind::Whisper, Some(path)) => Some(resolve_pack_path(&pack_root, path)?),
+            (SpeechModelKind::Whisper, None) => None,
+        };
         Ok(Self {
+            model_kind,
             engine: resolve_pack_path(&pack_root, engine)?,
             encoder: resolve_pack_path(&pack_root, encoder)?,
             decoder: resolve_pack_path(&pack_root, decoder)?,
-            joiner: resolve_pack_path(&pack_root, joiner)?,
+            joiner: resolved_joiner,
             tokens: resolve_pack_path(&pack_root, tokens)?,
             runtime_dirs: resolved_dirs,
             threads: threads.unwrap_or(default_threads).max(1),
@@ -220,17 +253,37 @@ impl EngineConfig {
     fn transcribe_batch(
         &self,
         wav_paths: &[PathBuf],
+        language: Option<&str>,
     ) -> Result<Vec<SherpaOutput>, Box<dyn std::error::Error>> {
         let mut command = Command::new(&self.engine);
+        command.args(&self.engine_args);
+        match self.model_kind {
+            SpeechModelKind::NemoTransducer => {
+                let joiner = self
+                    .joiner
+                    .as_ref()
+                    .ok_or("nemo-transducer requires --joiner")?;
+                command
+                    .arg("--model-type=nemo_transducer")
+                    .arg(format!("--encoder={}", self.encoder.display()))
+                    .arg(format!("--decoder={}", self.decoder.display()))
+                    .arg(format!("--joiner={}", joiner.display()))
+                    .arg(format!("--tokens={}", self.tokens.display()))
+                    .arg("--decoding-method=greedy_search");
+            }
+            SpeechModelKind::Whisper => {
+                command
+                    .arg(format!("--whisper-encoder={}", self.encoder.display()))
+                    .arg(format!("--whisper-decoder={}", self.decoder.display()))
+                    .arg(format!("--tokens={}", self.tokens.display()))
+                    .arg("--whisper-task=transcribe");
+                if let Some(code) = normalized_whisper_language(language) {
+                    command.arg(format!("--whisper-language={code}"));
+                }
+            }
+        }
         command
-            .args(&self.engine_args)
-            .arg("--model-type=nemo_transducer")
-            .arg(format!("--encoder={}", self.encoder.display()))
-            .arg(format!("--decoder={}", self.decoder.display()))
-            .arg(format!("--joiner={}", self.joiner.display()))
-            .arg(format!("--tokens={}", self.tokens.display()))
             .arg("--provider=cpu")
-            .arg("--decoding-method=greedy_search")
             .arg(format!("--num-threads={}", self.threads))
             .args(wav_paths)
             .stdin(Stdio::null())
@@ -337,21 +390,32 @@ fn dispatch(config: &EngineConfig, envelope: &RequestEnvelope, payload: &[u8]) -
                     format!("transcription requires {EXPECTED_RATE} Hz PCM, got {rate} Hz"),
                 );
             }
-            if let Some(language) = input.language.as_deref()
-                && !is_supported_parakeet_v3_language(language)
-            {
-                return failure(
-                    "unsupported_language",
-                    format!(
-                        "parakeet-tdt-0.6b-v3 supports 25 European languages (or `auto`); `{language}` is not supported"
-                    ),
-                );
+            if let Some(language) = input.language.as_deref() {
+                match config.model_kind {
+                    SpeechModelKind::NemoTransducer
+                        if !is_supported_parakeet_v3_language(language) =>
+                    {
+                        return failure(
+                            "unsupported_language",
+                            format!(
+                                "parakeet-tdt-0.6b-v3 supports 25 European languages including English and Spanish (or `auto`); `{language}` requires the optional `whisper-multilingual` pack"
+                            ),
+                        );
+                    }
+                    SpeechModelKind::Whisper if !is_valid_whisper_language_tag(language) => {
+                        return failure(
+                            "unsupported_language",
+                            format!("unrecognized language tag `{language}` for whisper pack"),
+                        );
+                    }
+                    _ => {}
+                }
             }
             let samples = match pcm_from_payload(payload) {
                 Ok(samples) => samples,
                 Err(error) => return failure("invalid_input", error),
             };
-            match transcribe_samples(config, rate, &samples) {
+            match transcribe_samples(config, rate, &samples, input.language.as_deref()) {
                 Ok(segments) => Response::Ok {
                     result: ResultBody::Transcript { segments },
                 },
@@ -372,7 +436,7 @@ fn dispatch(config: &EngineConfig, envelope: &RequestEnvelope, payload: &[u8]) -
 /// Real load probe: decode one second of silent audio end-to-end.
 fn probe(config: &EngineConfig) -> Result<(), Box<dyn std::error::Error>> {
     let samples = vec![0.0_f32; EXPECTED_RATE as usize];
-    transcribe_samples(config, EXPECTED_RATE, &samples).map(|_| ())
+    transcribe_samples(config, EXPECTED_RATE, &samples, None).map(|_| ())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -386,6 +450,7 @@ fn transcribe_samples(
     config: &EngineConfig,
     rate: u32,
     samples: &[f32],
+    language: Option<&str>,
 ) -> Result<Vec<TranscriptSegment>, Box<dyn std::error::Error>> {
     let chunks = split_at_silences(samples, rate as usize);
     let temp = tempfile::Builder::new()
@@ -399,7 +464,7 @@ fn transcribe_samples(
         write_pcm16_wav(&path, rate, &slice)?;
         wav_paths.push(path);
     }
-    let outputs = config.transcribe_batch(&wav_paths)?;
+    let outputs = config.transcribe_batch(&wav_paths, language)?;
     let mut all_segments = Vec::new();
     for (chunk, output) in chunks.iter().zip(outputs.iter()) {
         let chunk_duration_ms = samples_to_ms(chunk.end_sample - chunk.start_sample, rate as usize);
@@ -789,6 +854,7 @@ fn seconds_to_ms(seconds: f64) -> u64 {
 }
 
 struct PackRequest {
+    model_kind: SpeechModelKind,
     model_dir: PathBuf,
     engine: PathBuf,
     runtime_dlls: Vec<PathBuf>,
@@ -798,17 +864,46 @@ struct PackRequest {
     threads: Option<usize>,
 }
 
+fn normalized_whisper_language(language: Option<&str>) -> Option<String> {
+    let raw = language?.trim().to_ascii_lowercase();
+    if raw.is_empty() || raw == "auto" {
+        return None;
+    }
+    let base = raw.split(['-', '_']).next().unwrap_or(&raw);
+    Some(base.to_owned())
+}
+
+fn is_valid_whisper_language_tag(language: &str) -> bool {
+    let trimmed = language.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        return true;
+    }
+    let base = trimmed
+        .split(['-', '_'])
+        .next()
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    (2..=3).contains(&base.len()) && base.bytes().all(|b| b.is_ascii_lowercase())
+}
+
 fn pack(request: &PackRequest) -> Result<(), Box<dyn std::error::Error>> {
     if request.out.exists() {
         return Err(format!("pack directory already exists: {}", request.out.display()).into());
     }
-    let model_files = [
-        ("encoder.int8.onnx", "encoder"),
-        ("decoder.int8.onnx", "decoder"),
-        ("joiner.int8.onnx", "joiner"),
-        ("tokens.txt", "tokens"),
-    ];
-    for (name, _) in model_files {
+    let model_files: Vec<(&str, &str)> = match request.model_kind {
+        SpeechModelKind::NemoTransducer => vec![
+            ("encoder.int8.onnx", "encoder"),
+            ("decoder.int8.onnx", "decoder"),
+            ("joiner.int8.onnx", "joiner"),
+            ("tokens.txt", "tokens"),
+        ],
+        SpeechModelKind::Whisper => vec![
+            ("encoder.int8.onnx", "encoder"),
+            ("decoder.int8.onnx", "decoder"),
+            ("tokens.txt", "tokens"),
+        ],
+    };
+    for &(name, _) in &model_files {
         let path = request.model_dir.join(name);
         if !path.is_file() {
             return Err(format!("missing required model file {}", path.display()).into());
@@ -853,7 +948,7 @@ fn pack(request: &PackRequest) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut model_hashes = Vec::with_capacity(model_files.len());
-    for (name, role) in model_files {
+    for &(name, role) in &model_files {
         let rel = PathBuf::from("models").join(name);
         std::fs::copy(request.model_dir.join(name), request.out.join(&rel))?;
         let art = artifact(role, &rel, &request.out)?;
@@ -864,30 +959,44 @@ fn pack(request: &PackRequest) -> Result<(), Box<dyn std::error::Error>> {
     let revision = hex::encode(Sha256::digest(model_hashes.join(":").as_bytes()));
     let mut worker_args = vec![
         "serve".to_owned(),
+        "--model-kind".to_owned(),
+        match request.model_kind {
+            SpeechModelKind::NemoTransducer => "nemo-transducer",
+            SpeechModelKind::Whisper => "whisper",
+        }
+        .to_owned(),
         "--engine".to_owned(),
         slash(&engine_rel),
         "--encoder".to_owned(),
         "models/encoder.int8.onnx".to_owned(),
         "--decoder".to_owned(),
         "models/decoder.int8.onnx".to_owned(),
-        "--joiner".to_owned(),
-        "models/joiner.int8.onnx".to_owned(),
+    ];
+    if request.model_kind == SpeechModelKind::NemoTransducer {
+        worker_args.push("--joiner".to_owned());
+        worker_args.push("models/joiner.int8.onnx".to_owned());
+    }
+    worker_args.extend([
         "--tokens".to_owned(),
         "models/tokens.txt".to_owned(),
         "--runtime-dir".to_owned(),
         "bin".to_owned(),
-    ];
+    ]);
     if let Some(threads) = request.threads {
         worker_args.push("--threads".to_owned());
         worker_args.push(threads.to_string());
     }
 
+    let (provider, license) = match request.model_kind {
+        SpeechModelKind::NemoTransducer => ("NVIDIA/sherpa-onnx", "CC-BY-4.0 / Apache-2.0"),
+        SpeechModelKind::Whisper => ("OpenAI/sherpa-onnx", "MIT / Apache-2.0"),
+    };
     let manifest = ModelManifest {
         schema_version: MANIFEST_VERSION,
         id: request.id.clone(),
         revision,
-        provider: "NVIDIA/sherpa-onnx".to_owned(),
-        license: "CC-BY-4.0 / Apache-2.0".to_owned(),
+        provider: provider.to_owned(),
+        license: license.to_owned(),
         runtime: RuntimeKind::NativeCpu,
         worker: PathBuf::from(slash(&worker_rel)),
         worker_args,

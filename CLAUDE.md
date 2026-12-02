@@ -32,11 +32,14 @@ A local-first, defender-oriented **evidence collation kernel**: one library crat
 (`gideon`) plus a thin `evidence` CLI. There is no server, no network, no OCR/ASR/video
 model — those are external adapters that feed the kernel through a normalized contract.
 Live model inference for the adapters goes through `runtime/tensorrt` (`evidence-trt-broker`),
-which serves checksum-pinned model packs. The default `transcribe_audio` pack is Phonon-2
-(`FermionResearch/Phonon-2`, id `phonon-2`, `DEFAULT_SPEECH_MODEL` in `adapters/protocol`):
-a CPU pack served by `evidence-trt-phonon-worker` (`RuntimeKind::NativeCpu`), English-only, word-timed,
-no diarization, no confidence. The audio adapter stamps broker speech `broker_asr@<pack>/<revision>`;
-`whisper` in the durable job contract is only a read alias for the `speech` field now.
+which serves checksum-pinned model packs. The default `transcribe_audio` pack is NVIDIA
+`parakeet-tdt-0.6b-v3` (int8 ONNX, `DEFAULT_SPEECH_MODEL` in `adapters/protocol`):
+a 25-language (including English and Spanish) CPU pack served by `evidence-trt-speech-worker`
+(`RuntimeKind::NativeCpu`, native `sherpa-onnx-offline`, zero Python, word-timed, no confidence).
+`evidence-trt-speech-worker` also supports `--model-kind whisper` for an optional secondary
+`whisper-multilingual` ONNX pack covering 99 languages via the same `sherpa-onnx-offline` binary.
+The audio adapter stamps broker speech `broker_asr@<pack>/<revision>`;
+`whisper` in the durable job contract is only a read alias for the `speech` field.
 
 Data flow: `NormalizedBatch` (ingest) → SQLite (store) → read-model structs (views) → JSON (main).
 

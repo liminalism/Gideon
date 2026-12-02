@@ -188,3 +188,103 @@ fn unsupported_language_and_wrong_sample_rate_fail_closed() {
         Response::Error { ref message, .. } if message.contains("invalid_input")
     ));
 }
+
+#[test]
+fn whisper_multilingual_pack_runs_on_cpu_for_non_european_and_spanish() {
+    let temporary = tempfile::tempdir().unwrap();
+    let pack = temporary.path().join("whisper-multilingual");
+    fs::create_dir_all(pack.join("bin")).unwrap();
+    fs::create_dir_all(pack.join("models")).unwrap();
+    fs::create_dir_all(pack.join("runtime")).unwrap();
+
+    for name in ["encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt"] {
+        fs::write(pack.join("models").join(name), name.as_bytes()).unwrap();
+    }
+    let worker = Path::new("bin").join(worker_name());
+    let engine = Path::new("bin").join(if cfg!(windows) {
+        "sherpa-fixture.exe"
+    } else {
+        "sherpa-fixture"
+    });
+    for relative in [&worker, &engine] {
+        fs::copy(
+            env!("CARGO_BIN_EXE_evidence-trt-speech-worker"),
+            pack.join(relative),
+        )
+        .unwrap();
+    }
+    let artifacts = [
+        (worker.clone(), "worker"),
+        (engine.clone(), "native_worker"),
+        (PathBuf::from("models/encoder.int8.onnx"), "encoder"),
+        (PathBuf::from("models/decoder.int8.onnx"), "decoder"),
+        (PathBuf::from("models/tokens.txt"), "tokens"),
+    ]
+    .into_iter()
+    .map(|(path, role)| {
+        json!({
+            "role": role,
+            "path": path.to_string_lossy().replace('\\', "/"),
+            "sha256": hash(&pack.join(&path))
+        })
+    })
+    .collect::<Vec<_>>();
+    fs::write(
+        pack.join("manifest.json"),
+        serde_json::to_vec_pretty(&json!({
+            "schema_version": 1,
+            "id": "whisper-multilingual",
+            "revision": "whisper-fixture-rev",
+            "provider": "OpenAI/sherpa-onnx",
+            "license": "MIT / Apache-2.0",
+            "runtime": "native_cpu",
+            "worker": worker.to_string_lossy().replace('\\', "/"),
+            "worker_args": [
+                "serve",
+                "--model-kind", "whisper",
+                "--engine", engine.to_string_lossy().replace('\\', "/"),
+                "--engine-arg", "speech-fixture",
+                "--encoder", "models/encoder.int8.onnx",
+                "--decoder", "models/decoder.int8.onnx",
+                "--tokens", "models/tokens.txt",
+                "--runtime-dir", "runtime"
+            ],
+            "operations": ["transcribe_audio"],
+            "estimated_vram_bytes": 1024,
+            "artifacts": artifacts
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut broker = Broker::discover(temporary.path(), 0, "none", "none", None).unwrap();
+    for (id, lang) in [
+        (1, Some("es")),
+        (2, Some("zh")),
+        (3, Some("ar")),
+        (4, Some("vi")),
+        (5, Some("auto")),
+    ] {
+        let req = Request::Infer {
+            model: "whisper-multilingual".to_owned(),
+            revision: "whisper-fixture-rev".to_owned(),
+            operation: Operation::TranscribeAudio,
+            input: InputMetadata {
+                media_type: Some("audio/x-f32le".to_owned()),
+                sample_rate: Some(RATE),
+                channels: Some(1),
+                language: lang.map(str::to_owned),
+                ..InputMetadata::default()
+            },
+        };
+        let response = broker.handle(&RequestEnvelope::new(id, req), &pcm(2));
+        let Response::Ok {
+            result: ResultBody::Transcript { segments },
+        } = response.response
+        else {
+            panic!("unexpected whisper response for {lang:?}: {response:?}");
+        };
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].text, "Fixture speech.");
+    }
+}

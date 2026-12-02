@@ -9,9 +9,14 @@ pub const ADAPTER_PROTOCOL_VERSION: u32 = 1;
 
 /// Installed pack identifier frontends prefer for `transcribe_audio` when the
 /// broker offers more than one: NVIDIA `parakeet-tdt-0.6b-v3` (int8 ONNX via
-/// native `sherpa-onnx`), a 25-language word-timed CPU model with zero Python
-/// runtime dependencies.
+/// native `sherpa-onnx`), a 25-language (including English and Spanish)
+/// word-timed CPU model with zero Python runtime dependencies.
 pub const DEFAULT_SPEECH_MODEL: &str = "parakeet-tdt-0.6b-v3";
+
+/// Optional secondary multilingual speech pack (`sherpa-onnx` Whisper int8 ONNX)
+/// covering 99 languages (including Mandarin, Arabic, Vietnamese, Korean,
+/// Tagalog, Haitian Creole) and explicit language forcing / code-switching.
+pub const WHISPER_MULTILINGUAL_MODEL: &str = "whisper-multilingual";
 
 /// Installed pack identifier frontends prefer for `embed_image` and `embed_text`:
 /// Google `siglip2-base-patch16-384` (int8 ONNX, Apache-2.0, 768-D embeddings).

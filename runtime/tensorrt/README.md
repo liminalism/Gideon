@@ -60,49 +60,48 @@ The intended installed packs are:
 - TurboOCR/PP-OCR for `page_ocr`;
 - SigLIP for `embed_image` and `embed_text`;
 - YOLO for `detect_image`;
-- Phonon-2 for `transcribe_audio` (default; a Whisper pack with the same
-  typed contract may be installed beside it);
+- NVIDIA `parakeet-tdt-0.6b-v3` (int8 ONNX via `sherpa-onnx-offline`) for
+  `transcribe_audio` (default CPU pack, covering English, Spanish, and 23
+  other European languages; an optional `whisper-multilingual` ONNX pack via
+  the same worker handles 99 languages including non-European languages and
+  Spanglish);
 - Qwen-VL through TensorRT-LLM for `caption_image`.
 
-## Speech: the Phonon-2 pack
+## Speech: Parakeet v3 and optional Whisper ONNX packs
 
-`FermionResearch/Phonon-2` is a five-value quantization of NVIDIA's
-`parakeet-tdt-0.6b-v3`: 164 MB, English only, word timestamps, no
-diarization, no confidence scores, CC-BY-4.0 weights. It averages 5.21 % word
-error over the seven Open ASR Leaderboard sets against 6.58 % for Whisper
-large-v3-turbo at a tenth of the size, and transcribes an hour of audio in
-well under a minute on an ordinary CPU, so it is the default speech pack and
-needs no GPU.
+`parakeet-tdt-0.6b-v3` (`int8` ONNX, CC-BY-4.0 weights) is the default CPU
+speech pack served by `evidence-trt-speech-worker` via `sherpa-onnx-offline`.
+It runs locally on CPU with word/token timestamps across 25 European languages
+(including English and Spanish), and reports `speaker: None` and
+`confidence: None` because the transducer engine emits neither.
 
-`evidence-trt-phonon-worker` serves it. The worker bridges the framed
-protocol to one `fermion transcribe <model> <wav> --json` call per request,
-pins the engine's cache inside the pack (`FERMION_CACHE_DIR`) with network
-lookups forbidden (`HF_HUB_OFFLINE=1`), refuses a non-English language hint
-with `unsupported_language`, refuses a transcript the engine marks
-`truncated`, and returns every segment with `speaker: None` and
-`confidence: None` because the engine reports neither. The load probe decodes
-one second of audio end to end before the broker admits the pack.
-
-Build the pack from the Hugging Face download and the `fermion` launcher of a
-`pip install fermion-research` environment (or any executable that behaves
-like `fermion transcribe MODEL AUDIO --json`, such as a Docker wrapper):
+For cases requiring languages outside those 25 European languages (for example
+Arabic, Mandarin, Haitian Creole, Vietnamese, or mixed-language Spanglish),
+install an optional Whisper ONNX pack using the same `evidence-trt-speech-worker`
+binary with `--model-kind whisper`:
 
 ```sh
-hf download FermionResearch/Phonon-2 --local-dir Phonon-2
-evidence-trt-phonon-worker pack \
-  --weights Phonon-2 \
-  --engine /path/to/venv/bin/fermion \
-  --out models/phonon-2
+evidence-trt-speech-worker pack \
+  --model-kind nemo-transducer \
+  --model-dir parakeet-tdt-0.6b-v3-int8 \
+  --sherpa-bin /path/to/sherpa-onnx-offline.exe \
+  --out models/parakeet-tdt-0.6b-v3
+
+# Optional 99-language Whisper ONNX pack:
+evidence-trt-speech-worker pack \
+  --model-kind whisper \
+  --id whisper-multilingual \
+  --model-dir whisper-small-onnx \
+  --sherpa-bin /path/to/sherpa-onnx-offline.exe \
+  --out models/whisper-multilingual
 ```
 
-`pack` verifies `phonon-2.bps.tar.zst` against the published SHA-256
-(`98125795b6dd…`), copies the weights, `config.json`,
-`packed_manifest.json`, the licence files, the launcher and the worker into
-the pack, uses the archive hash as the manifest `revision`, writes
-`manifest.json` with `"runtime": "native_cpu"`, and re-reads the result the
-way the broker will. Pass `--weights-sha256` only to pin a different
-published revision on purpose, and `--threads N` to fix the engine's CPU
-thread count. The resulting directory is handed to
+`pack` copies the ONNX weights, token vocabulary, `sherpa-onnx-offline`
+executable, license files, and `evidence-trt-speech-worker` into the pack,
+computes the content revision hash, writes `manifest.json` with
+`"runtime": "native_cpu"`, and verifies the manifest the way the broker does.
+The load probe runs a real one-second silent WAV decode end to end before the
+broker admits the pack. The resulting directory is handed to
 `package_windows_tensorrt.ps1` through `-ModelPacks` like any other pack.
 
 ## Windows package
@@ -125,7 +124,7 @@ automatically; pass only the other exported model packs:
 .\scripts\package_windows_tensorrt.ps1 `
   -Flavor nvidia `
   -OutputDirectory target\gideon-nvidia -ReplaceOutput `
-  -ModelPacks D:\models\siglip,D:\models\yolo,D:\models\phonon-2,D:\models\qwen `
+  -ModelPacks D:\models\siglip,D:\models\yolo,D:\models\parakeet-tdt-0.6b-v3,D:\models\qwen `
   -TensorRTLLMVersion 1.1
 
 # Or build the self-extracting Windows installer (CPU or NVIDIA flavor):
