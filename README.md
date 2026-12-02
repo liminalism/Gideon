@@ -1,6 +1,6 @@
 # Gideon
 
-**Gideon** (`v0.2.0`) is an open-source, local-first case and evidence workspace for public defenders.
+**Gideon** (`v0.3.5`) is an open-source, local-first case and evidence workspace for public defenders.
 It keeps your case files, discovery, and office calendar on your own computer and never sends case data over a network.
 
 Gideon helps you put discovery in order without flattening it.
@@ -16,11 +16,9 @@ You can:
 - **Manage your daily court docket** — view today's settings, overdue/upcoming deadlines, client custody/offer/contact posture, and log courtroom outcomes + next dates in one action
 - **Run global search & conflict checks (`Ctrl+K`)** — search across clients, docket numbers, phone numbers, and notes, with conservative cross-case name-mention prompts
 - **Drop in discovery folders or files** — batch-ingest PDFs (with instant pure-CPU native text-layer extraction via `exprim`), audio recordings, and video files without needing a GPU
-- **Inspect originals in-place** — view PDF pages with highlighted locator boxes and play/seek audio recordings to the exact millisecond inside the Matter workspace
-- **Preserve competing accounts** — keep witness statements, police reports, recordings, and client accounts in separate timeline lanes
-- **Build source-linked defense analysis** — write contested propositions, link evidence with written rationales, map propositions to statutory charge elements (`supports`, `opposes`, `uncertain`, `excluded`), and inspect standing/gaps
-- **Review machine & human work in one queue** — verify passages against the original (`Rule 17` locator enforcement) and classify speech/document forms in the Enrichment Sweep
-- **Export safely** — generate one-click printable HTML or canonical JSON for either a **disclosable** export (which never reads privileged tables) or a complete **work-file** export.
+- **Inspect originals in-place & play video at the exact millisecond** — view PDF pages with highlighted locator boxes (`exprim`), play/seek audio recordings to the exact millisecond (`rodio`), and launch video recordings directly at `HH:MM:SS.mmm` via bundled portable **MPC-HC** (with built-in LAV Filters) or system `mpv` / `vlc`
+- **Resolve cases cleanly at plea or sentencing** — record count-by-count dispositions, structured sentence & collateral terms, custody credit comparisons against actual recorded jail periods, appeal rights consultation (*Roe v. Flores-Ortega*), appellate matter links (`appeal_of`, `remanded_from`, `post_conviction_of`), and jurisdiction-editable statutory post-judgment deadlines
+- **Print courtroom podium tools** — one-click printable HTML for **Disclosable** exports (with protective-order / counsel-only redaction warning banners), **Privileged Work Files**, **Witness Cross / Impeachment Sheets**, **Multi-Lane Suppression / Motion Timelines**, and **Client Sheets**.
 
 Gideon also keeps a separate office database (`office.sqlite` beside `evidence.sqlite`) for clients, matters, courts, appearances, deadlines, and append-only notes.
 The two databases do not share a transaction, and `office-core` cannot open the evidence store—preserving the privilege boundary between office administration and attorney work product.
@@ -58,7 +56,7 @@ The standing view reports **structure**, not a verdict—for example, that a sol
 - `gideon-desktop` — the cross-platform `liminalkit` daily-driver desktop workspace (default `gui-liminal` feature, with embedded `exprim` PDF viewer and `rodio` audio player)
 - `office-core` — the isolated office library (clients, matters, calendar, immutable-authorship notes)
 - `evidence-document`, `evidence-audio`, `evidence-video` — optional local intake adapters
-- `evidence-trt-broker`, `evidence-trt-phonon-worker` — optional local inference broker and CPU speech worker.
+- `evidence-trt-broker`, `evidence-trt-speech-worker`, `evidence-trt-diarize-worker`, `evidence-trt-embed-worker`, `evidence-trt-acoustic-worker`, `evidence-trt-caption-worker`, `evidence-trt-ocr-worker` — optional local inference broker and CPU/GPU workers.
 
 ## Prerequisites
 
@@ -89,7 +87,7 @@ That puts these in `target/release/`:
 | `gideon` | the command-line interface |
 | `evidence-document`, `evidence-audio`, `evidence-video` | the intake adapters |
 | `evidence-trt-broker` | the local inference broker (the "TRT" process) |
-| `evidence-trt-ocr-worker`, `evidence-trt-lege-ocr-bridge`, `evidence-trt-phonon-worker` | the broker's OCR and speech workers |
+| `evidence-trt-ocr-worker`, `evidence-trt-lege-ocr-bridge`, `evidence-trt-speech-worker`, `evidence-trt-diarize-worker`, `evidence-trt-embed-worker`, `evidence-trt-acoustic-worker`, `evidence-trt-caption-worker` | the broker's OCR, speech, diarization, visual-finder, acoustic, and VLM workers |
 
 `gui-liminal` is a default feature; for a headless CLI-only build use `cargo build --release --no-default-features --bin gideon`.
 
@@ -247,27 +245,26 @@ cargo build --profile debug-release -p evidence-document --bin evidence-document
 cargo build --profile debug-release -p evidence-audio --bin evidence-audio
 cargo build --profile debug-release -p evidence-video --bin evidence-video
 cargo build --profile debug-release -p evidence-trt --bin evidence-trt-broker
-cargo build --profile debug-release -p evidence-trt --bin evidence-trt-phonon-worker
+cargo build --profile debug-release -p evidence-trt --bin evidence-trt-speech-worker
 ```
 
-Audio transcription uses the CPU-only **Phonon-2** English pack (`evidence-trt-phonon-worker`) with no GPU required:
+Audio transcription runs natively on CPU via **`sherpa-onnx-offline`** inside `evidence-trt-speech-worker` with **zero Python and no GPU required**:
 
-```sh
-hf download FermionResearch/Phonon-2 --local-dir Phonon-2
-pip install fermion-research
-./target/debug-release/evidence-trt-phonon-worker pack \
-  --weights Phonon-2 --engine "$(command -v fermion)" --out models/phonon-2
-```
+- **Default pack (`parakeet-tdt-0.6b-v3`, int8 ONNX):** fast CPU transcription across **25 European languages including English (`en`) and Spanish (`es`)**, with automatic language detection (`auto`) and exact word timestamps.
+- **Optional multilingual fallback pack (`whisper-multilingual`, int8 ONNX):** runs through the *same* `evidence-trt-speech-worker` (`--model-kind whisper`) and bundled `sherpa-onnx-offline` binary for **99 languages** (including Mandarin/Cantonese `zh`, Arabic `ar`, Vietnamese `vi`, Korean `ko`, Tagalog `tl`, Haitian Creole `ht`) and explicit language forcing / code-switching.
 
-For OCR and video TensorRT packs on Windows, see [`runtime/tensorrt/README.md`](runtime/tensorrt/README.md), [`scripts/package_windows_tensorrt.ps1`](scripts/package_windows_tensorrt.ps1), and [`scripts/build_windows_installer.ps1`](scripts/build_windows_installer.ps1).
+For OCR, speech, diarization, visual-finder, and video packs on Windows (and local isolated developer installs via `scripts/install_dev.ps1`), see [`runtime/tensorrt/README.md`](runtime/tensorrt/README.md), [`scripts/package_windows_tensorrt.ps1`](scripts/package_windows_tensorrt.ps1), and [`scripts/build_windows_installer.ps1`](scripts/build_windows_installer.ps1).
 
 ### Windows installer & GPU OCR onboarding
 
-Gideon ships a per-user Windows installer (`installer/`, built with `liminalkit`) in two flavors:
+Gideon ships a per-user Windows installer (`installer/`, built with `liminalkit`) in four editions:
 
-- **CPU Edition (`Gideon-Setup-x64.exe`)** — lean ~20–50 MB installer with `gideon`, `gideon-desktop`, and all adapter binaries. Native-text PDFs work immediately on CPU via `exprim`.
+- **CPU Edition (`Gideon-Setup-x64.exe`)** — lean ~60 MB installer with `gideon`, `gideon-desktop`, adapters, LGPL `ffmpeg`/`ffprobe`, `sherpa-onnx` + app-local `onnxruntime.dll` (placed beside each worker binary to avoid Windows `System32\onnxruntime.dll` collisions), and optional standalone portable **MPC-HC (`clsid2/mpc-hc`, GPLv3, with built-in LAV Filters)** for millisecond video seeking without admin rights. SHA-256-pinned model weights (`parakeet-tdt-0.6b-v3`, `siglip2-base-patch16-384`, `speaker-turns`) download on demand at install time (`--skip-speech-download`, `--skip-visual-download`, `--skip-diarization-download`, `--skip-acoustic-download`, `--skip-caption-download` available for quiet installs).
+- **CPU Offline Edition (`Gideon-Offline-Setup-x64.exe`)** — bundles the CPU model packs inside the installer for air-gapped machines.
 - **NVIDIA GPU OCR Edition (`Gideon-NVIDIA-Setup-x64.exe`)** — adds the TensorRT OCR broker, `lege-ocr`, and the `models/turbo-ocr` pack. When it finds an NVIDIA GPU it offers to download NVIDIA's TensorRT runtime for that GPU (about 370 MB for an RTX 40) from NVIDIA's public package index, checks every file against hashes pinned when the installer was built, and compiles the OCR engines. The PC needs **only an NVIDIA display driver** (R580 or newer) and internet access once: no CUDA toolkit, TensorRT, OpenCV or Visual C++ Redistributable.
-- **NVIDIA Offline Edition (`Gideon-NVIDIA-Offline-Setup-x64.exe`)** — the same, with TensorRT inside the installer instead of downloaded, for PCs that cannot reach the internet; it is about 750 MB.
+- **NVIDIA Offline Edition (`Gideon-NVIDIA-Offline-Setup-x64.exe`)** — the same, with TensorRT and weights inside the installer instead of downloaded, for PCs that cannot reach the internet.
+
+For local developer testing without touching your end-user `%LOCALAPPDATA%\Gideon` install, run `.\scripts\install_dev.ps1` (stages an isolated `[DEV]` install under `.dev-install\`).
 
 Both editions carry the Visual C++ runtime beside their programs, so they start on a PC that never installed the VC++ Redistributable.
 
@@ -337,9 +334,26 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --all-features
 ```
 
-## License
+## License & Third-Party Notices
 
-AGPL-3.0-or-later.
+Gideon source code is licensed under **AGPL-3.0-or-later** (see [`LICENSE`](LICENSE)).
+
+Bundled / optional third-party runtimes and downloadable model weights keep their upstream licenses (copied into `licenses/` in packaged Windows builds):
+
+| Component | Purpose | License |
+| --- | --- | --- |
+| FFmpeg (`ffmpeg` / `ffprobe` LGPL shared) | Audio/video demuxing & keyframe extraction | LGPL-2.1+ |
+| MPC-HC (`clsid2/mpc-hc` portable + built-in LAV Filters) | Optional bundled external video player with `/start <ms>` seeking | GPL-3.0 |
+| `sherpa-onnx` + ONNX Runtime | Native CPU speech & diarization engine | Apache-2.0 / MIT |
+| NVIDIA `parakeet-tdt-0.6b-v3` (int8 ONNX) | Default 25-language CPU speech pack (incl. English & Spanish) | CC-BY-4.0 |
+| OpenAI Whisper ONNX (`whisper-multilingual`, optional) | Optional 99-language CPU speech pack | MIT |
+| Google `siglip2-base-patch16-384` (int8 ONNX) | Visual keyframe finder embeddings | Apache-2.0 |
+| PyAnnote Segmentation 3.0 + WeSpeaker VoxCeleb | Anonymous `SPEAKER_nn` diarization turns | MIT / Apache-2.0 / CC-BY-4.0 |
+| CED-Small AudioSet (optional) | Non-speech acoustic event tagging | Apache-2.0 |
+| `llama.cpp` + Qwen2.5-VL-3B-Instruct GGUF (optional) | Bounded VLM scene skim captions | MIT / Apache-2.0 |
+| NVIDIA TensorRT Runtime DLLs (NVIDIA edition only) | Local GPU OCR acceleration (`turbo-ocr`) | NVIDIA TensorRT SLA |
+
+*(Note: local research checkouts such as `lingbot-map/` and `siglip/` are excluded via `.gitignore` and are not shipped in the repository or installers.)*
 
 ## Further reading
 
