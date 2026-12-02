@@ -326,6 +326,8 @@ fn pass(
             temporal_relation: TemporalRelation::AfterEvent,
             sha256: hash.to_string().repeat(64),
             byte_length: 64,
+            integrity_status: gideon::IntegrityStatus::Available,
+            disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
             segments: vec![NormalizedSegment {
                 id: segment_id.to_owned(),
                 locator: locator.to_owned(),

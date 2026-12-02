@@ -72,6 +72,8 @@ fn batch(request: &AdapterJobRequest) -> NormalizedBatch {
             temporal_relation: TemporalRelation::Unknown,
             sha256: request.original_sha256.clone(),
             byte_length: request.original_byte_length,
+            integrity_status: gideon::IntegrityStatus::Available,
+            disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
             segments: Vec::new(),
         }],
         edges: Vec::new(),
@@ -392,6 +394,8 @@ fn video_sync_edges_only_job_commits_and_rejects_undeclared_sources() {
                     temporal_relation: TemporalRelation::Contemporaneous,
                     sha256: hash_a.clone(),
                     byte_length: 14,
+                    integrity_status: gideon::IntegrityStatus::Available,
+                    disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
                     segments: Vec::new(),
                 },
                 NormalizedSource {
@@ -403,6 +407,8 @@ fn video_sync_edges_only_job_commits_and_rejects_undeclared_sources() {
                     temporal_relation: TemporalRelation::Contemporaneous,
                     sha256: hash_b.clone(),
                     byte_length: 14,
+                    integrity_status: gideon::IntegrityStatus::Available,
+                    disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
                     segments: Vec::new(),
                 },
             ],
@@ -723,6 +729,8 @@ fn video_embed_job_commits_index_only_rejects_undeclared_stills_and_skips_indexe
                 temporal_relation: TemporalRelation::Unknown,
                 sha256: hash_vid.clone(),
                 byte_length: 11,
+                integrity_status: gideon::IntegrityStatus::Available,
+                disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
                 segments: Vec::new(),
             },
             NormalizedSource {
@@ -734,6 +742,8 @@ fn video_embed_job_commits_index_only_rejects_undeclared_stills_and_skips_indexe
                 temporal_relation: TemporalRelation::Unknown,
                 sha256: hash_1.clone(),
                 byte_length: 19,
+                integrity_status: gideon::IntegrityStatus::Available,
+                disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
                 segments: vec![NormalizedSegment {
                     id: "seg-still-1".to_owned(),
                     locator: "00:00:05.000".to_owned(),
@@ -753,6 +763,8 @@ fn video_embed_job_commits_index_only_rejects_undeclared_stills_and_skips_indexe
                 temporal_relation: TemporalRelation::Unknown,
                 sha256: hash_2.clone(),
                 byte_length: 19,
+                integrity_status: gideon::IntegrityStatus::Available,
+                disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
                 segments: vec![NormalizedSegment {
                     id: "seg-still-2".to_owned(),
                     locator: "00:00:15.000".to_owned(),
@@ -987,6 +999,8 @@ fn audio_diarize_job_appends_observations_without_touching_reviewed_statements()
             temporal_relation: TemporalRelation::Contemporaneous,
             sha256: hash_audio.clone(),
             byte_length: 21,
+            integrity_status: gideon::IntegrityStatus::Available,
+            disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
             segments: vec![
                 NormalizedSegment {
                     id: "aud-1-seg-0000".to_owned(),
@@ -1139,6 +1153,8 @@ fn audio_diarize_job_appends_observations_without_touching_reviewed_statements()
             temporal_relation: TemporalRelation::Unknown,
             sha256: hash_audio,
             byte_length: 21,
+            integrity_status: gideon::IntegrityStatus::Available,
+            disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
             segments: vec![NormalizedSegment {
                 id: "aud-1-seg-0000".to_owned(),
                 locator: "00:00:00.000-00:00:03.000".to_owned(),
@@ -1336,6 +1352,8 @@ fn additive_overnight_observations_commit_scene_ocr_acoustic_events_and_vlm_capt
                 temporal_relation: TemporalRelation::Contemporaneous,
                 sha256: video_sha.clone(),
                 byte_length: video_bytes.len() as u64,
+                integrity_status: gideon::IntegrityStatus::Available,
+                disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
                 segments: vec![NormalizedSegment {
                     id: "vid-1-scene-0001".to_owned(),
                     locator: "00:00.000 - 00:05.000".to_owned(),
@@ -1355,6 +1373,8 @@ fn additive_overnight_observations_commit_scene_ocr_acoustic_events_and_vlm_capt
                 temporal_relation: TemporalRelation::Contemporaneous,
                 sha256: still_sha.clone(),
                 byte_length: still_bytes.len() as u64,
+                integrity_status: gideon::IntegrityStatus::Available,
+                disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
                 segments: vec![NormalizedSegment {
                     id: "vid-1-still-0001-seg".to_owned(),
                     locator: "00:00.000 - 00:05.000".to_owned(),
@@ -1444,6 +1464,8 @@ fn additive_overnight_observations_commit_scene_ocr_acoustic_events_and_vlm_capt
             temporal_relation: TemporalRelation::Unknown,
             sha256: video_sha.clone(),
             byte_length: video_bytes.len() as u64,
+            integrity_status: gideon::IntegrityStatus::Available,
+            disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
             segments: vec![NormalizedSegment {
                 id: "vid-1-scene-0001".to_owned(),
                 locator: "00:00.000 - 00:05.000".to_owned(),
@@ -1546,6 +1568,8 @@ fn additive_overnight_observations_commit_scene_ocr_acoustic_events_and_vlm_capt
             temporal_relation: TemporalRelation::Unknown,
             sha256: video_sha.clone(),
             byte_length: video_bytes.len() as u64,
+            integrity_status: gideon::IntegrityStatus::Available,
+            disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
             segments: vec![NormalizedSegment {
                 id: "vid-1-acoustic-0001-1000-3000".to_owned(),
                 locator: "00:01.000 - 00:03.000".to_owned(),
@@ -1634,6 +1658,8 @@ fn additive_overnight_observations_commit_scene_ocr_acoustic_events_and_vlm_capt
             temporal_relation: TemporalRelation::Unknown,
             sha256: video_sha,
             byte_length: video_bytes.len() as u64,
+            integrity_status: gideon::IntegrityStatus::Available,
+            disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
             segments: vec![NormalizedSegment {
                 id: "vid-1-scene-0001".to_owned(),
                 locator: "00:00.000 - 00:05.000".to_owned(),
@@ -1750,6 +1776,8 @@ fn seed_video_with_stills(
         temporal_relation: TemporalRelation::Contemporaneous,
         sha256: hex::encode(Sha256::digest(&video_bytes)),
         byte_length: video_bytes.len() as u64,
+        integrity_status: gideon::IntegrityStatus::Available,
+        disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
         segments: (0..count)
             .map(|index| scene(format!("vid-2-scene-{index}"), index))
             .collect(),
@@ -1771,6 +1799,8 @@ fn seed_video_with_stills(
             temporal_relation: TemporalRelation::Contemporaneous,
             sha256: sha256.clone(),
             byte_length: bytes.len() as u64,
+            integrity_status: gideon::IntegrityStatus::Available,
+            disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
             segments: vec![scene(format!("{still_id}-seg"), index)],
         });
         edges.push(NormalizedEdge {
@@ -1916,6 +1946,8 @@ fn finish_still_pass(
             temporal_relation: TemporalRelation::Unknown,
             sha256: request.original_sha256.clone(),
             byte_length: request.original_byte_length,
+            integrity_status: gideon::IntegrityStatus::Available,
+            disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
             segments,
         }]
     };

@@ -46,21 +46,46 @@ pub enum DropModality {
     Audio,
     /// Video recording.
     Video,
-    /// Recognized as a file on disk, but outside the three intake modalities.
+    /// Proprietary CCTV/BWC wrapper or bundled player executable (`.dav`, `.asf`, `.bvr`, `Axon_Player.exe`)
+    /// cataloged in the Discovery Inventory with `integrity_status = 'unreadable'` rather than silently dropped.
+    ProprietaryMedia,
+    /// Structured metadata sidecar produced alongside discovery (`.csv`, `.xml`, `.json`, `.txt`, `.log`, `.srt`, `.vtt`)
+    /// cataloged as `SourceKind::StructuredData`.
+    SidecarData,
+    /// OS junk or empty files outside discovery inventory cataloging.
     Unsupported,
 }
 
 impl DropModality {
     /// Classifies one file path by its extension (case-insensitive).
     pub fn from_path(path: &Path) -> Self {
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_ascii_lowercase);
+        if matches!(
+            file_name.as_deref(),
+            Some("thumbs.db" | "desktop.ini" | ".ds_store")
+        ) {
+            return Self::Unsupported;
+        }
         let extension = path
             .extension()
             .and_then(|ext| ext.to_str())
             .map(str::to_ascii_lowercase);
         match extension.as_deref() {
             Some("pdf") => Self::Document,
-            Some("wav" | "mp3" | "m4a" | "flac" | "ogg" | "opus" | "aac") => Self::Audio,
-            Some("mp4" | "mov" | "mkv" | "avi" | "webm" | "m4v") => Self::Video,
+            Some("wav" | "wave" | "mp3" | "m4a" | "flac" | "ogg" | "opus" | "aac" | "wma") => {
+                Self::Audio
+            }
+            Some(
+                "mp4" | "mov" | "mkv" | "avi" | "webm" | "m4v" | "ts" | "mts" | "m2ts" | "wmv"
+                | "flv" | "3gp",
+            ) => Self::Video,
+            Some("dav" | "asf" | "bvr" | "g64" | "g64x" | "sec" | "264" | "exe" | "vob") => {
+                Self::ProprietaryMedia
+            }
+            Some("csv" | "xml" | "json" | "txt" | "log" | "srt" | "vtt") => Self::SidecarData,
             _ => Self::Unsupported,
         }
     }
@@ -71,7 +96,16 @@ impl DropModality {
             Self::Document => SourceKind::Document,
             Self::Audio => SourceKind::Audio,
             Self::Video => SourceKind::Video,
-            Self::Unsupported => SourceKind::Other,
+            Self::ProprietaryMedia | Self::Unsupported => SourceKind::Other,
+            Self::SidecarData => SourceKind::StructuredData,
+        }
+    }
+
+    /// Default integrity status when cataloging a file of this modality.
+    pub const fn integrity_status(self) -> crate::IntegrityStatus {
+        match self {
+            Self::ProprietaryMedia => crate::IntegrityStatus::Unreadable,
+            _ => crate::IntegrityStatus::Available,
         }
     }
 
@@ -83,21 +117,110 @@ impl DropModality {
             .map(str::to_ascii_lowercase);
         match (self, ext.as_deref()) {
             (Self::Document, _) => "application/pdf",
-            (Self::Audio, Some("wav")) => "audio/wav",
+            (Self::Audio, Some("wav" | "wave")) => "audio/wav",
             (Self::Audio, Some("mp3")) => "audio/mpeg",
             (Self::Audio, Some("m4a" | "aac")) => "audio/mp4",
             (Self::Audio, Some("flac")) => "audio/flac",
             (Self::Audio, Some("ogg" | "opus")) => "audio/ogg",
+            (Self::Audio, Some("wma")) => "audio/x-ms-wma",
             (Self::Audio, _) => "audio/octet-stream",
             (Self::Video, Some("mp4" | "m4v")) => "video/mp4",
             (Self::Video, Some("mov")) => "video/quicktime",
             (Self::Video, Some("mkv")) => "video/x-matroska",
             (Self::Video, Some("webm")) => "video/webm",
             (Self::Video, Some("avi")) => "video/x-msvideo",
+            (Self::Video, Some("ts" | "mts" | "m2ts")) => "video/mp2t",
+            (Self::Video, Some("wmv")) => "video/x-ms-wmv",
             (Self::Video, _) => "video/octet-stream",
-            (Self::Unsupported, _) => "application/octet-stream",
+            (Self::SidecarData, Some("csv")) => "text/csv",
+            (Self::SidecarData, Some("xml")) => "application/xml",
+            (Self::SidecarData, Some("json")) => "application/json",
+            (Self::SidecarData, _) => "text/plain",
+            (Self::ProprietaryMedia | Self::Unsupported, _) => "application/octet-stream",
         }
     }
+}
+
+/// Maps a human-entered client `preferred_language` (e.g. `"Spanish"`, `"Mandarin"`)
+/// into an ISO 639-1 ASR language hint, defaulting to `"auto"`.
+pub fn language_code_from_preferred(preferred: Option<&str>) -> String {
+    let Some(raw) = preferred.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "auto".to_owned();
+    };
+    let lower = raw.to_ascii_lowercase();
+    match lower.as_str() {
+        "english" | "en" | "en-us" => "en".to_owned(),
+        "spanish" | "español" | "espanol" | "es" | "es-mx" | "es-us" => "es".to_owned(),
+        "french" | "français" | "francais" | "fr" => "fr".to_owned(),
+        "portuguese" | "português" | "pt" => "pt".to_owned(),
+        "russian" | "ru" => "ru".to_owned(),
+        "ukrainian" | "uk" => "uk".to_owned(),
+        "german" | "de" => "de".to_owned(),
+        "italian" | "it" => "it".to_owned(),
+        "polish" | "pl" => "pl".to_owned(),
+        "mandarin" | "cantonese" | "chinese" | "zh" => "zh".to_owned(),
+        "vietnamese" | "vi" => "vi".to_owned(),
+        "arabic" | "ar" => "ar".to_owned(),
+        "korean" | "ko" => "ko".to_owned(),
+        "tagalog" | "filipino" | "tl" => "tl".to_owned(),
+        "haitian creole" | "creole" | "ht" => "ht".to_owned(),
+        "japanese" | "ja" => "ja".to_owned(),
+        other
+            if (2..=3).contains(&other.len()) && other.bytes().all(|b| b.is_ascii_lowercase()) =>
+        {
+            other.to_owned()
+        }
+        _ => "auto".to_owned(),
+    }
+}
+
+/// Extracts a high-specificity discovery Bates page label from a short line or
+/// page margin (for example `STATE_000142`, `DISC-0045`, `BATES 001234`, `PD000412`).
+pub fn detect_bates_stamp(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.len() > 64 {
+            continue;
+        }
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        for window in tokens.windows(2) {
+            if window[0]
+                .trim_end_matches(':')
+                .eq_ignore_ascii_case("BATES")
+            {
+                let num = window[1]
+                    .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
+                if num.len() >= 4 && num.bytes().any(|b| b.is_ascii_digit()) {
+                    return Some(num.to_owned());
+                }
+            }
+        }
+        for token in &tokens {
+            let clean =
+                token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
+            if is_bates_token(clean) {
+                return Some(clean.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn is_bates_token(token: &str) -> bool {
+    if !(6..=22).contains(&token.len()) {
+        return false;
+    }
+    let bytes = token.as_bytes();
+    let prefix_len = bytes.iter().take_while(|b| b.is_ascii_uppercase()).count();
+    if !(2..=12).contains(&prefix_len) {
+        return false;
+    }
+    let rest = &bytes[prefix_len..];
+    let digits = match rest.first() {
+        Some(b'_' | b'-') => &rest[1..],
+        _ => rest,
+    };
+    (4..=8).contains(&digits.len()) && digits.iter().all(u8::is_ascii_digit)
 }
 
 /// One discovered file inside a dropped folder or multi-file selection.
@@ -135,7 +258,9 @@ impl DiscoveryDropPlan {
                 DropModality::Document => docs += 1,
                 DropModality::Audio => audio += 1,
                 DropModality::Video => video += 1,
-                DropModality::Unsupported => {}
+                DropModality::ProprietaryMedia
+                | DropModality::SidecarData
+                | DropModality::Unsupported => {}
             }
         }
         (docs, audio, video)
@@ -452,6 +577,9 @@ pub fn ingest_drop_plan_with_profiles(
             DropModality::Video => {
                 ingest_video_file(store, case_id, production_id, file, profiles.video.as_ref())?
             }
+            DropModality::ProprietaryMedia | DropModality::SidecarData => {
+                ingest_catalog_only_file(store, case_id, production_id, file)?
+            }
             DropModality::Unsupported => continue,
         };
         if report.queued_job_id.is_some() {
@@ -459,7 +587,9 @@ pub fn ingest_drop_plan_with_profiles(
                 DropModality::Document => queued_ocr_jobs += 1,
                 DropModality::Audio => queued_audio_jobs += 1,
                 DropModality::Video => queued_video_jobs += 1,
-                DropModality::Unsupported => {}
+                DropModality::ProprietaryMedia
+                | DropModality::SidecarData
+                | DropModality::Unsupported => {}
             }
         } else if report.already_in_case {
             duplicate_skipped += 1;
@@ -1231,6 +1361,50 @@ fn ingest_video_file(
     })
 }
 
+fn ingest_catalog_only_file(
+    store: &mut Store,
+    case_id: &CaseId,
+    production_id: &str,
+    file: &ScannedDropFile,
+) -> Result<DropFileReport> {
+    let (sha256, byte_length) = hash_original(&file.path)?;
+    if let Some(existing) = store.source_by_sha256(case_id, &sha256)? {
+        store.relink_source(&existing.source_id, &file.path)?;
+        return Ok(DropFileReport {
+            source_id: Some(existing.source_id),
+            queued_job_id: None,
+            logical_name: file.logical_name.clone(),
+            modality: file.modality,
+            extracted_passages: 0,
+            needs_adapter_processing: false,
+            already_in_case: true,
+            note: "Already cataloged in discovery inventory (path relinked).".to_owned(),
+        });
+    }
+    let source_id =
+        register_zero_segment_source(store, case_id, production_id, file, &sha256, byte_length)?;
+    let note = match file.modality {
+        DropModality::ProprietaryMedia => {
+            "Cataloged in Discovery Inventory as unreadable proprietary media/player wrapper."
+                .to_owned()
+        }
+        DropModality::SidecarData => {
+            "Cataloged in Discovery Inventory as structured sidecar metadata.".to_owned()
+        }
+        _ => "Cataloged in Discovery Inventory.".to_owned(),
+    };
+    Ok(DropFileReport {
+        source_id: Some(source_id),
+        queued_job_id: None,
+        logical_name: file.logical_name.clone(),
+        modality: file.modality,
+        extracted_passages: 0,
+        needs_adapter_processing: false,
+        already_in_case: false,
+        note,
+    })
+}
+
 fn register_zero_segment_source(
     store: &mut Store,
     case_id: &CaseId,
@@ -1251,6 +1425,8 @@ fn register_zero_segment_source(
             temporal_relation: TemporalRelation::Unknown,
             sha256: sha256.to_owned(),
             byte_length,
+            integrity_status: file.modality.integrity_status(),
+            disclosure_restriction: crate::DisclosureRestriction::Unrestricted,
             segments: Vec::new(),
         }],
         edges: Vec::new(),
@@ -1333,10 +1509,24 @@ fn ingest_pdf_with_exprim(
             continue;
         }
         let blocks = cluster_page_blocks(&evidence.text, &evidence.words);
+        let page_bates = blocks
+            .iter()
+            .find_map(|(text, bbox)| {
+                let in_margin = bbox.is_none_or(|[_, y, _, h]| y <= 0.14 || y + h >= 0.86);
+                if in_margin {
+                    detect_bates_stamp(text)
+                } else {
+                    None
+                }
+            })
+            .or_else(|| detect_bates_stamp(&evidence.text));
         for (block_idx, (block_text, bbox)) in blocks.into_iter().enumerate() {
             let segment_id = format!("seg-{}", Uuid::now_v7());
             let content_id = format!("cnt-{}", Uuid::now_v7());
-            let locator = format!("page {page_num}, block {}", block_idx + 1);
+            let locator = match page_bates.as_deref() {
+                Some(bates) => format!("Bates {bates} (page {page_num}, block {})", block_idx + 1),
+                None => format!("page {page_num}, block {}", block_idx + 1),
+            };
             segments.push(NormalizedSegment {
                 id: segment_id,
                 locator,
@@ -1400,6 +1590,8 @@ fn ingest_pdf_with_exprim(
             temporal_relation: TemporalRelation::Unknown,
             sha256,
             byte_length,
+            integrity_status: crate::IntegrityStatus::Available,
+            disclosure_restriction: crate::DisclosureRestriction::Unrestricted,
             segments,
         }],
         edges: Vec::new(),
@@ -1526,6 +1718,13 @@ fn register_browsable_media(
         DropModality::Video => {
             "Video recording attached; run video adapter for scenes, clock OCR, and transcript."
                 .to_owned()
+        }
+        DropModality::ProprietaryMedia => {
+            "Proprietary media/player wrapper cataloged as unreadable in discovery inventory."
+                .to_owned()
+        }
+        DropModality::SidecarData => {
+            "Structured sidecar metadata cataloged in discovery inventory.".to_owned()
         }
         DropModality::Unsupported => unreachable!(),
     };

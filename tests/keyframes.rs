@@ -45,6 +45,8 @@ fn video(id: &str, production_id: &str, digit: char) -> NormalizedSource {
         temporal_relation: TemporalRelation::Contemporaneous,
         sha256: digit.to_string().repeat(64),
         byte_length: 12_000,
+        integrity_status: gideon::IntegrityStatus::Available,
+        disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
         segments: vec![NormalizedSegment {
             id: format!("{id}-scene-0001"),
             locator: "scene 1, 00:00:00.000–00:00:10.000".to_owned(),
@@ -94,6 +96,8 @@ fn still(
         temporal_relation: TemporalRelation::Contemporaneous,
         sha256: digit.to_string().repeat(64),
         byte_length: 2_048,
+        integrity_status: gideon::IntegrityStatus::Available,
+        disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
         segments: vec![NormalizedSegment {
             id: format!("{video_id}-stillseg-{index:04}"),
             locator,

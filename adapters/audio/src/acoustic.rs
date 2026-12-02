@@ -201,6 +201,8 @@ pub fn build_additive_acoustic_events_batch<S: std::hash::BuildHasher>(
             temporal_relation: TemporalRelation::Unknown,
             sha256: target.sha256.clone(),
             byte_length: target.byte_length,
+            integrity_status: gideon::IntegrityStatus::Available,
+            disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
             segments,
         });
     }

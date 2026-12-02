@@ -41,6 +41,8 @@ fn observation_batch(
             temporal_relation: TemporalRelation::Contemporaneous,
             sha256: sha256.to_owned(),
             byte_length: 64,
+            integrity_status: gideon::IntegrityStatus::Available,
+            disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
             segments: vec![NormalizedSegment {
                 id: format!("{source_id}-seg"),
                 locator: "00:00:00–00:00:01".to_owned(),

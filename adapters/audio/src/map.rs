@@ -210,6 +210,8 @@ pub fn transcript_to_batch(
             temporal_relation: identity.temporal_relation,
             sha256: identity.sha256.clone(),
             byte_length: identity.byte_length,
+            integrity_status: gideon::IntegrityStatus::Available,
+            disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
             segments,
         }],
     })

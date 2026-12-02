@@ -389,11 +389,14 @@ fn image_metadata(path: &Path) -> InputMetadata {
 }
 
 fn crop_band(still: &Path, band: OverlayBand, output: &Path) -> Result<()> {
-    let status = Command::new("ffmpeg")
+    let mut command = Command::new(crate::scene::resolve_media_tool("ffmpeg"));
+    command
         .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(still)
         .args(["-vf", band.crop_expression(), "-frames:v", "1"])
-        .arg(output)
+        .arg(output);
+    crate::scene::hide_console_window(&mut command);
+    let status = command
         .status()
         .map_err(|error| Error::Backend(format!("could not crop clock overlay: {error}")))?;
     if !status.success() || !output.is_file() {

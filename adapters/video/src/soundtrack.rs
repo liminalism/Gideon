@@ -158,7 +158,8 @@ pub fn soundtrack_batch(
 /// `start_time`, or the container has no video/audio pair.
 #[must_use]
 pub fn probe_audio_pts_offset_ms(path: &Path) -> Option<i64> {
-    let output = std::process::Command::new("ffprobe")
+    let mut command = std::process::Command::new(crate::scene::resolve_media_tool("ffprobe"));
+    command
         .args([
             "-v",
             "error",
@@ -167,9 +168,9 @@ pub fn probe_audio_pts_offset_ms(path: &Path) -> Option<i64> {
             "-of",
             "json",
         ])
-        .arg(path)
-        .output()
-        .ok()?;
+        .arg(path);
+    crate::scene::hide_console_window(&mut command);
+    let output = command.output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -220,9 +221,21 @@ pub fn shift_soundtrack_timestamps(batch: &mut NormalizedBatch, source_id: &str,
             if let (Some(start), Some(end)) = (segment.start_ms, segment.end_ms) {
                 let shifted_start = shift_u64_ms(start, offset_ms);
                 let shifted_end = shift_u64_ms(end, offset_ms).max(shifted_start);
+                let old_start_clock = evidence_audio::format_clock(start);
+                let old_end_clock = evidence_audio::format_clock(end);
+                let new_start_clock = evidence_audio::format_clock(shifted_start);
+                let new_end_clock = evidence_audio::format_clock(shifted_end);
                 segment.start_ms = Some(shifted_start);
                 segment.end_ms = Some(shifted_end);
                 segment.locator = evidence_audio::format_locator(shifted_start, shifted_end);
+                for content in &mut segment.content {
+                    if content.extraction.extractor == evidence_audio::EXTRACTOR_NO_SPEECH {
+                        content.text = content
+                            .text
+                            .replace(&old_start_clock, &new_start_clock)
+                            .replace(&old_end_clock, &new_end_clock);
+                    }
+                }
             }
         }
     }
@@ -500,12 +513,27 @@ fn push_silence_span(
     }
 }
 
-/// Appends one suggested `RecordingGap` segment per sustained near-silent audio
-/// span onto the original video source.
+/// Appends one suggested `Observation` segment per sustained near-silent audio
+/// span onto the original video source (without shifting PTS).
 pub fn attach_audio_silence_gaps(
     batch: &mut NormalizedBatch,
     identity: &VideoIdentity,
     spans: &[SilenceSpan],
+) -> Result<()> {
+    attach_audio_silence_gaps_with_offset(batch, identity, spans, 0, false)
+}
+
+/// Appends one suggested `Observation` segment per sustained near-silent audio
+/// span onto the original video source, shifting timestamps by `pts_offset_ms`
+/// and flagging leading silence (`start_ms == 0` when audio activates later) as
+/// a pre-event video buffer (Rule 8: silence is an observation, not proof of
+/// recording loss).
+pub fn attach_audio_silence_gaps_with_offset(
+    batch: &mut NormalizedBatch,
+    identity: &VideoIdentity,
+    spans: &[SilenceSpan],
+    pts_offset_ms: i64,
+    entirely_silent: bool,
 ) -> Result<()> {
     if spans.is_empty() {
         return Ok(());
@@ -516,22 +544,35 @@ pub fn attach_audio_silence_gaps(
         .find(|source| source.id == identity.source_id)
         .ok_or_else(|| Error::Mapping("batch has no original video source".to_owned()))?;
     for (index, span) in spans.iter().enumerate() {
-        let duration_s = (span.end_ms.saturating_sub(span.start_ms)) as f64 / 1_000.0;
-        let locator = format!("{}-{}", format_hms(span.start_ms), format_hms(span.end_ms));
+        let start_ms = shift_u64_ms(span.start_ms, pts_offset_ms);
+        let end_ms = shift_u64_ms(span.end_ms, pts_offset_ms).max(start_ms);
+        let duration_s = (end_ms.saturating_sub(start_ms)) as f64 / 1_000.0;
+        let locator = format!("{}-{}", format_hms(start_ms), format_hms(end_ms));
+        let is_pre_event_buffer = index == 0 && span.start_ms == 0 && !entirely_silent;
+        let text = if is_pre_event_buffer {
+            format!(
+                "Pre-event video buffer (audio track inactive from {} to {}, {duration_s:.1} s, RMS {:.4}); verify audio activation on the original.",
+                format_hms(start_ms),
+                format_hms(end_ms),
+                span.rms
+            )
+        } else {
+            format!(
+                "Sustained audio silence while video continues ({locator}, {duration_s:.1} s, RMS {:.4}); verify whether audio was muted or inactive on the original — this does not establish recording loss.",
+                span.rms
+            )
+        };
         video.segments.push(NormalizedSegment {
             id: format!("{}-mute-{index:04}", identity.source_id),
             locator: locator.clone(),
             page: None,
-            start_ms: Some(span.start_ms),
-            end_ms: Some(span.end_ms),
+            start_ms: Some(start_ms),
+            end_ms: Some(end_ms),
             bounding_box: None,
             content: vec![NormalizedContent {
                 id: format!("{}-mute-gap-{index:04}", identity.source_id),
-                kind: ContentKind::RecordingGap,
-                text: format!(
-                    "Sustained audio silence while video continues ({locator}, {duration_s:.1} s, RMS {:.4}); verify whether audio was muted or pre-event buffered on the original.",
-                    span.rms
-                ),
+                kind: ContentKind::Observation,
+                text,
                 speaker_entity_id: None,
                 attributed_to_entity_id: None,
                 parent_content_id: None,

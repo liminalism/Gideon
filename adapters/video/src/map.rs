@@ -194,6 +194,8 @@ pub fn scenes_to_batch(
         temporal_relation: identity.temporal_relation,
         sha256: identity.sha256.clone(),
         byte_length: identity.byte_length,
+        integrity_status: gideon::IntegrityStatus::Available,
+        disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
         segments: video_segments,
     }];
 
@@ -291,6 +293,8 @@ fn still_source(identity: &VideoIdentity, scene: &Scene, still: &Keyframe) -> No
         temporal_relation: identity.temporal_relation,
         sha256: still.sha256.clone(),
         byte_length: still.byte_length,
+        integrity_status: gideon::IntegrityStatus::Available,
+        disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
         segments: vec![NormalizedSegment {
             id: format!("{}-stillseg-{:04}", identity.source_id, scene.index),
             locator: locator.clone(),

@@ -44,9 +44,9 @@ pub use scene::{
 pub use soundtrack::{
     AudioSilenceReport, DEFAULT_MUTE_GAP_MS, DEFAULT_SPEECH_GAP_MS, EXTRACTOR_VIDEO_AUDIO_SILENCE,
     EXTRACTOR_VIDEO_SOUNDTRACK, MUTE_SILENCE_RMS, SilenceSpan, SoundtrackInput, SoundtrackOptions,
-    attach_audio_silence_gaps, attach_no_audio_observation, detect_audio_silence_spans,
-    merge_soundtrack, probe_audio_pts_offset_ms, shift_soundtrack_timestamps, soundtrack_batch,
-    soundtrack_request,
+    attach_audio_silence_gaps, attach_audio_silence_gaps_with_offset, attach_no_audio_observation,
+    detect_audio_silence_spans, merge_soundtrack, probe_audio_pts_offset_ms,
+    shift_soundtrack_timestamps, soundtrack_batch, soundtrack_request,
 };
 pub use sync::{
     EXTRACTOR_SYNC, PreparedSyncTrack, SYNC_VERSION, SyncGroupOutcome, SyncMeasurement,
@@ -326,7 +326,14 @@ fn analyze_prepared(
             MUTE_SILENCE_RMS,
         );
         entirely_silent = report.entirely_silent;
-        attach_audio_silence_gaps(&mut batch, identity, &report.spans)?;
+        let pts_offset_ms = probe_audio_pts_offset_ms(&request.path).unwrap_or(0);
+        soundtrack::attach_audio_silence_gaps_with_offset(
+            &mut batch,
+            identity,
+            &report.spans,
+            pts_offset_ms,
+            report.entirely_silent,
+        )?;
     }
     match soundtrack {
         SoundtrackInput::Live(_) if !has_audio => {

@@ -6,11 +6,13 @@
 //! the original timeline. The kernel crate never depends on this one.
 //!
 //! Live transcription goes through the Evidence inference broker. The default
-//! pack is Phonon-2 (`FermionResearch/Phonon-2`, served by
-//! `evidence-trt-phonon-worker`): English only, word-timed, no diarization.
-//! Speaker hypotheses therefore come from the deterministic channel and level
-//! analysis in this crate, and a diarization observation appears only when an
-//! installed pack actually produces anonymous `SPEAKER_nn` labels.
+//! pack is NVIDIA `parakeet-tdt-0.6b-v3` (int8 ONNX via `sherpa-onnx-offline`
+//! inside `evidence-trt-speech-worker`): 25 European languages including
+//! English and Spanish, word-timed, CPU-native with zero Python. An optional
+//! secondary `whisper-multilingual` ONNX pack (served by the same worker) adds
+//! 99-language coverage for non-European languages and explicit language
+//! forcing. Speaker hypotheses come from deterministic channel/level analysis
+//! and the optional `speaker-turns` diarization pack.
 
 mod acoustic;
 mod backend;

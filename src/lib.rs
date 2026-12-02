@@ -19,9 +19,11 @@ mod intake_drop;
 mod interpretation;
 mod model;
 mod office;
+mod reference_binder;
 mod review;
 pub mod runtime_setup;
 mod sheet;
+pub mod statute_link;
 mod store;
 mod suggest;
 mod views;
@@ -33,10 +35,11 @@ pub use assembly::{
 };
 pub use authoring::{
     AuthoredCharge, AuthoredElement, AuthoredElementMapping, AuthoredEntity, AuthoredLink,
-    AuthoredProposition, BriefParagraphKind, OpenedCase, OpenedProduction, ProposedAdvocacyItem,
-    ProposedAnnotation, ProposedBrief, ProposedBriefParagraph, ProposedCase, ProposedCharge,
-    ProposedElement, ProposedElementMapping, ProposedEntity, ProposedLink, ProposedProduction,
-    ProposedProposition, WorkProductVersion,
+    AuthoredProposition, BriefParagraphKind, ElementLinkRevision, OpenedCase, OpenedProduction,
+    ProposedAdvocacyItem, ProposedAnnotation, ProposedBrief, ProposedBriefParagraph, ProposedCase,
+    ProposedCharge, ProposedCrossChapter, ProposedCrossLine, ProposedElement,
+    ProposedElementMapping, ProposedEntity, ProposedLink, ProposedProduction, ProposedProposition,
+    RevisedElementMapping, WorkProductVersion,
 };
 pub use coordinator::IntakeCoordinator;
 pub use enrichment::{
@@ -45,13 +48,21 @@ pub use enrichment::{
 };
 pub use error::{Error, Result};
 pub use export::{
-    CaseExport, ExportAudience, ExportedProposition, ExportedWorkProduct, UnsupportedProposition,
+    CaseExport, ContestedCrossChapter, CrossChapterView, CrossLineView, DisclosureWarning,
+    ExportAudience, ExportedProposition, ExportedWorkProduct, ImpeachmentContrast, ImpeachmentRow,
+    MotionTimelineExport, MotionTimelineRow, ProofAncillaryLink, ProofChargeSection,
+    ProofElementFlags, ProofElementSection, ProofOutline, ProofPassageAnchor,
+    ProofPropositionBranch, UnsupportedProposition, WitnessCrossPlan, WitnessImpeachmentSheet,
 };
-pub use export_html::{render_client_sheet_html, render_disclosable_html, render_work_file_html};
+pub use export_html::{
+    render_client_sheet_html, render_cross_plan_html, render_disclosable_html,
+    render_motion_timeline_html, render_proof_outline_html, render_witness_impeachment_html,
+    render_work_file_html,
+};
 pub use fixture::DemoFixture;
 pub use ingest::{
     ExtractionProvenance, IndexedKeyframe, KeyframeIndex, NormalizedBatch, NormalizedContent,
-    NormalizedEdge, NormalizedSegment, NormalizedSource,
+    NormalizedEdge, NormalizedSegment, NormalizedSource, SourceExtractionAppend,
 };
 pub use intake::{
     AcousticEventCandidateRow, CaptionCandidateRow, DiarizeCandidateRow, ExistingSourceByHash,
@@ -61,11 +72,11 @@ pub use intake::{
 };
 pub use intake_drop::{
     CrossCaseEntityMatch, DiscoveryDropPlan, DropFileReport, DropIntakeOutcome, DropModality,
-    ProductionArrivalSummary, ScannedDropFile, enqueue_audio_diarize_job, enqueue_audio_events_job,
-    enqueue_source_processing, enqueue_video_caption_job, enqueue_video_embed_job,
-    enqueue_video_scene_ocr_job, enqueue_video_sync_job, existing_drop_production, hash_original,
-    ingest_drop_plan, ingest_drop_plan_with_ocr, ingest_drop_plan_with_profiles,
-    scan_discovery_paths,
+    ProductionArrivalSummary, ScannedDropFile, detect_bates_stamp, enqueue_audio_diarize_job,
+    enqueue_audio_events_job, enqueue_source_processing, enqueue_video_caption_job,
+    enqueue_video_embed_job, enqueue_video_scene_ocr_job, enqueue_video_sync_job,
+    existing_drop_production, hash_original, ingest_drop_plan, ingest_drop_plan_with_ocr,
+    ingest_drop_plan_with_profiles, language_code_from_preferred, scan_discovery_paths,
 };
 pub use interpretation::{
     ContentForm, ContentInterpretation, EffectiveInterpretation, InterpretationBatch,
@@ -73,10 +84,15 @@ pub use interpretation::{
     ProposedInterpretation, ProposedSourceProfile, SourceProfile, SourceRole, TemporalStance,
 };
 pub use model::{
-    AdvocacyKind, CaseId, ChargePosture, ContentKind, EdgeKind, ElementAssessment, EntityKind,
-    NodeKind, NodeRef, ReviewState, SourceKind, TemporalRelation, TimelineLane,
+    AdvocacyKind, CaseId, ChargePosture, ContentKind, DisclosureRestriction, EdgeKind,
+    ElementAssessment, EntityKind, IntegrityStatus, NodeKind, NodeRef, ReviewState, SourceKind,
+    TemporalRelation, TimelineLane,
 };
 pub use office::{CourtDocket, DocketRow, EvidencePosture, MatterView, OfficeDesk};
+pub use reference_binder::{
+    LocalDeskPrefs, ReferenceBinderEntry, list_reference_pdfs, load_local_prefs, prefs_path_beside,
+    save_local_prefs,
+};
 pub use review::{ReviewDecision, ReviewEvent, ReviewQueueItem, ReviewTarget};
 pub use runtime_setup::{
     ACOUSTIC_RUNTIME_LOCK_FILENAME, AcousticIntakeProfile, AcousticReadiness, AcousticRuntimeFile,

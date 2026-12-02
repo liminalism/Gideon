@@ -79,11 +79,16 @@ pub enum SuggestionKind {
     CrossDocumentEcho,
     /// A reviewed shared date/location anchor proposes same-occurrence review.
     SharedAnchor,
+    /// A bodycam frame-0 burn-in timestamp overlay proposes a source clock-offset profile.
+    VideoClockOffset,
+    /// Repeated page headers, footers, agency letterhead, or bare Bates stamps
+    /// propose boilerplate materiality so they do not clog the enrichment queue.
+    BoilerplateCandidate,
 }
 
 impl SuggestionKind {
     /// Returns every analyzer, which is what a bare `suggest` runs.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 21] = [
         Self::TemporalOverlap,
         Self::ContradictionCandidate,
         Self::ConflictingAttribution,
@@ -103,6 +108,8 @@ impl SuggestionKind {
         Self::DiarizationSpeaker,
         Self::CrossDocumentEcho,
         Self::SharedAnchor,
+        Self::VideoClockOffset,
+        Self::BoilerplateCandidate,
     ];
 
     /// Returns the stable analyzer name.
@@ -127,6 +134,8 @@ impl SuggestionKind {
             Self::DiarizationSpeaker => "diarization-speaker",
             Self::CrossDocumentEcho => "cross-document-echo",
             Self::SharedAnchor => "shared-anchor",
+            Self::VideoClockOffset => "video-clock-offset",
+            Self::BoilerplateCandidate => "boilerplate-candidate",
         }
     }
 
@@ -146,6 +155,8 @@ impl SuggestionKind {
                 | Self::DiarizationSpeaker
                 | Self::CrossDocumentEcho
                 | Self::SharedAnchor
+                | Self::VideoClockOffset
+                | Self::BoilerplateCandidate
         )
     }
 
@@ -167,6 +178,8 @@ impl SuggestionKind {
                 | Self::EvidenceReference
                 | Self::AssertedClock
                 | Self::HeaderDate
+                | Self::VideoClockOffset
+                | Self::BoilerplateCandidate
         )
     }
 
@@ -195,6 +208,8 @@ impl SuggestionKind {
                 | Self::DiarizationSpeaker
                 | Self::CrossDocumentEcho
                 | Self::SharedAnchor
+                | Self::VideoClockOffset
+                | Self::BoilerplateCandidate
         )
     }
 

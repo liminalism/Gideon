@@ -428,6 +428,8 @@ fn sample_machine_batch(case_id: CaseId, review_state: ReviewState) -> Normalize
             temporal_relation: TemporalRelation::AfterEvent,
             sha256: "abababababababababababababababababababababababababababababababab".to_owned(),
             byte_length: 42,
+            integrity_status: gideon::IntegrityStatus::Available,
+            disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
             segments: vec![NormalizedSegment {
                 id: "adapter-segment".to_owned(),
                 locator: "line 1".to_owned(),
@@ -479,6 +481,8 @@ fn collation_source(
         temporal_relation: TemporalRelation::Contemporaneous,
         sha256: hash_digit.to_string().repeat(64),
         byte_length: 128,
+        integrity_status: gideon::IntegrityStatus::Available,
+        disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
         segments: vec![NormalizedSegment {
             id: format!("{id}-segment"),
             locator: "source locator".to_owned(),

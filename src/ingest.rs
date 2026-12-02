@@ -6,7 +6,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CaseId, ContentKind, EdgeKind, NodeKind, ReviewState, SourceKind, TemporalRelation};
+use crate::{
+    CaseId, ContentKind, DisclosureRestriction, EdgeKind, IntegrityStatus, NodeKind, ReviewState,
+    SourceKind, TemporalRelation,
+};
 
 /// One source and all normalized records extracted from it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -27,6 +30,12 @@ pub struct NormalizedSource {
     pub sha256: String,
     /// Length of the untouched original.
     pub byte_length: u64,
+    /// Integrity status of the original file (defaults to `available`).
+    #[serde(default)]
+    pub integrity_status: IntegrityStatus,
+    /// Protective-order or redaction restriction flag (defaults to `unrestricted`).
+    #[serde(default)]
+    pub disclosure_restriction: DisclosureRestriction,
     /// Segments and content extracted from this source.
     pub segments: Vec<NormalizedSegment>,
 }
@@ -167,6 +176,32 @@ pub struct NormalizedBatch {
     pub sources: Vec<NormalizedSource>,
     /// Structural relationships proposed between nodes the case holds after
     /// this batch's own rows are inserted. Absent in older batch documents.
+    #[serde(default)]
+    pub edges: Vec<NormalizedEdge>,
+}
+
+/// Additive multi-pass extraction delivery targeting a source already imported
+/// into the case.
+///
+/// Unlike [`NormalizedBatch`], this contract never creates or modifies a
+/// `sources` row: the target `(case_id, source_id, production_id, sha256, byte_length)`
+/// must already exist and match byte-for-byte, and every new segment/content/edge
+/// identifier must be strictly unseen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourceExtractionAppend {
+    /// Existing case that owns the source.
+    pub case_id: CaseId,
+    /// Existing source identifier.
+    pub source_id: String,
+    /// Production identifier matching the existing source row.
+    pub production_id: String,
+    /// SHA-256 hex digest matching the existing source row.
+    pub sha256: String,
+    /// Original byte length matching the existing source row.
+    pub byte_length: u64,
+    /// Strictly new segments (with strictly new content rows) to append.
+    pub segments: Vec<NormalizedSegment>,
+    /// Optional strictly new descriptive edges proposed by this pass.
     #[serde(default)]
     pub edges: Vec<NormalizedEdge>,
 }

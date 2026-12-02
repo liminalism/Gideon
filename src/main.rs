@@ -124,13 +124,17 @@ enum Command {
         #[arg(long, default_value_t = 25)]
         limit: u32,
     },
-    /// Produce a source-linked export of the case.
+    /// Produce a source-linked export of the case, or a courtroom sheet
+    /// (`witness-cross`, `cross-plan`, `proof-outline`).
     Export {
         /// Stable case identifier.
         case_id: String,
         /// Who the export is for. `disclosable` never reads privileged tables.
         #[arg(long, value_enum, default_value_t = AudienceArg::Disclosable)]
         audience: AudienceArg,
+        /// Optional courtroom export target (defaults to full JSON case export).
+        #[command(subcommand)]
+        target: Option<ExportTarget>,
     },
     /// Write a person's own reading of the case into it.
     Author {
@@ -817,6 +821,86 @@ enum OfficeAction {
         /// Print the one-page HTML sheet instead of JSON.
         #[arg(long)]
         html: bool,
+    },
+    /// Import a shareable `gideon-charge-pack/v1` JSON file of office charge templates.
+    ImportTemplates {
+        /// Path to a JSON charge template pack (`-` for stdin).
+        path: PathBuf,
+        /// User identifier recording the import.
+        #[arg(long)]
+        author: String,
+    },
+    /// Export saved office charge templates as a `gideon-charge-pack/v1` JSON file.
+    ExportTemplates {
+        /// Optional jurisdiction filter (for example `WA`).
+        #[arg(long)]
+        jurisdiction: Option<String>,
+        /// Human-readable pack name.
+        #[arg(long, default_value = "Office Charge Templates")]
+        name: String,
+    },
+    /// List saved office charge templates.
+    ListTemplates {
+        /// Optional jurisdiction filter.
+        #[arg(long)]
+        jurisdiction: Option<String>,
+    },
+    /// Import a customizable `gideon-checklist-pack/v1` JSON file of procedural stages.
+    ImportChecklists {
+        /// Path to a JSON checklist pack (`-` for stdin).
+        path: PathBuf,
+        /// User identifier recording the import.
+        #[arg(long)]
+        author: String,
+    },
+    /// Export the office's procedural checklist stages as JSON.
+    ExportChecklists {
+        /// Human-readable pack name.
+        #[arg(long, default_value = "Office Defense Procedural Checklists")]
+        name: String,
+    },
+    /// List current notes carrying holistic `@mention` tags (`@investigator`,
+    /// `@socialwork`, `@immigration`, `@supervisor`).
+    Mentions {
+        /// Optional role tag filter.
+        #[arg(long)]
+        tag: Option<String>,
+        /// Include closed/transferred/withdrawn matters as well.
+        #[arg(long)]
+        all_matters: bool,
+    },
+}
+
+/// Optional specialized courtroom export target under `gideon export <case_id>`.
+#[derive(Debug, Subcommand)]
+enum ExportTarget {
+    /// Pozner & Dodd Witness Statement & Impeachment Chart.
+    WitnessCross {
+        /// Person entity identifier.
+        entity_id: String,
+        /// Emit print-ready HTML instead of JSON.
+        #[arg(long)]
+        html: bool,
+        /// Override export audience (`work-file` or `disclosable`).
+        #[arg(long, value_enum)]
+        audience: Option<AudienceArg>,
+    },
+    /// Privileged Pozner & Dodd § 10.08 Prepared Cross-Examination Plan.
+    CrossPlan {
+        /// Person entity identifier.
+        entity_id: String,
+        /// Emit print-ready two-column podium HTML instead of JSON.
+        #[arg(long)]
+        html: bool,
+    },
+    /// Plain-language Courtroom Proof Outline (`Charge -> Element -> Proposition -> Passages`).
+    ProofOutline {
+        /// Emit print-ready HTML instead of JSON.
+        #[arg(long)]
+        html: bool,
+        /// Override export audience (`disclosable` or `work-file`).
+        #[arg(long, value_enum)]
+        audience: Option<AudienceArg>,
     },
 }
 
@@ -1700,6 +1784,64 @@ fn run_office(
                 print_json(&sheet)?;
             }
         }
+        OfficeAction::ImportTemplates { path, author } => {
+            let raw = read_batch_json(path)?;
+            let pack: office_core::ChargeTemplatePack = serde_json::from_str(&raw)?;
+            let count = desk
+                .store_mut()
+                .import_charge_template_pack(&pack, author)?;
+            print_json(&serde_json::json!({
+                "imported": count,
+                "jurisdiction": pack.jurisdiction,
+                "pack_name": pack.pack_name
+            }))?;
+        }
+        OfficeAction::ExportTemplates { jurisdiction, name } => {
+            let pack = desk
+                .store()
+                .export_charge_template_pack(jurisdiction.as_deref(), name)?;
+            print_json(&pack)?;
+        }
+        OfficeAction::ListTemplates { jurisdiction } => {
+            print_json(
+                &desk
+                    .store()
+                    .list_charge_templates(jurisdiction.as_deref())?,
+            )?;
+        }
+        OfficeAction::ImportChecklists { path, author } => {
+            let raw = read_batch_json(path)?;
+            let pack: office_core::ChecklistStagePack = serde_json::from_str(&raw)?;
+            let count = desk
+                .store_mut()
+                .import_checklist_template_pack(&pack, author)?;
+            print_json(&serde_json::json!({
+                "imported_items": count,
+                "pack_name": pack.pack_name
+            }))?;
+        }
+        OfficeAction::ExportChecklists { name } => {
+            let pack = desk.store().export_checklist_template_pack(name)?;
+            print_json(&pack)?;
+        }
+        OfficeAction::Mentions { tag, all_matters } => {
+            let parsed_tag = match tag.as_deref() {
+                Some(raw) => {
+                    let clean = raw.trim().trim_start_matches('@').to_ascii_lowercase();
+                    Some(MentionTag::from_db(&clean).ok_or_else(|| {
+                        office_core::Error::InvalidRecord(format!(
+                            "unknown mention tag `{raw}`; expected investigator, socialwork, immigration, or supervisor"
+                        ))
+                    })?)
+                }
+                None => None,
+            };
+            print_json(
+                &desk
+                    .store()
+                    .open_mention_triage(parsed_tag, !*all_matters)?,
+            )?;
+        }
     }
     Ok(())
 }
@@ -2380,9 +2522,50 @@ fn run() -> Result<()> {
             let case_id = CaseId(case_id);
             print_json(&store.search(&case_id, &query, limit)?)?;
         }
-        Command::Export { case_id, audience } => {
+        Command::Export {
+            case_id,
+            audience,
+            target,
+        } => {
             let case_id = CaseId(case_id);
-            print_json(&store.export_case(&case_id, ExportAudience::from(audience))?)?;
+            match target {
+                None => {
+                    print_json(&store.export_case(&case_id, ExportAudience::from(audience))?)?;
+                }
+                Some(ExportTarget::WitnessCross {
+                    entity_id,
+                    html,
+                    audience: override_aud,
+                }) => {
+                    let eff = ExportAudience::from(override_aud.unwrap_or(audience));
+                    let sheet = store.witness_impeachment_sheet(&case_id, &entity_id, eff)?;
+                    if html {
+                        println!("{}", gideon::render_witness_impeachment_html(&sheet));
+                    } else {
+                        print_json(&sheet)?;
+                    }
+                }
+                Some(ExportTarget::CrossPlan { entity_id, html }) => {
+                    let plan = store.cross_examination_plan(&case_id, &entity_id)?;
+                    if html {
+                        println!("{}", gideon::render_cross_plan_html(&plan));
+                    } else {
+                        print_json(&plan)?;
+                    }
+                }
+                Some(ExportTarget::ProofOutline {
+                    html,
+                    audience: override_aud,
+                }) => {
+                    let eff = ExportAudience::from(override_aud.unwrap_or(audience));
+                    let outline = store.proof_outline(&case_id, eff)?;
+                    if html {
+                        println!("{}", gideon::render_proof_outline_html(&outline));
+                    } else {
+                        print_json(&outline)?;
+                    }
+                }
+            }
         }
         Command::Author { case_id, item } => {
             let case_id = CaseId(case_id);

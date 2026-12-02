@@ -1546,6 +1546,8 @@ fn write_additive_video_batch(
             temporal_relation: TemporalRelation::Unknown,
             sha256: request.original_sha256.clone(),
             byte_length: request.original_byte_length,
+            integrity_status: gideon::IntegrityStatus::Available,
+            disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
             segments,
         })
         .collect();

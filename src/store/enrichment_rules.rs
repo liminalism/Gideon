@@ -50,6 +50,8 @@ impl Store {
         match kind {
             SuggestionKind::InheritProfile => self.inherited_profile_count(case_id),
             SuggestionKind::HeaderDate => self.header_date_candidates(case_id),
+            SuggestionKind::VideoClockOffset => self.video_clock_offset_candidates(case_id),
+            SuggestionKind::BoilerplateCandidate => self.boilerplate_candidates(case_id),
             SuggestionKind::ReportedStatement
             | SuggestionKind::QuotedStatement
             | SuggestionKind::MeasuredResult
@@ -250,6 +252,212 @@ impl Store {
             output
                 .profiles
                 .push(self.append_suggested_source_profile(case_id, &profile)?);
+        }
+        Ok(output)
+    }
+
+    /// Inspects `clock_overlay_ocr` observations on frame 0 / earliest scene of
+    /// video sources (standard Axon/WatchGuard/Motorola burn-in timestamps) and
+    /// proposes a `suggested` `SourceProfile` with `clock_offset_ms` and explicit
+    /// `clock_offset_basis` (Rule 6: raw time untouched; offset is a hypothesis).
+    fn video_clock_offset_candidates(&mut self, case_id: &CaseId) -> Result<EnrichmentRuleResult> {
+        let rows = {
+            let mut statement = self.connection.prepare(
+                "SELECT src.id, src.logical_name, seg.start_ms, c.raw_time, c.text
+                 FROM sources src
+                 JOIN source_segments seg ON seg.source_id = src.id
+                 JOIN content c ON c.segment_id = seg.id
+                 WHERE src.case_id = ?1
+                   AND src.source_kind = 'video'
+                   AND c.extractor = 'clock_overlay_ocr'
+                   AND c.review_state <> 'rejected'
+                   AND c.raw_time IS NOT NULL
+                 ORDER BY src.id, COALESCE(seg.start_ms, 0) ASC, c.id ASC",
+            )?;
+            statement
+                .query_map([&case_id.0], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+
+        let mut earliest = BTreeMap::<String, (String, i64, String)>::new();
+        for (source_id, logical_name, start_ms, raw_time, _text) in rows {
+            if earliest.contains_key(&source_id) {
+                continue;
+            }
+            let reading = raw_time
+                .strip_prefix("overlay ")
+                .unwrap_or(&raw_time)
+                .trim()
+                .to_owned();
+            if reading.is_empty() {
+                continue;
+            }
+            earliest.insert(source_id, (logical_name, start_ms.unwrap_or(0), reading));
+        }
+
+        let attribution = SuggestionKind::VideoClockOffset.attribution();
+        let mut output = EnrichmentRuleResult::empty();
+        for (source_id, (logical_name, start_ms, reading)) in earliest {
+            let held = self
+                .connection
+                .query_row(
+                    "SELECT 1 FROM source_profiles WHERE case_id = ?1 AND source_id = ?2 LIMIT 1",
+                    params![case_id.0, source_id],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if held {
+                output.already_recorded = output.already_recorded.saturating_add(1);
+                continue;
+            }
+            // Frame-0 burn-in timestamp establishes the proposed wall-clock anchor;
+            // offset relative to video frame 0 is `-start_ms` when read at a later scene.
+            let offset_ms = -start_ms;
+            let basis = format!(
+                "Proposed from burn-in clock overlay `{reading}` at video offset {start_ms} ms; verify against CAD/dispatch time on original."
+            );
+            let profile = ProposedSourceProfile {
+                id: None,
+                source_id,
+                source_role: infer_source_role(&logical_name),
+                author_entity_id: None,
+                created_at_claim: Some(reading),
+                default_content_form: None,
+                default_temporal_stance: None,
+                default_perception_basis: None,
+                clock_offset_ms: Some(offset_ms),
+                clock_offset_basis: Some(basis),
+                review_state: ReviewState::Suggested,
+                created_by: attribution.clone(),
+                supersedes_profile_id: None,
+            };
+            output
+                .profiles
+                .push(self.append_suggested_source_profile(case_id, &profile)?);
+        }
+        Ok(output)
+    }
+
+    /// Detects repeated short headers, footers, agency letterhead, or standalone
+    /// Bates stamps appearing across >= 3 distinct pages of one document and
+    /// proposes `Materiality::Boilerplate` / `ContentForm::Boilerplate`
+    /// interpretations so they do not clog the Enrichment Sweep queue.
+    fn boilerplate_candidates(&mut self, case_id: &CaseId) -> Result<EnrichmentRuleResult> {
+        let rows = {
+            let mut statement = self.connection.prepare(
+                "SELECT c.id, seg.source_id, seg.page, c.text
+                 FROM content c
+                 JOIN source_segments seg ON seg.id = c.segment_id
+                 JOIN sources src ON src.id = seg.source_id
+                 WHERE c.case_id = ?1
+                   AND src.source_kind = 'document'
+                   AND seg.page IS NOT NULL
+                   AND c.review_state <> 'rejected'
+                 ORDER BY seg.source_id, seg.page, c.id",
+            )?;
+            statement
+                .query_map([&case_id.0], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+
+        let mut pages_by_key: BTreeMap<(String, String), HashSet<i64>> = BTreeMap::new();
+        let mut candidates: Vec<(String, String, String, bool)> = Vec::new();
+        for (content_id, source_id, page, text) in &rows {
+            let norm = normalize_boilerplate_key(text);
+            let standalone_bates = crate::detect_bates_stamp(text).is_some()
+                && text.trim().len() <= 32
+                && text.split_whitespace().count() <= 3;
+            if !norm.is_empty() && norm.len() <= 160 {
+                pages_by_key
+                    .entry((source_id.clone(), norm.clone()))
+                    .or_default()
+                    .insert(*page);
+            }
+            candidates.push((
+                content_id.clone(),
+                source_id.clone(),
+                norm,
+                standalone_bates,
+            ));
+        }
+
+        let attribution = SuggestionKind::BoilerplateCandidate.attribution();
+        let mut output = EnrichmentRuleResult::empty();
+        for (content_id, source_id, norm, standalone_bates) in candidates {
+            let page_count = pages_by_key.get(&(source_id, norm)).map_or(0, HashSet::len);
+            if !standalone_bates && page_count < 3 {
+                continue;
+            }
+            let held = self
+                .connection
+                .query_row(
+                    "SELECT 1 FROM content_interpretations
+                     WHERE case_id = ?1 AND content_id = ?2 AND char_start IS NULL LIMIT 1",
+                    params![case_id.0, content_id],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if held {
+                output.already_recorded = output.already_recorded.saturating_add(1);
+                continue;
+            }
+            let basis = if standalone_bates {
+                "Standalone Bates stamp / discovery page label detected deterministically."
+                    .to_owned()
+            } else {
+                format!(
+                    "Repeated header/footer/letterhead text appearing on {page_count} distinct pages of this document."
+                )
+            };
+            let proposal = ProposedInterpretation {
+                id: None,
+                target: InterpretationTarget::Content { id: content_id },
+                char_start: None,
+                char_end: None,
+                content_form: Some(ContentForm::Boilerplate),
+                perception_basis: None,
+                temporal_stance: None,
+                speaker_entity_id: None,
+                attributed_entity_id: None,
+                reporting_parent_interpretation_id: None,
+                content_created_at: None,
+                asserted_start: None,
+                asserted_end: None,
+                normalized_start: None,
+                normalized_end: None,
+                time_alignment_basis: None,
+                location_text: None,
+                location_entity_id: None,
+                materiality: Materiality::Boilerplate,
+                field_provenance: BTreeMap::from([
+                    ("content_form".to_owned(), attribution.clone()),
+                    ("materiality".to_owned(), attribution.clone()),
+                ]),
+                basis: Some(basis),
+                review_state: ReviewState::Suggested,
+                created_by: attribution.clone(),
+                supersedes_interpretation_id: None,
+            };
+            output
+                .interpretations
+                .push(self.append_suggested_interpretation(case_id, &proposal)?);
         }
         Ok(output)
     }
@@ -779,6 +987,13 @@ fn shared_token_run(left: &str, right: &str, length: usize) -> Option<String> {
         .windows(length)
         .map(|run| run.join(" "))
         .find(|run| right_runs.contains(run))
+}
+
+fn normalize_boilerplate_key(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
 }
 
 #[cfg(test)]

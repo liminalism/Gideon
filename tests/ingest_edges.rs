@@ -50,6 +50,8 @@ fn source(id: &str, production_id: &str, digit: char, kind: SourceKind) -> Norma
         temporal_relation: TemporalRelation::Contemporaneous,
         sha256: digit.to_string().repeat(64),
         byte_length: 4_096,
+        integrity_status: gideon::IntegrityStatus::Available,
+        disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
         segments: vec![NormalizedSegment {
             id: format!("{id}-seg"),
             locator: "00:00:00-00:00:10".to_owned(),

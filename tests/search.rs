@@ -140,6 +140,8 @@ fn imported_content_is_findable_immediately() {
                 temporal_relation: TemporalRelation::AfterEvent,
                 sha256: "cd".repeat(32),
                 byte_length: 64,
+                integrity_status: gideon::IntegrityStatus::Available,
+                disclosure_restriction: gideon::DisclosureRestriction::Unrestricted,
                 segments: vec![NormalizedSegment {
                     id: "search-segment".to_owned(),
                     locator: "00:04:12".to_owned(),

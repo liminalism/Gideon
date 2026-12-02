@@ -65,6 +65,8 @@ pub struct DiscoveryItem {
     pub integrity_status: String,
     /// Human review state.
     pub review_state: String,
+    /// Effective protective-order / disclosure restriction (`unrestricted`, `redact_before_client_copy`, or `counsel_only_protective_order`).
+    pub disclosure_restriction: String,
     /// Earlier source replaced by this source, when applicable.
     pub supersedes: Option<String>,
 }
@@ -72,10 +74,16 @@ pub struct DiscoveryItem {
 /// An element and the contested propositions mapped to it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ElementRow {
+    /// Current `element_links.id` when mapped (used to supersede on re-assessment).
+    pub element_link_id: Option<String>,
     /// Charge label.
     pub charge: String,
     /// Statutory or other citation.
     pub citation: Option<String>,
+    /// Current charge posture (`charged`, `lesser_candidate`, `alternative`, `dismissed`).
+    pub posture: String,
+    /// Recorded disposition of this charge, if disposed.
+    pub disposition: Option<String>,
     /// Ordered element number.
     pub ordinal: u32,
     /// Element text.
@@ -447,6 +455,8 @@ pub struct ChargeStanding {
     pub posture: String,
     /// Felony, misdemeanor, infraction, or jurisdiction-specific grade.
     pub grade: Option<String>,
+    /// Recorded disposition of this charge, when disposed.
+    pub disposition: Option<String>,
     /// Element-by-element standing, in statutory order.
     pub elements: Vec<ElementStanding>,
 }
@@ -543,6 +553,8 @@ pub struct OffenseComparison {
     pub posture: String,
     /// Felony, misdemeanor, infraction, or jurisdiction-specific grade.
     pub grade: Option<String>,
+    /// Recorded disposition of this charge, when disposed.
+    pub disposition: Option<String>,
     /// Element-by-element evidence mapping.
     pub elements: Vec<ElementCoverage>,
 }

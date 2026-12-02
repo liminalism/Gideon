@@ -292,8 +292,18 @@ fn bwc_mute_detector_finds_pre_event_and_mid_clip_silence_without_ambient_false_
         .filter(|c| c.extraction.extractor == EXTRACTOR_VIDEO_AUDIO_SILENCE)
         .collect();
     assert_eq!(mute_gaps.len(), 2);
+    assert!(
+        mute_gaps[0].text.contains("Pre-event video buffer"),
+        "leading silence must be flagged as pre-event buffer: {}",
+        mute_gaps[0].text
+    );
+    assert!(
+        mute_gaps[1].text.contains("Sustained audio silence"),
+        "mid-clip silence must be flagged as sustained silence observation: {}",
+        mute_gaps[1].text
+    );
     for gap in mute_gaps {
-        assert_eq!(gap.kind, ContentKind::RecordingGap);
+        assert_eq!(gap.kind, ContentKind::Observation);
         assert_eq!(gap.extraction.review_state, ReviewState::Suggested);
         assert!(gap.extraction.machine_generated);
     }
@@ -313,4 +323,27 @@ fn bwc_mute_detector_finds_pre_event_and_mid_clip_silence_without_ambient_false_
     assert_eq!(muted_report.spans.len(), 1);
     assert_eq!(muted_report.spans[0].start_ms, 0);
     assert_eq!(muted_report.spans[0].end_ms, 5_000);
+}
+
+#[test]
+fn soundtrack_pts_offset_shifts_transcript_and_silence_spans() {
+    let (_, case_id) = seeded();
+    let id = identity(case_id);
+    let mut batch = scenes_to_batch(&id, &fixture_scenes()).expect("scenes");
+    let spans = vec![evidence_video::SilenceSpan {
+        start_ms: 0,
+        end_ms: 4_000,
+        rms: 0.0,
+    }];
+    evidence_video::attach_audio_silence_gaps_with_offset(&mut batch, &id, &spans, 1_500, false)
+        .expect("attach shifted silence");
+    let seg = batch.sources[0]
+        .segments
+        .iter()
+        .find(|s| s.id.ends_with("-mute-0000"))
+        .expect("shifted silence segment");
+    assert_eq!(seg.start_ms, Some(1_500));
+    assert_eq!(seg.end_ms, Some(5_500));
+    assert_eq!(seg.content[0].kind, ContentKind::Observation);
+    assert!(seg.content[0].text.contains("Pre-event video buffer"));
 }

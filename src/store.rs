@@ -17,21 +17,25 @@ use crate::{
     AuthoredElementMapping, AuthoredEntity, AuthoredLink, AuthoredProposition, BriefParagraphKind,
     CaptionCandidateRow, CaseExport, CaseId, CaseStanding, CaseSummary, ChargeStanding,
     CollationEntry, CollationGroup, CollationIndex, ContentKind, DecisionBrief,
-    DiarizeCandidateRow, DiscoveryItem, EdgeKind, ElementAssessment, ElementCoverage, ElementRow,
-    ElementStanding, Error, ExportAudience, ExportedProposition, ExportedWorkProduct,
-    IndexedKeyframe, IntakeArtifact, IntakeJob, IntakeJobState, IssueWorkspace, KeyframeHit,
-    KeyframeIndex, LiveDispute, LoadBearingSource, LocatedRecord, NewIntakeJob, NodeKind, NodeRef,
-    NormalizedBatch, OffenseComparison, OpenGap, OpenedCase, OpenedProduction, Overview,
-    PlacementGap, ProposedAdvocacyItem, ProposedAnnotation, ProposedBrief, ProposedBriefParagraph,
-    ProposedCase, ProposedCharge, ProposedElementMapping, ProposedEntity, ProposedLink,
-    ProposedProduction, ProposedProposition, PropositionEvidence, Result, ReviewDecision,
-    ReviewEvent, ReviewQueueItem, ReviewState, ReviewTarget, SceneOcrCandidateRow, SearchHit,
-    SourceAlignmentSummary, SourceAnchorCoverage, SourceLocation, SuggestionKind, SuggestionRun,
-    SyncCandidateRow, TimelineEntry, UnsupportedProposition, VisualIndexCandidate, VisualSearchHit,
-    WitnessStatement, WorkProductVersion, review::transition_allowed, suggest::Finding,
+    DiarizeCandidateRow, DisclosureRestriction, DisclosureWarning, DiscoveryItem, EdgeKind,
+    ElementAssessment, ElementCoverage, ElementLinkRevision, ElementRow, ElementStanding, Error,
+    ExportAudience, ExportedProposition, ExportedWorkProduct, IndexedKeyframe, IntakeArtifact,
+    IntakeJob, IntakeJobState, IssueWorkspace, KeyframeHit, KeyframeIndex, LiveDispute,
+    LoadBearingSource, LocatedRecord, MotionTimelineExport, MotionTimelineRow, NewIntakeJob,
+    NodeKind, NodeRef, NormalizedBatch, OffenseComparison, OpenGap, OpenedCase, OpenedProduction,
+    Overview, PlacementGap, ProposedAdvocacyItem, ProposedAnnotation, ProposedBrief,
+    ProposedBriefParagraph, ProposedCase, ProposedCharge, ProposedElementMapping, ProposedEntity,
+    ProposedLink, ProposedProduction, ProposedProposition, PropositionEvidence, Result,
+    ReviewDecision, ReviewEvent, ReviewQueueItem, ReviewState, ReviewTarget, RevisedElementMapping,
+    SceneOcrCandidateRow, SearchHit, SourceAlignmentSummary, SourceAnchorCoverage,
+    SourceExtractionAppend, SourceLocation, SuggestionKind, SuggestionRun, SyncCandidateRow,
+    TimelineEntry, TimelineLane, UnsupportedProposition, VisualIndexCandidate, VisualSearchHit,
+    WitnessImpeachmentSheet, WitnessStatement, WorkProductVersion, review::transition_allowed,
+    suggest::Finding,
 };
 
 mod assembly;
+mod courtroom;
 mod digest;
 mod enrichment_rules;
 mod interpretation;
@@ -44,7 +48,7 @@ mod packet;
 /// migrations stay additive and re-runnable regardless: a database at any
 /// earlier version — including one written before this stamp existed, which
 /// reads as zero — runs all of them again.
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 16;
 
 /// Distinct prepared statements kept compiled per connection.
 ///
@@ -132,7 +136,17 @@ impl Store {
         connection.execute_batch(include_str!("../migrations/0002_review.sql"))?;
         connection.execute_batch(include_str!("../migrations/0003_authoring.sql"))?;
         Self::add_column_if_missing(connection, "element_links", "created_by", "TEXT")?;
-        connection.execute_batch(include_str!("../migrations/0004_element_mapping.sql"))?;
+        let element_links_already_versioned = connection
+            .query_row(
+                "SELECT 1 FROM pragma_table_info('element_links') WHERE name = 'supersedes_element_link_id'",
+                [],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if !element_links_already_versioned {
+            connection.execute_batch(include_str!("../migrations/0004_element_mapping.sql"))?;
+        }
         Self::add_column_if_missing(
             connection,
             "advocacy_items",
@@ -151,6 +165,65 @@ impl Store {
         // After the rebuild above: this one reads finished jobs back out of
         // `intake_jobs` to learn which stills they examined.
         connection.execute_batch(include_str!("../migrations/0013_still_passes.sql"))?;
+        Self::migrate_element_links_append_only(connection)?;
+        Self::add_column_if_missing(
+            connection,
+            "productions",
+            "disclosure_restriction",
+            "TEXT NOT NULL DEFAULT 'unrestricted'",
+        )?;
+        Self::add_column_if_missing(
+            connection,
+            "sources",
+            "disclosure_restriction",
+            "TEXT NOT NULL DEFAULT 'unrestricted'",
+        )?;
+        connection.execute_batch(include_str!(
+            "../migrations/0014_reassessment_and_disclosure.sql"
+        ))?;
+        connection.execute_batch(include_str!("../migrations/0015_cross_chapters.sql"))?;
+        Ok(())
+    }
+
+    /// Idempotently rebuilds `element_links` to drop the unconditional
+    /// `(element_id, proposition_id)` unique index and add append-only
+    /// superseding (`supersedes_element_link_id`, `created_at`).
+    fn migrate_element_links_append_only(connection: &Connection) -> Result<()> {
+        let has_supersedes = connection
+            .query_row(
+                "SELECT 1 FROM pragma_table_info('element_links') WHERE name = 'supersedes_element_link_id'",
+                [],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if has_supersedes {
+            return Ok(());
+        }
+        connection.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             PRAGMA legacy_alter_table = ON;
+             DROP INDEX IF EXISTS idx_element_links_unique_mapping;
+             CREATE TABLE element_links_0014 (
+                 id TEXT PRIMARY KEY,
+                 element_id TEXT NOT NULL REFERENCES elements(id) ON DELETE CASCADE,
+                 proposition_id TEXT NOT NULL REFERENCES propositions(id) ON DELETE CASCADE,
+                 assessment TEXT NOT NULL
+                   CHECK(assessment IN ('supports','opposes','uncertain','excluded')),
+                 notes TEXT,
+                 created_by TEXT,
+                 supersedes_element_link_id TEXT REFERENCES element_links(id),
+                 created_at TEXT NOT NULL DEFAULT (datetime('now'))
+             ) STRICT;
+             INSERT INTO element_links_0014
+               (id, element_id, proposition_id, assessment, notes, created_by)
+             SELECT id, element_id, proposition_id, assessment, notes, created_by
+             FROM element_links;
+             DROP TABLE element_links;
+             ALTER TABLE element_links_0014 RENAME TO element_links;
+             PRAGMA legacy_alter_table = OFF;
+             PRAGMA foreign_keys = ON;",
+        )?;
         Ok(())
     }
 
@@ -2122,8 +2195,8 @@ impl Store {
         let mut insert_source = transaction.prepare_cached(
             "INSERT INTO sources
                (id, case_id, production_id, logical_name, media_type, source_kind,
-                temporal_relation, sha256, byte_length)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                temporal_relation, sha256, byte_length, integrity_status, disclosure_restriction)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         )?;
         let mut insert_segment = transaction.prepare_cached(
             "INSERT INTO source_segments
@@ -2194,7 +2267,9 @@ impl Store {
                         source.source_kind.as_str(),
                         source.temporal_relation.as_str(),
                         source.sha256,
-                        byte_length
+                        byte_length,
+                        source.integrity_status.as_str(),
+                        source.disclosure_restriction.as_str(),
                     ])?;
                 }
             }
@@ -2359,14 +2434,92 @@ impl Store {
         Ok(())
     }
 
-    fn import_additive_observations_tx(
+    /// Appends strictly new segments, content rows, and descriptive edges onto
+    /// an already-imported original source without creating or mutating the
+    /// `sources` row.
+    ///
+    /// Permits multi-pass media enrichment (for example fast Tier 1 intake now,
+    /// speech transcription overnight, VLM/OCR next week) **if and only if**
+    /// `(case_id, source_id, production_id, sha256, byte_length)` match
+    /// byte-for-byte and every new segment, content, and edge identifier is
+    /// strictly unseen.
+    pub fn append_extractions_to_source(&mut self, append: &SourceExtractionAppend) -> Result<()> {
+        self.require_case(&append.case_id)?;
+        if append.segments.is_empty() && append.edges.is_empty() {
+            return Err(Error::InvalidFixture(
+                "source extraction append contains no segments or edges".to_owned(),
+            ));
+        }
+        let synthetic = NormalizedBatch {
+            case_id: append.case_id.clone(),
+            sources: vec![crate::NormalizedSource {
+                id: append.source_id.clone(),
+                production_id: append.production_id.clone(),
+                logical_name: String::new(),
+                media_type: String::new(),
+                source_kind: crate::SourceKind::Other,
+                temporal_relation: crate::TemporalRelation::Unknown,
+                sha256: append.sha256.clone(),
+                byte_length: append.byte_length,
+                integrity_status: crate::IntegrityStatus::Available,
+                disclosure_restriction: DisclosureRestriction::Unrestricted,
+                segments: append.segments.clone(),
+            }],
+            edges: append.edges.clone(),
+        };
+        validate_batch(&synthetic)?;
+        self.refuse_cross_case_batch(&synthetic)?;
+
+        let expected_len = to_sql_integer(append.byte_length, "source byte length")?;
+        let held: Option<(String, String, String, i64)> = self.query_one(
+            "SELECT case_id, production_id, sha256, byte_length FROM sources WHERE id = ?1",
+            [&append.source_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        match held {
+            Some((held_case, held_prod, held_hash, held_len))
+                if held_case == append.case_id.0
+                    && held_prod == append.production_id
+                    && held_hash.eq_ignore_ascii_case(&append.sha256)
+                    && held_len == expected_len => {}
+            Some(_) => {
+                return Err(Error::InvalidFixture(format!(
+                    "existing source `{}` does not exactly match case, production, SHA-256, and byte length",
+                    append.source_id
+                )));
+            }
+            None => {
+                return Err(Error::NotFound {
+                    kind: "source",
+                    id: append.source_id.clone(),
+                });
+            }
+        }
+
+        let transaction = self.connection.transaction()?;
+        Self::append_extractions_tx(&transaction, &synthetic)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Appends later-pass segments, content, and structural edges onto already-verified
+    /// existing sources without mutating any prior `sources`, `source_segments`, or `content` row.
+    ///
+    /// A segment may either be newly inserted or reuse an existing segment on the same source
+    /// matched by `segment.id` or `(source_id, segment.locator)` **if and only if** every
+    /// coordinate (`locator`, `page`, `start_ms`, `end_ms`, `bbox_json`) matches byte-for-byte.
+    fn append_extractions_tx(
         transaction: &rusqlite::Transaction<'_>,
         batch: &NormalizedBatch,
     ) -> Result<()> {
-        let mut check_source =
-            transaction.prepare_cached("SELECT 1 FROM sources WHERE id = ?1 AND case_id = ?2")?;
-        let mut existing_segment =
-            transaction.prepare_cached("SELECT source_id FROM source_segments WHERE id = ?1")?;
+        let mut lookup_segment_by_id = transaction.prepare_cached(
+            "SELECT source_id, locator, page, start_ms, end_ms, bbox_json
+             FROM source_segments WHERE id = ?1",
+        )?;
+        let mut lookup_segment_by_locator = transaction.prepare_cached(
+            "SELECT id, page, start_ms, end_ms, bbox_json
+             FROM source_segments WHERE source_id = ?1 AND locator = ?2",
+        )?;
         let mut insert_segment = transaction.prepare_cached(
             "INSERT INTO source_segments
                (id, source_id, locator, page, start_ms, end_ms, bbox_json)
@@ -2381,57 +2534,97 @@ impl Store {
                 content_created_at, asserted_time, normalized_start, normalized_end, time_basis,
                 location_text, extractor, extractor_version, machine_generated,
                 extractor_confidence, review_state)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+             VALUES
+               (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
                 ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
         )?;
 
         for source in &batch.sources {
-            if check_source
-                .query_row(params![source.id, batch.case_id.0], |_| Ok(()))
-                .optional()?
-                .is_none()
-            {
-                return Err(Error::InvalidIntake(format!(
-                    "additive observation target source `{}` does not exist in case `{}`",
-                    source.id, batch.case_id
-                )));
-            }
             for segment in &source.segments {
-                match existing_segment
-                    .query_row([&segment.id], |row| row.get::<_, String>(0))
+                let page_i64 = segment.page.map(i64::from);
+                let start_i64 = segment
+                    .start_ms
+                    .map(|value| to_sql_integer(value, "segment start_ms"))
+                    .transpose()?;
+                let end_i64 = segment
+                    .end_ms
+                    .map(|value| to_sql_integer(value, "segment end_ms"))
+                    .transpose()?;
+                let bbox_json = segment
+                    .bounding_box
+                    .map(|bbox| serde_json::to_string(&bbox))
+                    .transpose()?;
+
+                let resolved_segment_id = if let Some((
+                    owner_source,
+                    held_locator,
+                    held_page,
+                    held_start,
+                    held_end,
+                    held_bbox,
+                )) = lookup_segment_by_id
+                    .query_row([&segment.id], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, Option<i64>>(2)?,
+                            row.get::<_, Option<i64>>(3)?,
+                            row.get::<_, Option<i64>>(4)?,
+                            row.get::<_, Option<String>>(5)?,
+                        ))
+                    })
                     .optional()?
                 {
-                    Some(owner) if owner == source.id => {}
-                    Some(owner) => {
+                    if owner_source != source.id
+                        || held_locator != segment.locator
+                        || held_page != page_i64
+                        || held_start != start_i64
+                        || held_end != end_i64
+                        || held_bbox != bbox_json
+                    {
                         return Err(Error::InvalidIntake(format!(
-                            "segment `{}` belongs to source `{owner}`, not `{}`",
-                            segment.id, source.id
+                            "segment `{}` already exists with different source or coordinates",
+                            segment.id
                         )));
                     }
-                    None => {
-                        let start_ms = segment
-                            .start_ms
-                            .map(|value| to_sql_integer(value, "segment start_ms"))
-                            .transpose()?;
-                        let end_ms = segment
-                            .end_ms
-                            .map(|value| to_sql_integer(value, "segment end_ms"))
-                            .transpose()?;
-                        let bbox_json = segment
-                            .bounding_box
-                            .map(|bbox| serde_json::to_string(&bbox))
-                            .transpose()?;
-                        insert_segment.execute(params![
-                            segment.id,
-                            source.id,
-                            segment.locator,
-                            segment.page.map(i64::from),
-                            start_ms,
-                            end_ms,
-                            bbox_json,
-                        ])?;
+                    segment.id.clone()
+                } else if let Some((held_id, held_page, held_start, held_end, held_bbox)) =
+                    lookup_segment_by_locator
+                        .query_row(params![source.id, segment.locator], |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, Option<i64>>(1)?,
+                                row.get::<_, Option<i64>>(2)?,
+                                row.get::<_, Option<i64>>(3)?,
+                                row.get::<_, Option<String>>(4)?,
+                            ))
+                        })
+                        .optional()?
+                {
+                    if held_page != page_i64
+                        || held_start != start_i64
+                        || held_end != end_i64
+                        || held_bbox != bbox_json
+                    {
+                        return Err(Error::InvalidIntake(format!(
+                            "locator `{}` on source `{}` already exists under segment `{held_id}` with different coordinates",
+                            segment.locator, source.id
+                        )));
                     }
-                }
+                    held_id
+                } else {
+                    insert_segment.execute(params![
+                        segment.id,
+                        source.id,
+                        segment.locator,
+                        page_i64,
+                        start_i64,
+                        end_i64,
+                        bbox_json,
+                    ])?;
+                    segment.id.clone()
+                };
+
                 for content in &segment.content {
                     if existing_content
                         .query_row([&content.id], |_| Ok(()))
@@ -2446,7 +2639,7 @@ impl Store {
                     insert_content.execute(params![
                         content.id,
                         batch.case_id.0,
-                        segment.id,
+                        resolved_segment_id,
                         content.kind.as_str(),
                         content.text,
                         content.speaker_entity_id,
@@ -2468,7 +2661,38 @@ impl Store {
                 }
             }
         }
+        drop(lookup_segment_by_id);
+        drop(lookup_segment_by_locator);
+        drop(insert_segment);
+        drop(existing_content);
+        drop(insert_content);
+
+        if !batch.edges.is_empty() {
+            Self::import_edges(transaction, batch)?;
+        }
         Ok(())
+    }
+
+    fn import_additive_observations_tx(
+        transaction: &rusqlite::Transaction<'_>,
+        batch: &NormalizedBatch,
+    ) -> Result<()> {
+        let mut check_source =
+            transaction.prepare_cached("SELECT 1 FROM sources WHERE id = ?1 AND case_id = ?2")?;
+        for source in &batch.sources {
+            if check_source
+                .query_row(params![source.id, batch.case_id.0], |_| Ok(()))
+                .optional()?
+                .is_none()
+            {
+                return Err(Error::InvalidIntake(format!(
+                    "additive observation target source `{}` does not exist in case `{}`",
+                    source.id, batch.case_id
+                )));
+            }
+        }
+        drop(check_source);
+        Self::append_extractions_tx(transaction, batch)
     }
 
     /// Records every still a visual pass was handed as examined, inside the
@@ -2680,13 +2904,56 @@ impl Store {
         })
     }
 
+    /// Sets the protective-order / redaction disclosure restriction on one source.
+    pub fn set_source_disclosure_restriction(
+        &mut self,
+        case_id: &CaseId,
+        source_id: &str,
+        restriction: DisclosureRestriction,
+    ) -> Result<()> {
+        self.require_case(case_id)?;
+        let updated = self.connection.execute(
+            "UPDATE sources SET disclosure_restriction = ?3 WHERE id = ?1 AND case_id = ?2",
+            params![source_id, case_id.0, restriction.as_str()],
+        )?;
+        if updated == 0 {
+            return Err(Error::NotFound {
+                kind: "source",
+                id: source_id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Sets the protective-order / redaction disclosure restriction on a whole production.
+    pub fn set_production_disclosure_restriction(
+        &mut self,
+        case_id: &CaseId,
+        production_id: &str,
+        restriction: DisclosureRestriction,
+    ) -> Result<()> {
+        self.require_case(case_id)?;
+        let updated = self.connection.execute(
+            "UPDATE productions SET disclosure_restriction = ?3 WHERE id = ?1 AND case_id = ?2",
+            params![production_id, case_id.0, restriction.as_str()],
+        )?;
+        if updated == 0 {
+            return Err(Error::NotFound {
+                kind: "production",
+                id: production_id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
     /// Builds the discovery ledger, including referenced-but-missing evidence.
     pub fn discovery_ledger(&self, case_id: &CaseId) -> Result<Vec<DiscoveryItem>> {
         self.require_case(case_id)?;
         let mut statement = self.connection.prepare_cached(
             "SELECT p.label, p.received_at, s.logical_name, s.media_type,
                     s.source_kind, s.temporal_relation, s.integrity_status,
-                    s.review_state, prior.logical_name
+                    s.review_state, prior.logical_name,
+                    s.disclosure_restriction, COALESCE(p.disclosure_restriction, 'unrestricted')
              FROM sources s
              LEFT JOIN productions p ON p.id = s.production_id
              LEFT JOIN sources prior ON prior.id = s.supersedes_source_id
@@ -2694,6 +2961,10 @@ impl Store {
              ORDER BY COALESCE(p.received_at, ''), p.label, s.logical_name",
         )?;
         let rows = statement.query_map([&case_id.0], |row| {
+            let src_res = DisclosureRestriction::from_db(&row.get::<_, String>(9)?)
+                .unwrap_or(DisclosureRestriction::Unrestricted);
+            let prod_res = DisclosureRestriction::from_db(&row.get::<_, String>(10)?)
+                .unwrap_or(DisclosureRestriction::Unrestricted);
             Ok(DiscoveryItem {
                 production: row
                     .get::<_, Option<String>>(0)?
@@ -2705,6 +2976,7 @@ impl Store {
                 temporal_relation: row.get(5)?,
                 integrity_status: row.get(6)?,
                 review_state: row.get(7)?,
+                disclosure_restriction: src_res.stricter(prod_res).as_str().to_owned(),
                 supersedes: row.get(8)?,
             })
         })?;
@@ -2719,11 +2991,11 @@ impl Store {
             // `prop.case_id` is constrained as well as `ch.case_id`: elements
             // reach propositions through a table with no case column of its
             // own, and one case's matrix must never surface another's text.
-            "SELECT ch.label, ch.citation, el.ordinal, el.text,
+            "SELECT link.id, ch.label, ch.citation, ch.posture, ch.disposition, el.ordinal, el.text,
                     link.assessment, prop.text, link.notes, link.created_by
              FROM charges ch
              JOIN elements el ON el.charge_id = ch.id
-             LEFT JOIN element_links link ON link.element_id = el.id
+             LEFT JOIN current_element_links link ON link.element_id = el.id
              LEFT JOIN propositions prop
                ON prop.id = link.proposition_id AND prop.case_id = ch.case_id
              WHERE ch.case_id = ?1
@@ -2734,14 +3006,17 @@ impl Store {
         )?;
         let rows = statement.query_map([&case_id.0], |row| {
             Ok(ElementRow {
-                charge: row.get(0)?,
-                citation: row.get(1)?,
-                ordinal: row.get(2)?,
-                element: row.get(3)?,
-                assessment: row.get(4)?,
-                proposition: row.get(5)?,
-                notes: row.get(6)?,
-                mapped_by: row.get(7)?,
+                element_link_id: row.get(0)?,
+                charge: row.get(1)?,
+                citation: row.get(2)?,
+                posture: row.get(3)?,
+                disposition: row.get(4)?,
+                ordinal: row.get(5)?,
+                element: row.get(6)?,
+                assessment: row.get(7)?,
+                proposition: row.get(8)?,
+                notes: row.get(9)?,
+                mapped_by: row.get(10)?,
             })
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -2788,9 +3063,14 @@ impl Store {
             .collect::<std::result::Result<Vec<_>, _>>()?;
 
         let mut links = self.connection.prepare_cached(
-            "SELECT relation || ': ' || COALESCE(rationale, target_kind || ' ' || target_id)
+            "SELECT relation || ': ' || COALESCE(rationale,
+                      CASE WHEN source_id = ?2 THEN target_kind || ' ' || target_id
+                           ELSE source_kind || ' ' || source_id END)
              FROM edges
-             WHERE case_id = ?1 AND source_kind = 'content' AND source_id = ?2
+             WHERE case_id = ?1
+               AND review_state <> 'rejected'
+               AND ((source_kind = 'content' AND source_id = ?2)
+                 OR (target_kind = 'content' AND target_id = ?2))
                AND relation IN ('contradicts','consistent_with','independently_corroborates','impeaches','qualifies','explains')
              ORDER BY relation, id",
         )?;
@@ -3177,7 +3457,7 @@ impl Store {
     pub fn offense_comparison(&self, case_id: &CaseId) -> Result<Vec<OffenseComparison>> {
         self.require_case(case_id)?;
         let mut charges = self.connection.prepare_cached(
-            "SELECT id, label, citation, posture, grade
+            "SELECT id, label, citation, posture, grade, disposition
              FROM charges WHERE case_id = ?1
              ORDER BY CASE posture
                WHEN 'charged' THEN 1 WHEN 'lesser_candidate' THEN 2
@@ -3191,6 +3471,7 @@ impl Store {
                     citation: row.get(2)?,
                     posture: row.get(3)?,
                     grade: row.get(4)?,
+                    disposition: row.get(5)?,
                     elements: Vec::new(),
                 })
             })?
@@ -3234,7 +3515,7 @@ impl Store {
         // propositions through a table with no case column of its own.
         let mut assessment_statement = self.connection.prepare_cached(
             "SELECT link.element_id, link.assessment, prop.text
-             FROM element_links link
+             FROM current_element_links link
              JOIN elements el ON el.id = link.element_id
              JOIN charges ch ON ch.id = el.charge_id
              JOIN propositions prop ON prop.id = link.proposition_id
@@ -3679,7 +3960,7 @@ impl Store {
         let case_name = self.case_name(case_id)?;
 
         let mut charge_statement = self.connection.prepare_cached(
-            "SELECT ch.id, ch.label, ch.citation, ch.posture, ch.grade,
+            "SELECT ch.id, ch.label, ch.citation, ch.posture, ch.grade, ch.disposition,
                     el.id, el.ordinal, el.text
              FROM charges ch
              JOIN elements el ON el.charge_id = ch.id
@@ -3701,12 +3982,14 @@ impl Store {
                 row.get::<_, Option<String>>(2)?,
                 row.get::<_, String>(3)?,
                 row.get::<_, Option<String>>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, u32>(6)?,
-                row.get::<_, String>(7)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, u32>(7)?,
+                row.get::<_, String>(8)?,
             ))
         })? {
-            let (id, label, citation, posture, grade, element_id, ordinal, text) = row?;
+            let (id, label, citation, posture, grade, disposition, element_id, ordinal, text) =
+                row?;
             if charges.last().map(|charge| charge.id.as_str()) != Some(id.as_str()) {
                 charges.push(ChargeStanding {
                     id,
@@ -3714,6 +3997,7 @@ impl Store {
                     citation,
                     posture,
                     grade,
+                    disposition,
                     elements: Vec::new(),
                 });
             }
@@ -3751,7 +4035,7 @@ impl Store {
                         AND e.review_state <> 'rejected'
                         AND e.relation IN ('supports','consistent_with','independently_corroborates')
                         AND c.review_state IN ('reviewed','verified'))
-             FROM element_links link
+             FROM current_element_links link
              JOIN elements el ON el.id = link.element_id
              JOIN charges ch ON ch.id = el.charge_id
              JOIN propositions prop ON prop.id = link.proposition_id
@@ -3807,7 +4091,7 @@ impl Store {
         // does, which is a fact about the record rather than a judgment on it.
         let mut source_statement = self.connection.prepare_cached(
             "SELECT link.element_id, src.id, src.logical_name, src.review_state
-             FROM element_links link
+             FROM current_element_links link
              JOIN elements el ON el.id = link.element_id
              JOIN charges ch ON ch.id = el.charge_id
              JOIN propositions prop ON prop.id = link.proposition_id
@@ -4077,7 +4361,7 @@ impl Store {
                              of any charge, so it does not reach the element matrix.'
                      FROM propositions p
                      WHERE p.case_id = ?1 AND {SUPPORTED}
-                       AND NOT EXISTS (SELECT 1 FROM element_links link
+                       AND NOT EXISTS (SELECT 1 FROM current_element_links link
                                        JOIN elements el ON el.id = link.element_id
                                        JOIN charges ch ON ch.id = el.charge_id
                                        WHERE link.proposition_id = p.id
@@ -4435,6 +4719,8 @@ impl Store {
             Vec::new()
         };
 
+        let disclosure_warnings = self.disclosure_warnings(case_id)?;
+
         Ok(CaseExport {
             case_id: case_id.0.clone(),
             case_name,
@@ -4446,6 +4732,185 @@ impl Store {
             privileged,
             rejected_evidence_omitted,
             unreviewed_evidence_included,
+            disclosure_warnings,
+        })
+    }
+
+    /// Returns all sources in a case whose effective disclosure restriction is
+    /// stricter than `unrestricted`.
+    pub fn disclosure_warnings(&self, case_id: &CaseId) -> Result<Vec<DisclosureWarning>> {
+        self.require_case(case_id)?;
+        let mut statement = self.connection.prepare_cached(
+            "SELECT s.id, s.logical_name, COALESCE(p.label, 'Unassigned'),
+                    s.disclosure_restriction, COALESCE(p.disclosure_restriction, 'unrestricted')
+             FROM sources s
+             LEFT JOIN productions p ON p.id = s.production_id
+             WHERE s.case_id = ?1
+             ORDER BY COALESCE(p.label, ''), s.logical_name, s.id",
+        )?;
+        let mut warnings = Vec::new();
+        for row in statement.query_map([&case_id.0], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })? {
+            let (source_id, source, production, src_raw, prod_raw) = row?;
+            let effective = DisclosureRestriction::from_db(&src_raw)
+                .unwrap_or(DisclosureRestriction::Unrestricted)
+                .stricter(
+                    DisclosureRestriction::from_db(&prod_raw)
+                        .unwrap_or(DisclosureRestriction::Unrestricted),
+                );
+            if effective.is_restricted() {
+                warnings.push(DisclosureWarning {
+                    source_id,
+                    source,
+                    production,
+                    restriction: effective.as_str().to_owned(),
+                });
+            }
+        }
+        Ok(warnings)
+    }
+
+    /// Builds a courtroom-ready Witness Cross-Examination / Impeachment Sheet
+    /// for one witness entity, collecting both incoming and outgoing
+    /// contradicting/impeaching/qualifying edges as well as shared-proposition
+    /// contrasts with exact original locators and verbatim text.
+    ///
+    /// Upholds Rule 28 (privileged `cross_examination_points` are structurally
+    /// never queried when `audience == ExportAudience::Disclosable`),
+    /// Rule 17 (counts non-`verified` citations for courtroom check warnings),
+    /// and Rule 29 (counts unreviewed items included and rejected edges omitted).
+    ///
+    /// Reads both `content` speaker/attribution columns and active non-rejected
+    /// `current_content_interpretations` so sweep edits feed the cross sheet immediately.
+    pub fn witness_impeachment_sheet(
+        &self,
+        case_id: &CaseId,
+        entity_id: &str,
+        audience: ExportAudience,
+    ) -> Result<WitnessImpeachmentSheet> {
+        self.build_witness_impeachment_sheet(case_id, entity_id, audience)
+    }
+
+    /// Builds a filtered multi-lane Suppression / Motion Timeline export with
+    /// exact arithmetic elapsed deltas between anchored events (Rules 11, 12, 34, 35).
+    ///
+    /// Passing an empty `lanes` slice includes all lanes.
+    pub fn motion_timeline_export(
+        &self,
+        case_id: &CaseId,
+        lanes: &[TimelineLane],
+        audience: ExportAudience,
+    ) -> Result<MotionTimelineExport> {
+        let case_name = self.case_name(case_id)?;
+        let lane_set: HashSet<&str> = if lanes.is_empty() {
+            HashSet::from([
+                TimelineLane::Recorded.as_str(),
+                TimelineLane::WitnessAccount.as_str(),
+                TimelineLane::PoliceNarrative.as_str(),
+                TimelineLane::ClientAccount.as_str(),
+                TimelineLane::AttorneyHypothesis.as_str(),
+            ])
+        } else {
+            lanes.iter().map(|lane| lane.as_str()).collect()
+        };
+
+        let timeline = self.contested_timeline(case_id)?;
+        let mut event_locators = self.connection.prepare_cached(
+            "SELECT DISTINCT src.logical_name || ' [' || seg.locator || ']'
+             FROM edges e
+             JOIN content c ON c.id = CASE WHEN e.source_kind = 'content' THEN e.source_id ELSE e.target_id END
+             JOIN source_segments seg ON seg.id = c.segment_id
+             JOIN sources src ON src.id = seg.source_id
+             WHERE e.case_id = ?1 AND e.review_state <> 'rejected'
+               AND ((e.source_kind = 'event' AND e.source_id = ?2 AND e.target_kind = 'content')
+                 OR (e.target_kind = 'event' AND e.target_id = ?2 AND e.source_kind = 'content'))
+             ORDER BY src.logical_name, seg.locator",
+        )?;
+        let mut prop_locators = self.connection.prepare_cached(
+            "SELECT DISTINCT src.logical_name || ' [' || seg.locator || ']'
+             FROM events ev
+             JOIN edges e ON e.case_id = ev.case_id AND e.target_kind = 'proposition'
+                         AND e.target_id = ev.proposition_id AND e.source_kind = 'content'
+                         AND e.review_state <> 'rejected'
+             JOIN content c ON c.id = e.source_id AND c.review_state <> 'rejected'
+             JOIN source_segments seg ON seg.id = c.segment_id
+             JOIN sources src ON src.id = seg.source_id
+             WHERE ev.case_id = ?1 AND ev.id = ?2
+             ORDER BY src.logical_name, seg.locator",
+        )?;
+
+        let mut entries = Vec::new();
+        let mut first_anchor_ms: Option<i64> = None;
+        let mut prev_anchor_ms: Option<i64> = None;
+
+        for entry in timeline {
+            if !lane_set.contains(entry.lane.as_str()) {
+                continue;
+            }
+            if !audience.includes_privileged()
+                && entry.lane == TimelineLane::AttorneyHypothesis.as_str()
+            {
+                continue;
+            }
+            let mut locators: Vec<String> = event_locators
+                .query_map(params![case_id.0, entry.id], |row| row.get(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            for loc in prop_locators
+                .query_map(params![case_id.0, entry.id], |row| row.get::<_, String>(0))?
+            {
+                let loc = loc?;
+                if !locators.contains(&loc) {
+                    locators.push(loc);
+                }
+            }
+
+            let parsed_ms = entry
+                .normalized_start
+                .as_deref()
+                .and_then(parse_iso_timestamp_ms);
+            let (delta_from_previous_ms, delta_from_start_ms) = match parsed_ms {
+                Some(now_ms) => {
+                    let start = *first_anchor_ms.get_or_insert(now_ms);
+                    let prev_delta = prev_anchor_ms.map(|prev| now_ms - prev);
+                    prev_anchor_ms = Some(now_ms);
+                    (prev_delta, Some(now_ms - start))
+                }
+                None => (None, None),
+            };
+            let delta_from_previous_display = delta_from_previous_ms.map(format_signed_delta_ms);
+
+            entries.push(MotionTimelineRow {
+                event_id: entry.id,
+                lane: entry.lane,
+                label: entry.label,
+                raw_time: entry.raw_time,
+                normalized_start: entry.normalized_start,
+                time_basis: entry.time_basis,
+                delta_from_previous_ms,
+                delta_from_start_ms,
+                delta_from_previous_display,
+                location: entry.location,
+                proposition: entry.proposition,
+                locators,
+            });
+        }
+
+        let mut included_lanes: Vec<String> = lane_set.into_iter().map(str::to_owned).collect();
+        included_lanes.sort();
+        Ok(MotionTimelineExport {
+            case_id: case_id.0.clone(),
+            case_name,
+            audience: audience.as_str().to_owned(),
+            lanes: included_lanes,
+            entries,
+            disclosure_warnings: self.disclosure_warnings(case_id)?,
         })
     }
 
@@ -5435,6 +5900,67 @@ impl Store {
         })
     }
 
+    /// Updates a charge's posture (`charged`, `lesser_candidate`, `alternative`, `dismissed`).
+    pub fn update_charge_posture(
+        &mut self,
+        case_id: &CaseId,
+        charge_id: &str,
+        posture: crate::ChargePosture,
+    ) -> Result<()> {
+        self.require_case(case_id)?;
+        let updated = self.connection.execute(
+            "UPDATE charges SET posture = ?3 WHERE id = ?1 AND case_id = ?2",
+            params![charge_id, case_id.0, posture.as_str()],
+        )?;
+        if updated == 0 {
+            return Err(Error::NotFound {
+                kind: "charge",
+                id: charge_id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Records the disposition (and optional amended citation/grade/posture) on a charge
+    /// so the evidence graph reflects dismissed, amended, or resolved counts.
+    pub fn dispose_charge(
+        &mut self,
+        case_id: &CaseId,
+        charge_id: &str,
+        posture: crate::ChargePosture,
+        disposition: Option<&str>,
+        amended_citation: Option<&str>,
+        amended_grade: Option<&str>,
+    ) -> Result<()> {
+        self.require_case(case_id)?;
+        let disposition = trimmed(disposition);
+        let citation = trimmed(amended_citation);
+        let grade = trimmed(amended_grade);
+        let updated = self.connection.execute(
+            "UPDATE charges
+                SET posture = ?3,
+                    disposition = ?4,
+                    citation = COALESCE(?5, citation),
+                    grade = COALESCE(?6, grade)
+              WHERE id = ?1 AND case_id = ?2",
+            params![
+                charge_id,
+                case_id.0,
+                posture.as_str(),
+                disposition,
+                citation,
+                grade
+            ],
+        )?;
+        if updated == 0 {
+            return Err(Error::NotFound {
+                kind: "charge",
+                id: charge_id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
     /// Records how one proposition bears on one statutory element.
     ///
     /// The assessment is a direction, not a weight, and `uncertain` is a
@@ -5524,18 +6050,150 @@ impl Store {
         })
     }
 
-    /// Returns the direction a proposition is already filed under, if any.
+    /// Returns the direction a proposition is currently filed under, if any.
     fn existing_assessment(
         &self,
         element_id: &str,
         proposition_id: &str,
     ) -> Result<Option<String>> {
         self.query_one(
-            "SELECT assessment FROM element_links
+            "SELECT assessment FROM current_element_links
              WHERE element_id = ?1 AND proposition_id = ?2",
             params![element_id, proposition_id],
             |row| row.get(0),
         )
+    }
+
+    /// Re-assesses a current element mapping by appending a superseding row,
+    /// preserving the attorney's evolving legal theory as privileged work
+    /// product without losing history when facts or suppression rulings change.
+    pub fn revise_element_mapping(
+        &mut self,
+        case_id: &CaseId,
+        element_link_id: &str,
+        revision: &RevisedElementMapping,
+    ) -> Result<AuthoredElementMapping> {
+        self.require_case(case_id)?;
+        let author = require_named_person(&revision.author)?;
+
+        let existing: Option<(String, String, String, bool)> = self.query_one(
+            "SELECT link.element_id, link.proposition_id, ch.case_id,
+                    NOT EXISTS (
+                        SELECT 1 FROM element_links later
+                        WHERE later.supersedes_element_link_id = link.id
+                    )
+             FROM element_links link
+             JOIN elements el ON el.id = link.element_id
+             JOIN charges ch ON ch.id = el.charge_id
+             WHERE link.id = ?1",
+            [element_link_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+
+        let (element_id, proposition_id, _link_case, is_current) = match existing {
+            Some(row) if row.2 == case_id.0 => row,
+            Some(_) => {
+                return Err(Error::WrongCase {
+                    kind: "element mapping",
+                    id: element_link_id.to_owned(),
+                });
+            }
+            None => {
+                return Err(Error::NotFound {
+                    kind: "element mapping",
+                    id: element_link_id.to_owned(),
+                });
+            }
+        };
+        if !is_current {
+            let successor: Option<String> = self.query_one(
+                "SELECT id FROM element_links WHERE supersedes_element_link_id = ?1 LIMIT 1",
+                [element_link_id],
+                |row| row.get(0),
+            )?;
+            return Err(Error::Superseded {
+                kind: "element mapping",
+                id: element_link_id.to_owned(),
+                by: successor,
+            });
+        }
+
+        let id = match revision.id.as_deref().map(str::trim) {
+            Some(supplied) if !supplied.is_empty() => {
+                self.refuse_existing_row("element mapping", "element_links", supplied)?;
+                supplied.to_owned()
+            }
+            _ => Uuid::now_v7().to_string(),
+        };
+        let notes = trimmed(revision.notes.as_deref());
+
+        self.connection.execute(
+            "INSERT INTO element_links
+               (id, element_id, proposition_id, assessment, notes, created_by, supersedes_element_link_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                id,
+                element_id,
+                proposition_id,
+                revision.assessment.as_str(),
+                notes,
+                author,
+                element_link_id,
+            ],
+        )?;
+
+        Ok(AuthoredElementMapping {
+            id,
+            element_id,
+            proposition_id,
+            assessment: revision.assessment.as_str().to_owned(),
+            notes,
+            created_by: author.to_owned(),
+        })
+    }
+
+    /// Returns the full append-only re-assessment trail for one
+    /// `(element_id, proposition_id)` pair, oldest first.
+    pub fn element_link_history(
+        &self,
+        case_id: &CaseId,
+        element_id: &str,
+        proposition_id: &str,
+    ) -> Result<Vec<ElementLinkRevision>> {
+        self.require_case(case_id)?;
+        let mut statement = self.connection.prepare_cached(
+            "SELECT link.id, link.element_id, link.proposition_id, link.assessment,
+                    link.notes, link.created_by, link.supersedes_element_link_id,
+                    link.created_at,
+                    NOT EXISTS (
+                        SELECT 1 FROM element_links later
+                        WHERE later.supersedes_element_link_id = link.id
+                    )
+             FROM element_links link
+             JOIN elements el ON el.id = link.element_id
+             JOIN charges ch ON ch.id = el.charge_id
+             JOIN propositions prop ON prop.id = link.proposition_id
+             WHERE ch.case_id = ?1
+               AND prop.case_id = ?1
+               AND link.element_id = ?2
+               AND link.proposition_id = ?3
+             ORDER BY link.rowid ASC",
+        )?;
+        let rows = statement.query_map(params![case_id.0, element_id, proposition_id], |row| {
+            Ok(ElementLinkRevision {
+                id: row.get(0)?,
+                element_id: row.get(1)?,
+                proposition_id: row.get(2)?,
+                assessment: row.get(3)?,
+                notes: row.get(4)?,
+                author: row.get(5)?,
+                supersedes_element_link_id: row.get(6)?,
+                created_at: row.get(7)?,
+                is_current: row.get(8)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
     }
 
     /// Refuses an identifier already in use in a table that is not a graph node.
@@ -6078,6 +6736,69 @@ fn unreadable_query(query: &str, error: rusqlite::Error) -> Error {
 /// warn about, treating something unreadable as unchecked is the safe reading.
 fn is_intake_state(value: &str) -> bool {
     ReviewState::from_db(value).is_none_or(ReviewState::is_intake_state)
+}
+
+/// Parses an ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SS[.fff][Z|±HH:MM]`) into
+/// epoch milliseconds for pure arithmetic timeline deltas (zero dependencies).
+fn parse_iso_timestamp_ms(input: &str) -> Option<i64> {
+    let text = input.trim();
+    if text.len() < 19 {
+        return None;
+    }
+    let sep = text.as_bytes()[10];
+    if sep != b'T' && sep != b't' && sep != b' ' {
+        return None;
+    }
+    let date = office_core::CivilDate::parse(&text[0..10])?;
+    let epoch = office_core::CivilDate::parse("1970-01-01")?;
+    let days = epoch.days_until(date);
+
+    let hour: i64 = text[11..13].parse().ok()?;
+    let minute: i64 = text[14..16].parse().ok()?;
+    let second: i64 = text[17..19].parse().ok()?;
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+
+    let mut rest = &text[19..];
+    let mut millis: i64 = 0;
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let digits: String = after_dot.chars().take_while(char::is_ascii_digit).collect();
+        rest = &after_dot[digits.len()..];
+        let mut scaled = digits;
+        while scaled.len() < 3 {
+            scaled.push('0');
+        }
+        millis = scaled[..3].parse().ok()?;
+    }
+
+    let tz_offset_ms: i64 = if rest.is_empty() || rest == "Z" || rest == "z" {
+        0
+    } else if (rest.starts_with('+') || rest.starts_with('-')) && rest.len() >= 6 {
+        let sign: i64 = if rest.starts_with('+') { 1 } else { -1 };
+        let tz_h: i64 = rest[1..3].parse().ok()?;
+        let tz_m: i64 = rest[4..6].parse().ok()?;
+        sign * (tz_h * 3_600_000 + tz_m * 60_000)
+    } else {
+        0
+    };
+
+    let local_ms = days * 86_400_000 + hour * 3_600_000 + minute * 60_000 + second * 1_000 + millis;
+    Some(local_ms - tz_offset_ms)
+}
+
+fn format_signed_delta_ms(delta_ms: i64) -> String {
+    let sign = if delta_ms < 0 { "-" } else { "+" };
+    let abs = delta_ms.unsigned_abs();
+    let hours = abs / 3_600_000;
+    let minutes = (abs / 60_000) % 60;
+    let seconds = (abs / 1_000) % 60;
+    let millis = abs % 1_000;
+    if millis == 0 {
+        format!("{sign}{hours:02}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{sign}{hours:02}:{minutes:02}:{seconds:02}.{millis:03}")
+    }
 }
 
 /// Reads a calendar key only from an ISO-like normalized timestamp.

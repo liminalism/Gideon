@@ -99,8 +99,9 @@ pub fn open_media(path: &Path) -> Result<OpenedMedia> {
             }
             let sha256 = hex::encode(Sha256::digest(&bytes));
             let byte_length = bytes.len() as u64;
-            let extracted = extract_wav(path)?;
-            let mut audio = decode_wav(&extracted)?;
+            let extracted = extract_wav_temp(path)?;
+            let mut audio = decode_wav(extracted.as_ref())?;
+            drop(extracted);
             // The extract is a working copy. Identity belongs to the original.
             audio.sha256.clone_from(&sha256);
             audio.byte_length = byte_length;
@@ -154,9 +155,7 @@ fn hide_console_window(command: &mut Command) {
 #[cfg(not(target_os = "windows"))]
 fn hide_console_window(_command: &mut Command) {}
 
-/// Pull a PCM wav out of a container with ffmpeg, keeping the original
-/// channel count so stereo analysis still sees L/R.
-pub fn extract_wav(path: &Path) -> Result<PathBuf> {
+fn extract_wav_temp(path: &Path) -> Result<tempfile::TempPath> {
     let out = tempfile::Builder::new()
         .prefix("evidence-audio-extract-")
         .suffix(".wav")
@@ -166,12 +165,19 @@ pub fn extract_wav(path: &Path) -> Result<PathBuf> {
             message: error.to_string(),
         })?;
     let out_path = out.path().to_path_buf();
-    // Keep the file after NamedTempFile drops; the caller deletes via OS tmp.
     let persist = out.into_temp_path();
     let ffmpeg = resolve_ffmpeg_bin();
     let mut command = Command::new(&ffmpeg);
     command
-        .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-fflags",
+            "+genpts",
+            "-i",
+        ])
         .arg(path)
         .args(["-vn", "-acodec", "pcm_s16le"])
         .arg(&out_path);
@@ -189,9 +195,7 @@ pub fn extract_wav(path: &Path) -> Result<PathBuf> {
             message: format!("ffmpeg exited with {status}"),
         });
     }
-    // Leak the persist guard so the path stays until process end.
-    std::mem::forget(persist);
-    Ok(out_path)
+    Ok(persist)
 }
 
 /// Whether `ffmpeg` is available beside the executable or on PATH.

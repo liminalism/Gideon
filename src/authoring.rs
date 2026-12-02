@@ -193,6 +193,44 @@ pub struct AuthoredElementMapping {
     pub created_by: String,
 }
 
+/// Input for re-assessing an existing current element mapping by superseding it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevisedElementMapping {
+    /// Stable identifier for the new revision; generated when absent.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// New direction (`supports`, `opposes`, `uncertain`, or `excluded`).
+    pub assessment: ElementAssessment,
+    /// Updated attorney notes explaining why the legal reading shifted.
+    #[serde(default)]
+    pub notes: Option<String>,
+    /// The named person making this re-assessment.
+    pub author: String,
+}
+
+/// One historical or current entry in an element-mapping re-assessment trail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ElementLinkRevision {
+    /// Row identifier.
+    pub id: String,
+    /// Element identifier.
+    pub element_id: String,
+    /// Proposition identifier.
+    pub proposition_id: String,
+    /// Direction (`supports`, `opposes`, `uncertain`, `excluded`).
+    pub assessment: String,
+    /// Attorney notes for this revision.
+    pub notes: Option<String>,
+    /// Named person who recorded this revision.
+    pub author: Option<String>,
+    /// Earlier link identifier this row superseded, if any.
+    pub supersedes_element_link_id: Option<String>,
+    /// UTC timestamp when recorded, if available.
+    pub created_at: Option<String>,
+    /// Whether this row is the current active assessment.
+    pub is_current: bool,
+}
+
 /// A privileged work-product item a person is writing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProposedAdvocacyItem {
@@ -403,4 +441,33 @@ pub struct AuthoredLink {
     pub review_state: String,
     /// The named person who asserted it.
     pub created_by: String,
+}
+
+/// Input for creating or updating one privileged Pozner & Dodd cross-examination chapter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposedCrossChapter {
+    /// Target witness (`entities.id` with `kind = 'person'` in the same case).
+    pub witness_entity_id: String,
+    /// Chapter heading (for example `"Porch Lighting & Distance"`).
+    pub title: String,
+    /// Optional chapter goal or point to establish for closing argument.
+    #[serde(default)]
+    pub goal: Option<String>,
+    /// Named attorney or investigator authoring the chapter.
+    pub author: String,
+}
+
+/// Input for adding or updating one leading-fact line inside a cross-examination chapter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposedCrossLine {
+    /// One short leading factual statement (`"You stood twenty feet from the porch?"`).
+    pub leading_statement: String,
+    /// Optional exact `content.id` anchor in the same case (`None` for setup/framing questions).
+    #[serde(default)]
+    pub content_id: Option<String>,
+    /// Optional podium tactic / loop / impeachment cue.
+    #[serde(default)]
+    pub tactic_note: Option<String>,
+    /// Named attorney or investigator editing this line.
+    pub author: String,
 }

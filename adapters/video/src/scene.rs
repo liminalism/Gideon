@@ -231,14 +231,14 @@ pub fn resolve_media_tool(stem: &str) -> PathBuf {
 }
 
 #[cfg(target_os = "windows")]
-fn hide_console_window(command: &mut Command) {
+pub(crate) fn hide_console_window(command: &mut Command) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
 #[cfg(not(target_os = "windows"))]
-fn hide_console_window(_command: &mut Command) {}
+pub(crate) fn hide_console_window(_command: &mut Command) {}
 
 /// Whether `ffprobe` is available beside the executable or on PATH.
 pub fn ffprobe_available() -> bool {

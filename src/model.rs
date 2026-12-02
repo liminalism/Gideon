@@ -375,6 +375,119 @@ impl EntityKind {
     }
 }
 
+/// Integrity status of an original source on disk or in a discovery production.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IntegrityStatus {
+    /// File is present and readable.
+    #[default]
+    Available,
+    /// Present on disk but in an unsupported or proprietary wrapper (for example `.dav`, `.bvr`, `Axon_Player.exe`).
+    Unreadable,
+    /// File bytes appear damaged or fail container decoding.
+    Corrupt,
+    /// Protected by encryption or password.
+    PasswordProtected,
+    /// Incomplete or unexpectedly truncated stream.
+    Truncated,
+    /// Referenced in discovery or reports but absent from produced files.
+    Missing,
+}
+
+impl IntegrityStatus {
+    /// Every integrity status, for a chooser.
+    pub const ALL: [Self; 6] = [
+        Self::Available,
+        Self::Unreadable,
+        Self::Corrupt,
+        Self::PasswordProtected,
+        Self::Truncated,
+        Self::Missing,
+    ];
+
+    /// Returns the stable database representation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::Unreadable => "unreadable",
+            Self::Corrupt => "corrupt",
+            Self::PasswordProtected => "password_protected",
+            Self::Truncated => "truncated",
+            Self::Missing => "missing",
+        }
+    }
+
+    /// Parses the stable database representation.
+    pub fn from_db(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|item| item.as_str() == value)
+    }
+}
+
+/// Statutory discovery / protective-order disclosure tier on a source or production.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DisclosureRestriction {
+    /// No special protective-order or statutory redaction flag recorded.
+    #[default]
+    Unrestricted,
+    /// Counsel may inspect unredacted, but victim/witness PII must be redacted before giving a copy to the client.
+    RedactBeforeClientCopy,
+    /// Subject to a counsel-only / "Attorney's Eyes Only" protective order; must not be disclosed or handed to the client.
+    CounselOnlyProtectiveOrder,
+}
+
+impl DisclosureRestriction {
+    /// Every disclosure restriction tier, ordered least to most restrictive.
+    pub const ALL: [Self; 3] = [
+        Self::Unrestricted,
+        Self::RedactBeforeClientCopy,
+        Self::CounselOnlyProtectiveOrder,
+    ];
+
+    /// Returns the stable database representation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unrestricted => "unrestricted",
+            Self::RedactBeforeClientCopy => "redact_before_client_copy",
+            Self::CounselOnlyProtectiveOrder => "counsel_only_protective_order",
+        }
+    }
+
+    /// Parses the stable database representation.
+    pub fn from_db(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|item| item.as_str() == value)
+    }
+
+    /// Human-readable label for UI badges and export banners.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Unrestricted => "Unrestricted",
+            Self::RedactBeforeClientCopy => "Redact Before Client Copy",
+            Self::CounselOnlyProtectiveOrder => "Counsel-Only Protective Order",
+        }
+    }
+
+    /// Returns whether this tier restricts sharing or requires redaction.
+    pub const fn is_restricted(self) -> bool {
+        !matches!(self, Self::Unrestricted)
+    }
+
+    /// Returns the stricter of two disclosure restrictions (used to combine
+    /// a production-level default with a source-level flag).
+    #[must_use]
+    pub const fn stricter(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::CounselOnlyProtectiveOrder, _) | (_, Self::CounselOnlyProtectiveOrder) => {
+                Self::CounselOnlyProtectiveOrder
+            }
+            (Self::RedactBeforeClientCopy, _) | (_, Self::RedactBeforeClientCopy) => {
+                Self::RedactBeforeClientCopy
+            }
+            (Self::Unrestricted, Self::Unrestricted) => Self::Unrestricted,
+        }
+    }
+}
+
 /// How a charge stands in the case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -390,6 +503,14 @@ pub enum ChargePosture {
 }
 
 impl ChargePosture {
+    /// Every charge posture, for a chooser.
+    pub const ALL: [Self; 4] = [
+        Self::Charged,
+        Self::LesserCandidate,
+        Self::Alternative,
+        Self::Dismissed,
+    ];
+
     /// Returns the stable database representation.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -398,6 +519,11 @@ impl ChargePosture {
             Self::Alternative => "alternative",
             Self::Dismissed => "dismissed",
         }
+    }
+
+    /// Parses the stable database representation.
+    pub fn from_db(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|item| item.as_str() == value)
     }
 }
 
