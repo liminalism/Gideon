@@ -17,20 +17,27 @@ use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use crate::authoring::{
-    ProposedAppearance, ProposedAssignment, ProposedClient, ProposedClientContact, ProposedCourt,
-    ProposedDeadline, ProposedIdentityLinkDecision, ProposedMatter, ProposedNote, ProposedUser,
+    CHARGE_TEMPLATE_PACK_SCHEMA, CHECKLIST_PACK_SCHEMA, ChargeTemplateEntry, ChargeTemplatePack,
+    ChecklistStageEntry, ChecklistStageItemEntry, ChecklistStagePack, MatterResolutionDraft,
+    ProposedAppearance, ProposedAssignment, ProposedChargeTemplate, ProposedChecklistItem,
+    ProposedClient, ProposedClientContact, ProposedCountDisposition, ProposedCourt,
+    ProposedDeadline, ProposedIdentityLinkDecision, ProposedJudgment, ProposedMatter, ProposedNote,
+    ProposedUser,
 };
 use crate::civil_date::{CivilDate, require_time};
 use crate::error::{Error, Result};
 use crate::model::{
-    AssignmentRole, ClientField, ContactKind, CustodyState, IdentityLinkState, MatterField,
-    MatterStatus, MentionTag, NoteKind, NoteScope, OfferState, Sex,
+    AssignmentRole, ChecklistItemStatus, ClientField, ContactKind, CustodyState, IdentityLinkState,
+    MatterField, MatterLinkRelation, MatterStatus, MentionTag, NoteKind, NoteScope, OfferState,
+    Sex,
 };
 use crate::views::{
-    AlertRow, AppearanceSummary, CitationRow, ClientContactRow, ClientProfile, CustodyPeriodRow,
-    DeadlineRow, DocketDay, DocketEntry, DocketMatterLine, LogEntry, MatterAssignmentRow,
-    MatterLinkRow, MatterProfile, MatterSummary, NoteEntry, NoteHistory, OfficeSearchHit,
-    PossiblePerson, UpcomingDeadlines,
+    AlertRow, AppearanceSummary, ChargeTemplateElementRow, ChargeTemplateView,
+    ChecklistStageItemTemplateRow, ChecklistStageTemplateView, CitationRow, ClientContactRow,
+    ClientProfile, CountDispositionRow, CustodyCreditComparison, CustodyPeriodRow, DeadlineRow,
+    DocketDay, DocketEntry, DocketMatterLine, JudgmentView, LogEntry, MatterAssignmentRow,
+    MatterChecklistItemRow, MatterLinkRow, MatterProfile, MatterSummary, MentionTriageRow,
+    NoteEntry, NoteHistory, OfficeSearchHit, PossiblePerson, ResolutionResult, UpcomingDeadlines,
 };
 
 /// Number of migrations applied by [`OfficeStore::migrate`].
@@ -40,7 +47,7 @@ use crate::views::{
 /// and re-runnable regardless: a database at any earlier version — including
 /// one written before this stamp existed, which reads as zero — runs all of
 /// them again.
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 9;
 
 /// Prepared statements held per connection.
 ///
@@ -120,6 +127,121 @@ impl OfficeStore {
             Self::add_column_if_missing(connection, table, column, "TEXT")?;
         }
         connection.execute_batch(include_str!("../migrations/0007_client_sheet.sql"))?;
+        Self::migrate_resolution_tables(connection)?;
+        connection.execute_batch(include_str!("../migrations/0008_resolution.sql"))?;
+        for (table, column) in [
+            ("count_dispositions", "evidence_charge_id"),
+            ("matter_links", "appellate_court_number"),
+            ("matter_links", "record_transmitted_on"),
+        ] {
+            Self::add_column_if_missing(connection, table, column, "TEXT")?;
+        }
+        connection.execute_batch(include_str!(
+            "../migrations/0009_templates_and_checklists.sql"
+        ))?;
+        Ok(())
+    }
+
+    /// Idempotently widens CHECK constraints on `matters.status` and
+    /// `matter_links.relation` using SQLite's table-rebuild procedure.
+    fn migrate_resolution_tables(connection: &Connection) -> Result<()> {
+        let matters_sql: Option<String> = connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'matters'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if matters_sql
+            .as_deref()
+            .is_some_and(|sql| !sql.contains("'on_appeal'"))
+        {
+            connection.execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 PRAGMA legacy_alter_table = ON;
+                 CREATE TABLE matters_0008 (
+                     id TEXT PRIMARY KEY,
+                     client_id TEXT NOT NULL REFERENCES clients(id),
+                     caption TEXT NOT NULL CHECK(length(trim(caption)) > 0),
+                     court_number TEXT,
+                     court_id TEXT,
+                     status TEXT NOT NULL DEFAULT 'open'
+                       CHECK(status IN ('open','pending_appointment','diversion_supervision',
+                                        'post_conviction','on_appeal','closed','transferred','withdrawn')),
+                     custody_state TEXT NOT NULL DEFAULT 'unknown'
+                       CHECK(custody_state IN ('unknown','out','in_custody','released_on_bond','detained_hold')),
+                     offer_state TEXT NOT NULL DEFAULT 'none'
+                       CHECK(offer_state IN ('none','extended','under_advisement','rejected','accepted','expired')),
+                     offer_summary TEXT,
+                     charge_summary TEXT,
+                     opened_on TEXT
+                       CHECK(opened_on IS NULL OR opened_on GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+                     last_contact_on TEXT
+                       CHECK(last_contact_on IS NULL OR last_contact_on GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+                     evidence_case_id TEXT,
+                     author_user_id TEXT NOT NULL REFERENCES users(id),
+                     created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                     bond TEXT,
+                     facts_summary TEXT,
+                     disposition TEXT,
+                     disposed_on TEXT
+                       CHECK(disposed_on IS NULL OR disposed_on GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]')
+                 ) STRICT;
+                 INSERT INTO matters_0008 (
+                     id, client_id, caption, court_number, court_id, status, custody_state,
+                     offer_state, offer_summary, charge_summary, opened_on, last_contact_on,
+                     evidence_case_id, author_user_id, created_at, bond, facts_summary,
+                     disposition, disposed_on
+                 )
+                 SELECT
+                     id, client_id, caption, court_number, court_id, status, custody_state,
+                     offer_state, offer_summary, charge_summary, opened_on, last_contact_on,
+                     evidence_case_id, author_user_id, created_at, bond, facts_summary,
+                     disposition, disposed_on
+                 FROM matters;
+                 DROP TABLE matters;
+                 ALTER TABLE matters_0008 RENAME TO matters;
+                 CREATE INDEX IF NOT EXISTS idx_matters_client ON matters(client_id);
+                 CREATE INDEX IF NOT EXISTS idx_matters_open ON matters(status) WHERE status <> 'closed';
+                 CREATE INDEX IF NOT EXISTS idx_matters_evidence_case
+                   ON matters(evidence_case_id) WHERE evidence_case_id IS NOT NULL;
+                 PRAGMA legacy_alter_table = OFF;
+                 PRAGMA foreign_keys = ON;",
+            )?;
+        }
+
+        let links_sql: Option<String> = connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'matter_links'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if links_sql
+            .as_deref()
+            .is_some_and(|sql| !sql.contains("'appeal_of'"))
+        {
+            connection.execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 CREATE TABLE matter_links_0008 (
+                     id TEXT PRIMARY KEY,
+                     matter_id TEXT NOT NULL REFERENCES matters(id) ON DELETE CASCADE,
+                     related_matter_id TEXT NOT NULL REFERENCES matters(id) ON DELETE CASCADE,
+                     relation TEXT NOT NULL DEFAULT 'related'
+                       CHECK(relation IN ('related','consolidated','probation_violation','companion',
+                                          'refiled','appeal_of','remanded_from','post_conviction_of')),
+                     CHECK(matter_id <> related_matter_id),
+                     UNIQUE(matter_id, related_matter_id)
+                 ) STRICT;
+                 INSERT INTO matter_links_0008 (id, matter_id, related_matter_id, relation)
+                 SELECT id, matter_id, related_matter_id, relation FROM matter_links;
+                 DROP TABLE matter_links;
+                 ALTER TABLE matter_links_0008 RENAME TO matter_links;
+                 CREATE INDEX IF NOT EXISTS idx_matter_links_matter ON matter_links(matter_id);
+                 CREATE INDEX IF NOT EXISTS idx_matter_links_related ON matter_links(related_matter_id);
+                 PRAGMA foreign_keys = ON;",
+            )?;
+        }
         Ok(())
     }
 
@@ -904,6 +1026,32 @@ impl OfficeStore {
         related_matter_id: &str,
         relation: &str,
     ) -> Result<String> {
+        let parsed = MatterLinkRelation::from_db(relation).ok_or_else(|| {
+            Error::InvalidRecord(format!("unknown matter link relation `{relation}`"))
+        })?;
+        self.link_matters_typed(matter_id, related_matter_id, parsed)
+    }
+
+    /// Ties two matters of the same client together with a typed relation.
+    pub fn link_matters_typed(
+        &self,
+        matter_id: &str,
+        related_matter_id: &str,
+        relation: MatterLinkRelation,
+    ) -> Result<String> {
+        self.link_matters_with_appellate_details(matter_id, related_matter_id, relation, None, None)
+    }
+
+    /// Ties two matters of the same client together with optional appellate
+    /// docket metadata (`appellate_court_number`, `record_transmitted_on`).
+    pub fn link_matters_with_appellate_details(
+        &self,
+        matter_id: &str,
+        related_matter_id: &str,
+        relation: MatterLinkRelation,
+        appellate_court_number: Option<&str>,
+        record_transmitted_on: Option<&str>,
+    ) -> Result<String> {
         let owner = self.matter_client(matter_id)?;
         let other = self.matter_client(related_matter_id)?;
         if owner != other {
@@ -912,13 +1060,30 @@ impl OfficeStore {
                 id: related_matter_id.to_owned(),
             });
         }
+        let transmitted = match optional_text(record_transmitted_on) {
+            Some(date) => Some(CivilDate::require(&date)?.to_text()),
+            None => None,
+        };
+        let appellate_num = optional_text(appellate_court_number);
         let id = Uuid::now_v7().to_string();
         self.connection
             .prepare_cached(
-                "INSERT OR IGNORE INTO matter_links (id, matter_id, related_matter_id, relation)
-                 VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO matter_links
+                   (id, matter_id, related_matter_id, relation, appellate_court_number, record_transmitted_on)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(matter_id, related_matter_id) DO UPDATE SET
+                   relation = excluded.relation,
+                   appellate_court_number = COALESCE(excluded.appellate_court_number, matter_links.appellate_court_number),
+                   record_transmitted_on = COALESCE(excluded.record_transmitted_on, matter_links.record_transmitted_on)",
             )?
-            .execute(params![id, matter_id, related_matter_id, relation])?;
+            .execute(params![
+                id,
+                matter_id,
+                related_matter_id,
+                relation.as_str(),
+                appellate_num,
+                transmitted,
+            ])?;
         Ok(id)
     }
 
@@ -987,6 +1152,8 @@ impl OfficeStore {
                         settings: Vec::new(),
                         deadlines: Vec::new(),
                         notes: Vec::new(),
+                        current_judgment: None,
+                        credit_comparison: CustodyCreditComparison::default(),
                     })
                 },
             )?
@@ -1013,7 +1180,8 @@ impl OfficeStore {
             },
         )?;
         let related = self.collect(
-            "SELECT m.id, m.caption, m.court_number, l.relation
+            "SELECT m.id, m.caption, m.court_number, l.relation,
+                    l.appellate_court_number, l.record_transmitted_on
              FROM matter_links l JOIN matters m ON m.id = l.related_matter_id
              WHERE l.matter_id = ?1
              ORDER BY m.caption, m.id",
@@ -1024,6 +1192,8 @@ impl OfficeStore {
                     caption: row.get(1)?,
                     court_number: row.get(2)?,
                     relation: row.get(3)?,
+                    appellate_court_number: row.get(4)?,
+                    record_transmitted_on: row.get(5)?,
                 })
             },
         )?;
@@ -1043,10 +1213,25 @@ impl OfficeStore {
         let deadlines = self.deadline_rows("d.matter_id = ?1", params![matter_id], &today, None)?;
         let notes = self.notes_for(NoteScope::Matter, matter_id)?;
         let custody_periods = self.custody_periods(matter_id, &today)?;
+        let credit_days: u32 = custody_periods.iter().map(|period| period.days).sum();
+        let actual_days_recorded = (!custody_periods.is_empty()).then_some(credit_days);
+        let current_judgment = self.current_judgment(matter_id)?;
+        let judgment_credit_days = current_judgment
+            .as_ref()
+            .and_then(|judgment| judgment.credit_granted_days);
+        let delta_days = match (actual_days_recorded, judgment_credit_days) {
+            (Some(actual), Some(granted)) => Some(i64::from(granted) - i64::from(actual)),
+            _ => None,
+        };
+        let credit_comparison = CustodyCreditComparison {
+            actual_days_recorded,
+            judgment_credit_days,
+            delta_days,
+        };
 
         Ok(MatterProfile {
             id: matter_id.to_owned(),
-            credit_days: custody_periods.iter().map(|period| period.days).sum(),
+            credit_days,
             custody_periods,
             citations: self.citations(matter_id)?,
             assignments,
@@ -1054,7 +1239,511 @@ impl OfficeStore {
             settings,
             deadlines,
             notes,
+            current_judgment,
+            credit_comparison,
             ..head
+        })
+    }
+
+    // ----- structured judgments & case resolution --------------------------
+
+    /// Records a structured judgment, sentence terms, count dispositions, and
+    /// appellate-rights consultation on a matter.
+    ///
+    /// If the matter already has a current judgment, the new row supersedes it
+    /// with `version + 1` rather than modifying the prior record.
+    pub fn record_judgment(&mut self, proposal: &ProposedJudgment) -> Result<JudgmentView> {
+        let tx = self.connection.transaction()?;
+        let judgment_id = Self::record_judgment_in_tx(&tx, proposal)?;
+        tx.commit()?;
+        self.judgment_by_id(&judgment_id)?
+            .ok_or_else(|| Error::NotFound {
+                kind: "judgment",
+                id: judgment_id,
+            })
+    }
+
+    fn record_judgment_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        proposal: &ProposedJudgment,
+    ) -> Result<String> {
+        let author_exists = tx
+            .prepare_cached("SELECT 1 FROM users WHERE id = ?1")?
+            .query_row(params![proposal.author_user_id], |_| Ok(()))
+            .optional()?
+            .is_some();
+        if !author_exists {
+            return Err(Error::NotFound {
+                kind: "user",
+                id: proposal.author_user_id.clone(),
+            });
+        }
+        let matter_client: String = tx
+            .prepare_cached("SELECT client_id FROM matters WHERE id = ?1")?
+            .query_row(params![proposal.matter_id], |row| row.get(0))
+            .optional()?
+            .ok_or_else(|| Error::NotFound {
+                kind: "matter",
+                id: proposal.matter_id.clone(),
+            })?;
+
+        if let Some(other_id) = proposal.concurrent_with_matter_id.as_deref() {
+            if other_id == proposal.matter_id {
+                return Err(Error::InvalidRecord(
+                    "a sentence cannot run concurrent or consecutive to the same matter".to_owned(),
+                ));
+            }
+            let other_client: String = tx
+                .prepare_cached("SELECT client_id FROM matters WHERE id = ?1")?
+                .query_row(params![other_id], |row| row.get(0))
+                .optional()?
+                .ok_or_else(|| Error::NotFound {
+                    kind: "matter",
+                    id: other_id.to_owned(),
+                })?;
+            if other_client != matter_client {
+                return Err(Error::WrongClient {
+                    kind: "matter",
+                    id: other_id.to_owned(),
+                });
+            }
+        }
+
+        let entered_on = CivilDate::require(&proposal.entered_on)?.to_text();
+        let supervision_ends_on = optional_date(proposal.supervision_ends_on.as_deref())?;
+        let diversion_review_on = optional_date(proposal.diversion_review_on.as_deref())?;
+        let appeal_rights_advised_on = optional_date(proposal.appeal_rights_advised_on.as_deref())?;
+
+        let previous: Option<(String, u32)> = tx
+            .prepare_cached(
+                "SELECT id, version FROM current_judgments WHERE matter_id = ?1 LIMIT 1",
+            )?
+            .query_row(params![proposal.matter_id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?;
+        let (supersedes_id, version) = match previous {
+            Some((prev_id, prev_ver)) => (Some(prev_id), prev_ver + 1),
+            None => (None, 1),
+        };
+
+        let id = supplied_or_generated(proposal.id.as_deref());
+        let exists = tx
+            .prepare_cached("SELECT 1 FROM judgments WHERE id = ?1")?
+            .query_row(params![id], |_| Ok(()))
+            .optional()?
+            .is_some();
+        if exists {
+            return Err(Error::AlreadyExists {
+                kind: "judgment",
+                id,
+            });
+        }
+
+        tx.prepare_cached(
+            "INSERT INTO judgments (
+                id, matter_id, entered_on, summary,
+                incarceration_imposed, incarceration_suspended,
+                sentence_concurrency, concurrent_with_matter_id,
+                credit_granted_days, supervision_term, supervision_ends_on,
+                fines_and_costs, restitution, diversion_review_on, collateral_terms,
+                appeal_rights_advised_on, appeal_client_election, appeal_advice_notes,
+                version, supersedes_judgment_id, author_user_id
+             ) VALUES (
+                ?1, ?2, ?3, ?4,
+                ?5, ?6,
+                ?7, ?8,
+                ?9, ?10, ?11,
+                ?12, ?13, ?14, ?15,
+                ?16, ?17, ?18,
+                ?19, ?20, ?21
+             )",
+        )?
+        .execute(params![
+            id,
+            proposal.matter_id,
+            entered_on,
+            optional_text(proposal.summary.as_deref()),
+            optional_text(proposal.incarceration_imposed.as_deref()),
+            optional_text(proposal.incarceration_suspended.as_deref()),
+            proposal.sentence_concurrency.as_str(),
+            proposal.concurrent_with_matter_id,
+            proposal.credit_granted_days.map(i64::from),
+            optional_text(proposal.supervision_term.as_deref()),
+            supervision_ends_on,
+            optional_text(proposal.fines_and_costs.as_deref()),
+            optional_text(proposal.restitution.as_deref()),
+            diversion_review_on,
+            optional_text(proposal.collateral_terms.as_deref()),
+            appeal_rights_advised_on,
+            proposal
+                .appeal_client_election
+                .map(crate::model::AppealClientElection::as_str),
+            optional_text(proposal.appeal_advice_notes.as_deref()),
+            i64::from(version),
+            supersedes_id,
+            proposal.author_user_id,
+        ])?;
+
+        for count in &proposal.counts {
+            Self::insert_count_disposition_in_tx(tx, &id, count)?;
+        }
+        Ok(id)
+    }
+
+    fn insert_count_disposition_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        judgment_id: &str,
+        count: &ProposedCountDisposition,
+    ) -> Result<()> {
+        if count.count_ordinal == 0 {
+            return Err(Error::InvalidRecord(
+                "count ordinal must start at 1".to_owned(),
+            ));
+        }
+        let label = require_text(
+            &count.count_label,
+            "a count disposition must name the count",
+        )?;
+        let id = Uuid::now_v7().to_string();
+        tx.prepare_cached(
+            "INSERT INTO count_dispositions (
+                id, judgment_id, count_ordinal, count_label,
+                original_statute, original_grade, amended_statute, amended_grade,
+                manner, sentence_terms, notes, evidence_charge_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        )?
+        .execute(params![
+            id,
+            judgment_id,
+            i64::from(count.count_ordinal),
+            label,
+            optional_text(count.original_statute.as_deref()),
+            optional_text(count.original_grade.as_deref()),
+            optional_text(count.amended_statute.as_deref()),
+            optional_text(count.amended_grade.as_deref()),
+            count.manner.as_str(),
+            optional_text(count.sentence_terms.as_deref()),
+            optional_text(count.notes.as_deref()),
+            optional_text(count.evidence_charge_id.as_deref()),
+        ])?;
+        Ok(())
+    }
+
+    /// Returns the current structured judgment for a matter, if one exists.
+    pub fn current_judgment(&self, matter_id: &str) -> Result<Option<JudgmentView>> {
+        let id: Option<String> = self.query_one(
+            "SELECT id FROM current_judgments WHERE matter_id = ?1 LIMIT 1",
+            params![matter_id],
+            |row| row.get(0),
+        )?;
+        match id {
+            Some(judgment_id) => self.judgment_by_id(&judgment_id),
+            None => Ok(None),
+        }
+    }
+
+    /// Returns every version of a matter's judgment, oldest first.
+    pub fn judgment_history(&self, matter_id: &str) -> Result<Vec<JudgmentView>> {
+        let ids: Vec<String> = self.collect(
+            "SELECT id FROM judgments WHERE matter_id = ?1 ORDER BY version ASC, created_at ASC",
+            params![matter_id],
+            |row| row.get(0),
+        )?;
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(view) = self.judgment_by_id(&id)? {
+                out.push(view);
+            }
+        }
+        Ok(out)
+    }
+
+    fn judgment_by_id(&self, judgment_id: &str) -> Result<Option<JudgmentView>> {
+        let Some(head) = self.query_one(
+            "SELECT j.id, j.matter_id, j.entered_on, j.summary,
+                    j.incarceration_imposed, j.incarceration_suspended,
+                    j.sentence_concurrency, j.concurrent_with_matter_id,
+                    j.credit_granted_days, j.supervision_term, j.supervision_ends_on,
+                    j.fines_and_costs, j.restitution, j.diversion_review_on, j.collateral_terms,
+                    j.appeal_rights_advised_on, j.appeal_client_election, j.appeal_advice_notes,
+                    j.version, j.supersedes_judgment_id, u.display_name, j.created_at
+             FROM judgments j
+             JOIN users u ON u.id = j.author_user_id
+             WHERE j.id = ?1",
+            params![judgment_id],
+            |row| {
+                let credit: Option<i64> = row.get(8)?;
+                Ok(JudgmentView {
+                    id: row.get(0)?,
+                    matter_id: row.get(1)?,
+                    entered_on: row.get(2)?,
+                    summary: row.get(3)?,
+                    incarceration_imposed: row.get(4)?,
+                    incarceration_suspended: row.get(5)?,
+                    sentence_concurrency: row.get(6)?,
+                    concurrent_with_matter_id: row.get(7)?,
+                    credit_granted_days: credit.map(|value| value as u32),
+                    supervision_term: row.get(9)?,
+                    supervision_ends_on: row.get(10)?,
+                    fines_and_costs: row.get(11)?,
+                    restitution: row.get(12)?,
+                    diversion_review_on: row.get(13)?,
+                    collateral_terms: row.get(14)?,
+                    appeal_rights_advised_on: row.get(15)?,
+                    appeal_client_election: row.get(16)?,
+                    appeal_advice_notes: row.get(17)?,
+                    version: row.get::<_, i64>(18)? as u32,
+                    supersedes_judgment_id: row.get(19)?,
+                    author: row.get(20)?,
+                    created_at: row.get(21)?,
+                    counts: Vec::new(),
+                })
+            },
+        )?
+        else {
+            return Ok(None);
+        };
+        let counts = self.collect(
+            "SELECT id, count_ordinal, count_label,
+                    original_statute, original_grade, amended_statute, amended_grade,
+                    manner, sentence_terms, notes, evidence_charge_id
+             FROM count_dispositions
+             WHERE judgment_id = ?1
+             ORDER BY count_ordinal ASC",
+            params![judgment_id],
+            |row| {
+                Ok(CountDispositionRow {
+                    id: row.get(0)?,
+                    count_ordinal: row.get::<_, i64>(1)? as u32,
+                    count_label: row.get(2)?,
+                    original_statute: row.get(3)?,
+                    original_grade: row.get(4)?,
+                    amended_statute: row.get(5)?,
+                    amended_grade: row.get(6)?,
+                    manner: row.get(7)?,
+                    sentence_terms: row.get(8)?,
+                    notes: row.get(9)?,
+                    evidence_charge_id: row.get(10)?,
+                })
+            },
+        )?;
+        Ok(Some(JudgmentView { counts, ..head }))
+    }
+
+    /// Lists future uncancelled appearances attached to a matter strictly after `after_date`.
+    pub fn future_appearances_for_matter(
+        &self,
+        matter_id: &str,
+        after_date: &str,
+    ) -> Result<Vec<AppearanceSummary>> {
+        let after = CivilDate::require(after_date)?.to_text();
+        self.collect(
+            "SELECT a.id, a.appearance_date, a.appearance_time, a.appearance_type, ct.name,
+                    (SELECT count(*) FROM appearance_matters WHERE appearance_id = a.id),
+                    a.outcome
+             FROM appearances a
+             JOIN appearance_matters am ON am.appearance_id = a.id
+             LEFT JOIN courts ct ON ct.id = a.court_id
+             WHERE am.matter_id = ?1
+               AND a.cancelled = 0
+               AND a.appearance_date > ?2
+             ORDER BY a.appearance_date, COALESCE(a.appearance_time, '99:99'), a.id",
+            params![matter_id, after],
+            map_appearance_summary,
+        )
+    }
+
+    /// Sets or clears the per-matter override note on a court appearance.
+    pub fn set_appearance_override_note(
+        &self,
+        appearance_id: &str,
+        matter_id: &str,
+        override_note: Option<&str>,
+    ) -> Result<()> {
+        let note = optional_text(override_note);
+        let updated = self
+            .connection
+            .prepare_cached(
+                "UPDATE appearance_matters SET override_note = ?3
+                 WHERE appearance_id = ?1 AND matter_id = ?2",
+            )?
+            .execute(params![appearance_id, matter_id, note])?;
+        if updated == 0 {
+            return Err(Error::NotFound {
+                kind: "matter on this setting",
+                id: matter_id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Resolves or disposes a matter atomically in one transaction.
+    ///
+    /// Updates `matters.{status, disposition, disposed_on}`, optionally appends
+    /// a structured judgment + count dispositions, optionally closes any open
+    /// custody period on `disposed_on`, optionally cancels/unlinks remaining
+    /// future settings, and records any post-judgment statutory deadlines.
+    pub fn resolve_matter(
+        &mut self,
+        matter_id: &str,
+        draft: &MatterResolutionDraft,
+    ) -> Result<ResolutionResult> {
+        let disposed_on = CivilDate::require(&draft.disposed_on)?.to_text();
+        let tx = self.connection.transaction()?;
+
+        let author_exists = tx
+            .prepare_cached("SELECT 1 FROM users WHERE id = ?1")?
+            .query_row(params![draft.author_user_id], |_| Ok(()))
+            .optional()?
+            .is_some();
+        if !author_exists {
+            return Err(Error::NotFound {
+                kind: "user",
+                id: draft.author_user_id.clone(),
+            });
+        }
+        let matter_exists = tx
+            .prepare_cached("SELECT 1 FROM matters WHERE id = ?1")?
+            .query_row(params![matter_id], |_| Ok(()))
+            .optional()?
+            .is_some();
+        if !matter_exists {
+            return Err(Error::NotFound {
+                kind: "matter",
+                id: matter_id.to_owned(),
+            });
+        }
+
+        let summary = optional_text(draft.disposition_summary.as_deref()).or_else(|| {
+            draft
+                .judgment
+                .as_ref()
+                .and_then(|judgment| optional_text(judgment.summary.as_deref()))
+        });
+
+        tx.prepare_cached(
+            "UPDATE matters
+                SET status = ?2,
+                    disposed_on = ?3,
+                    disposition = COALESCE(?4, disposition)
+              WHERE id = ?1",
+        )?
+        .execute(params![
+            matter_id,
+            draft.status.as_str(),
+            disposed_on,
+            summary
+        ])?;
+
+        let judgment_id = if let Some(judgment) = &draft.judgment {
+            if judgment.matter_id != matter_id {
+                return Err(Error::InvalidRecord(format!(
+                    "judgment matter `{}` does not match `{matter_id}`",
+                    judgment.matter_id
+                )));
+            }
+            Some(Self::record_judgment_in_tx(&tx, judgment)?)
+        } else {
+            None
+        };
+
+        let mut closed_custody_period = false;
+        if draft.close_open_custody {
+            let open_period: Option<(String, String)> = tx
+                .prepare_cached(
+                    "SELECT id, began_on FROM custody_periods
+                     WHERE matter_id = ?1 AND ended_on IS NULL LIMIT 1",
+                )?
+                .query_row(params![matter_id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()?;
+            if let Some((period_id, began_text)) = open_period {
+                let began = CivilDate::require(&began_text)?;
+                let ended = CivilDate::require(&disposed_on)?;
+                if began.days_until(ended) < 0 {
+                    return Err(Error::InvalidRecord(format!(
+                        "cannot close custody period starting {began_text} on earlier disposition date {disposed_on}"
+                    )));
+                }
+                tx.prepare_cached("UPDATE custody_periods SET ended_on = ?2 WHERE id = ?1")?
+                    .execute(params![period_id, disposed_on])?;
+                closed_custody_period = true;
+            }
+        }
+
+        let mut cancelled_appearances = 0u32;
+        let mut unlinked_appearances = 0u32;
+        if draft.cancel_future_appearances {
+            let future_rows: Vec<(String, i64)> = {
+                let mut stmt = tx.prepare_cached(
+                    "SELECT a.id,
+                            (SELECT count(*) FROM appearance_matters WHERE appearance_id = a.id)
+                     FROM appearances a
+                     JOIN appearance_matters am ON am.appearance_id = a.id
+                     WHERE am.matter_id = ?1
+                       AND a.cancelled = 0
+                       AND a.appearance_date > ?2
+                     ORDER BY a.appearance_date, a.id",
+                )?;
+                let mapped = stmt.query_map(params![matter_id, disposed_on], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?;
+                mapped.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            for (appearance_id, matter_count) in future_rows {
+                if matter_count <= 1 {
+                    tx.prepare_cached(
+                        "UPDATE appearances SET cancelled = 1, cancelled_on = ?2
+                         WHERE id = ?1 AND cancelled = 0",
+                    )?
+                    .execute(params![appearance_id, disposed_on])?;
+                    cancelled_appearances += 1;
+                } else {
+                    tx.prepare_cached(
+                        "DELETE FROM appearance_matters
+                         WHERE appearance_id = ?1 AND matter_id = ?2",
+                    )?
+                    .execute(params![appearance_id, matter_id])?;
+                    unlinked_appearances += 1;
+                }
+            }
+        }
+
+        let mut deadline_ids = Vec::with_capacity(draft.deadlines.len());
+        for deadline in &draft.deadlines {
+            if deadline.matter_id != matter_id {
+                return Err(Error::InvalidRecord(format!(
+                    "deadline matter `{}` does not match `{matter_id}`",
+                    deadline.matter_id
+                )));
+            }
+            let desc = require_text(&deadline.description, "a deadline must say what is owed")?;
+            let due = CivilDate::require(&deadline.due_date)?.to_text();
+            let id = supplied_or_generated(deadline.id.as_deref());
+            tx.prepare_cached(
+                "INSERT INTO deadlines
+                   (id, matter_id, description, due_date, origin, author_user_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?
+            .execute(params![
+                id,
+                matter_id,
+                desc,
+                due,
+                deadline.origin.as_str(),
+                deadline.author_user_id
+            ])?;
+            deadline_ids.push(id);
+        }
+
+        tx.commit()?;
+        Ok(ResolutionResult {
+            matter_id: matter_id.to_owned(),
+            judgment_id,
+            closed_custody_period,
+            cancelled_appearances,
+            unlinked_appearances,
+            deadline_ids,
         })
     }
 
@@ -2294,6 +2983,796 @@ impl OfficeStore {
         )
     }
 
+    // ----- office charge templates (`gideon-charge-pack/v1`) ----------------
+
+    /// Saves or updates one office charge template and replaces its ordered element list.
+    pub fn save_charge_template(&mut self, proposal: &ProposedChargeTemplate) -> Result<String> {
+        self.require_user(&proposal.author_user_id)?;
+        let jurisdiction = require_text(
+            &proposal.jurisdiction,
+            "a charge template must name a jurisdiction",
+        )?;
+        let label = require_text(&proposal.label, "a charge template must name the offense")?;
+        let citation = optional_text(proposal.citation.as_deref());
+        let default_grade = optional_text(proposal.default_grade.as_deref());
+        let pattern_ref = optional_text(proposal.pattern_instruction_ref.as_deref());
+        let effective_from = match optional_text(proposal.effective_from.as_deref()) {
+            Some(date) => Some(CivilDate::require(&date)?.to_text()),
+            None => None,
+        };
+        let effective_until = match optional_text(proposal.effective_until.as_deref()) {
+            Some(date) => Some(CivilDate::require(&date)?.to_text()),
+            None => None,
+        };
+        let notes = optional_text(proposal.notes.as_deref());
+        let elements: Vec<String> = proposal
+            .elements
+            .iter()
+            .map(|e| e.trim().to_owned())
+            .filter(|e| !e.is_empty())
+            .collect();
+        if elements.is_empty() {
+            return Err(Error::InvalidRecord(
+                "a charge template must contain at least one element".to_owned(),
+            ));
+        }
+
+        let tx = self.connection.transaction()?;
+        let existing_id: Option<String> = tx
+            .prepare_cached(
+                "SELECT id FROM charge_templates
+                 WHERE jurisdiction = ?1 AND label = ?2
+                   AND COALESCE(citation, '') = COALESCE(?3, '')
+                   AND COALESCE(effective_from, '') = COALESCE(?4, '')",
+            )?
+            .query_row(
+                params![jurisdiction, label, citation, effective_from],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        let template_id = if let Some(existing) = existing_id {
+            tx.prepare_cached(
+                "UPDATE charge_templates
+                    SET default_grade = ?2,
+                        pattern_instruction_ref = ?3,
+                        effective_until = ?4,
+                        notes = ?5
+                  WHERE id = ?1",
+            )?
+            .execute(params![
+                existing,
+                default_grade,
+                pattern_ref,
+                effective_until,
+                notes
+            ])?;
+            tx.prepare_cached("DELETE FROM charge_template_elements WHERE template_id = ?1")?
+                .execute(params![existing])?;
+            existing
+        } else {
+            let id = supplied_or_generated(proposal.id.as_deref());
+            tx.prepare_cached(
+                "INSERT INTO charge_templates
+                   (id, jurisdiction, label, citation, default_grade, pattern_instruction_ref,
+                    effective_from, effective_until, notes, author_user_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )?
+            .execute(params![
+                id,
+                jurisdiction,
+                label,
+                citation,
+                default_grade,
+                pattern_ref,
+                effective_from,
+                effective_until,
+                notes,
+                proposal.author_user_id,
+            ])?;
+            id
+        };
+
+        for (idx, text) in elements.iter().enumerate() {
+            let el_id = Uuid::now_v7().to_string();
+            let ordinal = i64::try_from(idx + 1).unwrap_or(i64::MAX);
+            tx.prepare_cached(
+                "INSERT INTO charge_template_elements (id, template_id, ordinal, text)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?
+            .execute(params![el_id, template_id, ordinal, text])?;
+        }
+        tx.commit()?;
+        Ok(template_id)
+    }
+
+    /// Lists saved office charge templates, optionally filtered by jurisdiction (case-insensitive).
+    pub fn list_charge_templates(
+        &self,
+        jurisdiction: Option<&str>,
+    ) -> Result<Vec<ChargeTemplateView>> {
+        let filter = optional_text(jurisdiction);
+        let heads = self.collect(
+            "SELECT t.id, t.jurisdiction, t.label, t.citation, t.default_grade,
+                    t.pattern_instruction_ref, t.effective_from, t.effective_until,
+                    t.notes, u.display_name
+             FROM charge_templates t
+             JOIN users u ON u.id = t.author_user_id
+             WHERE (?1 IS NULL OR lower(t.jurisdiction) = lower(?1))
+             ORDER BY t.jurisdiction, t.label, COALESCE(t.effective_from, '')",
+            params![filter],
+            |row| {
+                Ok(ChargeTemplateView {
+                    id: row.get(0)?,
+                    jurisdiction: row.get(1)?,
+                    label: row.get(2)?,
+                    citation: row.get(3)?,
+                    default_grade: row.get(4)?,
+                    pattern_instruction_ref: row.get(5)?,
+                    effective_from: row.get(6)?,
+                    effective_until: row.get(7)?,
+                    notes: row.get(8)?,
+                    elements: Vec::new(),
+                    author: row.get(9)?,
+                })
+            },
+        )?;
+        let mut out = Vec::with_capacity(heads.len());
+        for mut template in heads {
+            template.elements = self.collect(
+                "SELECT ordinal, text FROM charge_template_elements
+                 WHERE template_id = ?1 ORDER BY ordinal ASC",
+                params![template.id],
+                |row| {
+                    Ok(ChargeTemplateElementRow {
+                        ordinal: row.get::<_, i64>(0)? as u32,
+                        text: row.get(1)?,
+                    })
+                },
+            )?;
+            out.push(template);
+        }
+        Ok(out)
+    }
+
+    /// Removes one saved office charge template by identifier.
+    pub fn delete_charge_template(&self, template_id: &str) -> Result<()> {
+        let deleted = self
+            .connection
+            .prepare_cached("DELETE FROM charge_templates WHERE id = ?1")?
+            .execute(params![template_id])?;
+        if deleted == 0 {
+            return Err(Error::NotFound {
+                kind: "charge_template",
+                id: template_id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Imports a shareable `gideon-charge-pack/v1` JSON pack into the office store.
+    pub fn import_charge_template_pack(
+        &mut self,
+        pack: &ChargeTemplatePack,
+        author_user_id: &str,
+    ) -> Result<usize> {
+        if pack.schema.trim() != CHARGE_TEMPLATE_PACK_SCHEMA {
+            return Err(Error::InvalidRecord(format!(
+                "unsupported charge pack schema `{}`; expected `{CHARGE_TEMPLATE_PACK_SCHEMA}`",
+                pack.schema
+            )));
+        }
+        let jurisdiction = require_text(
+            &pack.jurisdiction,
+            "a charge template pack must name a jurisdiction",
+        )?;
+        let mut imported = 0usize;
+        for entry in &pack.templates {
+            self.save_charge_template(&ProposedChargeTemplate {
+                id: None,
+                jurisdiction: jurisdiction.clone(),
+                label: entry.label.clone(),
+                citation: entry.citation.clone(),
+                default_grade: entry.default_grade.clone(),
+                pattern_instruction_ref: entry.pattern_instruction_ref.clone(),
+                effective_from: entry.effective_from.clone(),
+                effective_until: entry.effective_until.clone(),
+                notes: entry.notes.clone(),
+                elements: entry.elements.clone(),
+                author_user_id: author_user_id.to_owned(),
+            })?;
+            imported += 1;
+        }
+        Ok(imported)
+    }
+
+    /// Exports saved office charge templates as a `gideon-charge-pack/v1` document.
+    pub fn export_charge_template_pack(
+        &self,
+        jurisdiction: Option<&str>,
+        pack_name: &str,
+    ) -> Result<ChargeTemplatePack> {
+        let templates = self.list_charge_templates(jurisdiction)?;
+        let resolved_jurisdiction = optional_text(jurisdiction)
+            .or_else(|| templates.first().map(|t| t.jurisdiction.clone()))
+            .unwrap_or_else(|| "OFFICE".to_owned());
+        let today = self.today()?;
+        Ok(ChargeTemplatePack {
+            schema: CHARGE_TEMPLATE_PACK_SCHEMA.to_owned(),
+            jurisdiction: resolved_jurisdiction,
+            pack_name: pack_name.trim().to_owned(),
+            compiled_on: Some(today),
+            disclaimer: Some(
+                "Verify the statute and pattern jury instruction in effect on the alleged date of offense before filing or trial."
+                    .to_owned(),
+            ),
+            templates: templates
+                .into_iter()
+                .map(|t| ChargeTemplateEntry {
+                    label: t.label,
+                    citation: t.citation,
+                    default_grade: t.default_grade,
+                    pattern_instruction_ref: t.pattern_instruction_ref,
+                    effective_from: t.effective_from,
+                    effective_until: t.effective_until,
+                    notes: t.notes,
+                    elements: t.elements.into_iter().map(|e| e.text).collect(),
+                })
+                .collect(),
+        })
+    }
+
+    // ----- Amsterdam / NLADA procedural stage checklists --------------------
+
+    /// Returns the default Amsterdam *Trial Manual 5* / NLADA procedural stage
+    /// checklist pack. Offices can export, customize, and re-import this JSON pack.
+    #[must_use]
+    pub fn default_amsterdam_checklist_pack() -> ChecklistStagePack {
+        let item = |label: &str, mention: Option<MentionTag>| ChecklistStageItemEntry {
+            label: label.to_owned(),
+            suggested_mention: mention,
+        };
+        ChecklistStagePack {
+            schema: CHECKLIST_PACK_SCHEMA.to_owned(),
+            pack_name: "Amsterdam Trial Manual / NLADA Defense Procedural Stages".to_owned(),
+            stages: vec![
+                ChecklistStageEntry {
+                    stage_key: "initial_interview_bail".to_owned(),
+                    stage_label: "Initial Interview & Bail".to_owned(),
+                    items: vec![
+                        item(
+                            "Confirm interpreter / preferred language needs and communication accommodations",
+                            None,
+                        ),
+                        item(
+                            "Gather bail & pretrial release ties (residence, employment, family, supervision contacts)",
+                            Some(MentionTag::SocialWork),
+                        ),
+                        item(
+                            "Check custody holds, detainers, warrants, and calculate exact booking date for credit",
+                            None,
+                        ),
+                        item(
+                            "Screen immigration status & collateral consequences (Padilla) before any plea discussion",
+                            Some(MentionTag::Immigration),
+                        ),
+                        item(
+                            "Document any arrest injuries, custodial mistreatment, or urgent medical/mental-health needs",
+                            Some(MentionTag::SocialWork),
+                        ),
+                        item(
+                            "Advise client on right to silence, recorded jail calls, and preservation of rights",
+                            None,
+                        ),
+                    ],
+                },
+                ChecklistStageEntry {
+                    stage_key: "investigation_preservation".to_owned(),
+                    stage_label: "Investigation & Preservation".to_owned(),
+                    items: vec![
+                        item(
+                            "Send preservation letters for ephemeral recordings (911/CAD audio, private CCTV, BWC/dashcam)",
+                            Some(MentionTag::Investigator),
+                        ),
+                        item(
+                            "Identify defense/alibi witnesses and assign prompt field interviews",
+                            Some(MentionTag::Investigator),
+                        ),
+                        item(
+                            "Inspect/photograph scene conditions, lighting, sightlines, and physical measurements",
+                            Some(MentionTag::Investigator),
+                        ),
+                        item(
+                            "Request client medical, treatment, or mitigation records where relevant",
+                            Some(MentionTag::SocialWork),
+                        ),
+                    ],
+                },
+                ChecklistStageEntry {
+                    stage_key: "discovery_brady".to_owned(),
+                    stage_label: "Discovery & Brady Inventory".to_owned(),
+                    items: vec![
+                        item(
+                            "Serve formal discovery demand and witness list demand",
+                            None,
+                        ),
+                        item(
+                            "Demand Brady / Giglio material (impeachment, officer discipline, promises to witnesses)",
+                            None,
+                        ),
+                        item(
+                            "Audit received media for missing camera angles, CAD logs, lab notes, or proprietary formats",
+                            Some(MentionTag::Investigator),
+                        ),
+                        item(
+                            "Confirm protective-order / redaction flags before sharing any discovery copy with client",
+                            None,
+                        ),
+                    ],
+                },
+                ChecklistStageEntry {
+                    stage_key: "pretrial_motions".to_owned(),
+                    stage_label: "Pretrial & Suppression Motions".to_owned(),
+                    items: vec![
+                        item(
+                            "Evaluate Fourth Amendment stop, detention duration (Rodriguez), and search/warrant issues",
+                            None,
+                        ),
+                        item(
+                            "Evaluate Fifth/Sixth Amendment statements, Miranda warnings, and invocation of counsel",
+                            None,
+                        ),
+                        item(
+                            "Evaluate eyewitness identification / show-up / photo array reliability",
+                            None,
+                        ),
+                        item(
+                            "Check charging-instrument sufficiency, venue, statute of limitations, and speedy trial dates",
+                            None,
+                        ),
+                        item(
+                            "Flag expert / Daubert / Frye or lab-analyst confrontation demands and notice deadlines",
+                            Some(MentionTag::Supervisor),
+                        ),
+                    ],
+                },
+                ChecklistStageEntry {
+                    stage_key: "plea_collateral".to_owned(),
+                    stage_label: "Plea & Collateral Counseling".to_owned(),
+                    items: vec![
+                        item(
+                            "Communicate every formal prosecution offer promptly and record client decision",
+                            None,
+                        ),
+                        item(
+                            "Verify offense-date statute, sentencing grid, mandatory minimums, and prior-conviction score",
+                            None,
+                        ),
+                        item(
+                            "Confirm immigration, housing, licensing, firearm, and registration consequences",
+                            Some(MentionTag::Immigration),
+                        ),
+                        item(
+                            "Review credit-for-time-served calculation against custody periods before plea/sentencing",
+                            None,
+                        ),
+                    ],
+                },
+                ChecklistStageEntry {
+                    stage_key: "sentencing_post_conviction".to_owned(),
+                    stage_label: "Sentencing & Post-Conviction".to_owned(),
+                    items: vec![
+                        item(
+                            "Prepare mitigation packet, support letters, and alternative-to-incarceration plan",
+                            Some(MentionTag::SocialWork),
+                        ),
+                        item(
+                            "Verify judgment credit days match actual custody periods and check concurrency language",
+                            None,
+                        ),
+                        item(
+                            "Advise client of appellate rights (Roe v. Flores-Ortega) and record election in writing",
+                            None,
+                        ),
+                        item(
+                            "Calendar statutory Notice of Appeal, withdraw-plea, and restitution/review deadlines",
+                            Some(MentionTag::Supervisor),
+                        ),
+                    ],
+                },
+            ],
+        }
+    }
+
+    /// Seeds default Amsterdam/NLADA stage templates if the office has none yet.
+    pub fn seed_default_checklist_templates(&mut self, author_user_id: &str) -> Result<usize> {
+        let count: i64 = self.connection.query_row(
+            "SELECT count(*) FROM checklist_stage_templates",
+            [],
+            |row| row.get(0),
+        )?;
+        if count > 0 {
+            return Ok(0);
+        }
+        let pack = Self::default_amsterdam_checklist_pack();
+        self.import_checklist_template_pack(&pack, author_user_id)
+    }
+
+    /// Imports an office-customized `gideon-checklist-pack/v1` JSON stage pack,
+    /// replacing any stages present in the pack with the pack's ordered items.
+    pub fn import_checklist_template_pack(
+        &mut self,
+        pack: &ChecklistStagePack,
+        author_user_id: &str,
+    ) -> Result<usize> {
+        if pack.schema.trim() != CHECKLIST_PACK_SCHEMA {
+            return Err(Error::InvalidRecord(format!(
+                "unsupported checklist pack schema `{}`; expected `{CHECKLIST_PACK_SCHEMA}`",
+                pack.schema
+            )));
+        }
+        self.require_user(author_user_id)?;
+        let tx = self.connection.transaction()?;
+        let mut inserted = 0usize;
+        for (stage_idx, stage) in pack.stages.iter().enumerate() {
+            let stage_key = require_text(&stage.stage_key, "checklist stage must have a key")?;
+            let stage_label =
+                require_text(&stage.stage_label, "checklist stage must have a label")?;
+            let stage_ordinal = i64::try_from(stage_idx + 1).unwrap_or(i64::MAX);
+            tx.prepare_cached("DELETE FROM checklist_stage_templates WHERE stage_key = ?1")?
+                .execute(params![stage_key])?;
+            for (item_idx, item) in stage.items.iter().enumerate() {
+                let label = require_text(&item.label, "checklist item must have a label")?;
+                let id = Uuid::now_v7().to_string();
+                let item_ordinal = i64::try_from(item_idx + 1).unwrap_or(i64::MAX);
+                tx.prepare_cached(
+                    "INSERT INTO checklist_stage_templates
+                       (id, stage_key, stage_label, stage_ordinal, item_ordinal,
+                        label, suggested_mention, author_user_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                )?
+                .execute(params![
+                    id,
+                    stage_key,
+                    stage_label,
+                    stage_ordinal,
+                    item_ordinal,
+                    label,
+                    item.suggested_mention.map(MentionTag::as_str),
+                    author_user_id,
+                ])?;
+                inserted += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(inserted)
+    }
+
+    /// Exports the office's procedural checklist stages as a shareable JSON pack.
+    pub fn export_checklist_template_pack(&self, pack_name: &str) -> Result<ChecklistStagePack> {
+        let stages = self.list_checklist_templates()?;
+        Ok(ChecklistStagePack {
+            schema: CHECKLIST_PACK_SCHEMA.to_owned(),
+            pack_name: pack_name.trim().to_owned(),
+            stages: stages
+                .into_iter()
+                .map(|stage| ChecklistStageEntry {
+                    stage_key: stage.stage_key,
+                    stage_label: stage.stage_label,
+                    items: stage
+                        .items
+                        .into_iter()
+                        .map(|item| ChecklistStageItemEntry {
+                            label: item.label,
+                            suggested_mention: item
+                                .suggested_mention
+                                .as_deref()
+                                .and_then(MentionTag::from_db),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        })
+    }
+
+    /// Lists all configured procedural checklist stage templates in order.
+    pub fn list_checklist_templates(&self) -> Result<Vec<ChecklistStageTemplateView>> {
+        let rows = self.collect(
+            "SELECT id, stage_key, stage_label, stage_ordinal, item_ordinal,
+                    label, suggested_mention
+             FROM checklist_stage_templates
+             ORDER BY stage_ordinal ASC, item_ordinal ASC",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)? as u32,
+                    row.get::<_, i64>(4)? as u32,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                ))
+            },
+        )?;
+        let mut stages: Vec<ChecklistStageTemplateView> = Vec::new();
+        for (id, stage_key, stage_label, stage_ordinal, item_ordinal, label, suggested_mention) in
+            rows
+        {
+            if let Some(current) = stages.last_mut().filter(|s| s.stage_key == stage_key) {
+                current.items.push(ChecklistStageItemTemplateRow {
+                    id,
+                    item_ordinal,
+                    label,
+                    suggested_mention,
+                });
+            } else {
+                stages.push(ChecklistStageTemplateView {
+                    stage_key,
+                    stage_label,
+                    stage_ordinal,
+                    items: vec![ChecklistStageItemTemplateRow {
+                        id,
+                        item_ordinal,
+                        label,
+                        suggested_mention,
+                    }],
+                });
+            }
+        }
+        Ok(stages)
+    }
+
+    /// Applies one procedural checklist stage template to a matter (opt-in,
+    /// idempotent per `(matter_id, stage_key, label)` so re-applying never duplicates rows).
+    pub fn apply_checklist_stage_to_matter(
+        &mut self,
+        matter_id: &str,
+        stage_key: &str,
+        actor_user_id: &str,
+    ) -> Result<usize> {
+        self.matter_client(matter_id)?;
+        self.require_user(actor_user_id)?;
+        let today = self.today()?;
+        let templates = self.collect(
+            "SELECT stage_label, item_ordinal, label, suggested_mention
+             FROM checklist_stage_templates
+             WHERE stage_key = ?1
+             ORDER BY item_ordinal ASC",
+            params![stage_key],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )?;
+        if templates.is_empty() {
+            return Err(Error::NotFound {
+                kind: "checklist_stage_template",
+                id: stage_key.to_owned(),
+            });
+        }
+        let tx = self.connection.transaction()?;
+        let mut added = 0usize;
+        for (stage_label, ordinal, label, suggested_mention) in templates {
+            let exists = tx
+                .prepare_cached(
+                    "SELECT 1 FROM matter_checklist_items
+                     WHERE matter_id = ?1 AND stage_key = ?2 AND label = ?3 LIMIT 1",
+                )?
+                .query_row(params![matter_id, stage_key, label], |_| Ok(()))
+                .optional()?
+                .is_some();
+            if exists {
+                continue;
+            }
+            let id = Uuid::now_v7().to_string();
+            tx.prepare_cached(
+                "INSERT INTO matter_checklist_items
+                   (id, matter_id, stage_key, stage_label, ordinal, label,
+                    status, note, suggested_mention, actor_user_id, updated_on)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', NULL, ?7, ?8, ?9)",
+            )?
+            .execute(params![
+                id,
+                matter_id,
+                stage_key,
+                stage_label,
+                ordinal,
+                label,
+                suggested_mention,
+                actor_user_id,
+                today,
+            ])?;
+            added += 1;
+        }
+        tx.commit()?;
+        Ok(added)
+    }
+
+    /// Adds a single custom procedural checklist item to a matter.
+    pub fn add_checklist_item(&self, proposal: &ProposedChecklistItem) -> Result<String> {
+        self.matter_client(&proposal.matter_id)?;
+        self.require_user(&proposal.actor_user_id)?;
+        let stage_key = require_text(&proposal.stage_key, "checklist item needs a stage key")?;
+        let stage_label =
+            require_text(&proposal.stage_label, "checklist item needs a stage label")?;
+        let label = require_text(&proposal.label, "checklist item must say what to check")?;
+        let updated_on = match optional_text(proposal.updated_on.as_deref()) {
+            Some(date) => CivilDate::require(&date)?.to_text(),
+            None => self.today()?,
+        };
+        let next_ordinal: i64 = self.connection.query_row(
+            "SELECT COALESCE(MAX(ordinal), 0) + 1 FROM matter_checklist_items
+             WHERE matter_id = ?1 AND stage_key = ?2",
+            params![proposal.matter_id, stage_key],
+            |row| row.get(0),
+        )?;
+        let id = Uuid::now_v7().to_string();
+        self.connection
+            .prepare_cached(
+                "INSERT INTO matter_checklist_items
+                   (id, matter_id, stage_key, stage_label, ordinal, label,
+                    status, note, suggested_mention, actor_user_id, updated_on)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            )?
+            .execute(params![
+                id,
+                proposal.matter_id,
+                stage_key,
+                stage_label,
+                next_ordinal,
+                label,
+                proposal.status.as_str(),
+                optional_text(proposal.note.as_deref()),
+                proposal.suggested_mention.map(MentionTag::as_str),
+                proposal.actor_user_id,
+                updated_on,
+            ])?;
+        Ok(id)
+    }
+
+    /// Updates a procedural checklist item's status (`open`, `done`, `not_applicable`)
+    /// and optional short procedural note, recording who updated it and when.
+    pub fn set_checklist_item_status(
+        &self,
+        item_id: &str,
+        status: ChecklistItemStatus,
+        note: Option<&str>,
+        actor_user_id: &str,
+    ) -> Result<()> {
+        self.require_user(actor_user_id)?;
+        let today = self.today()?;
+        let updated = self
+            .connection
+            .prepare_cached(
+                "UPDATE matter_checklist_items
+                    SET status = ?2,
+                        note = COALESCE(?3, note),
+                        actor_user_id = ?4,
+                        updated_on = ?5
+                  WHERE id = ?1",
+            )?
+            .execute(params![
+                item_id,
+                status.as_str(),
+                optional_text(note),
+                actor_user_id,
+                today,
+            ])?;
+        if updated == 0 {
+            return Err(Error::NotFound {
+                kind: "matter_checklist_item",
+                id: item_id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Returns all procedural checklist items attached to a matter, ordered by
+    /// stage template order and item ordinal. Reports raw statuses only — never
+    /// computes completion scores or percentages.
+    pub fn matter_checklist(&self, matter_id: &str) -> Result<Vec<MatterChecklistItemRow>> {
+        self.matter_client(matter_id)?;
+        self.collect(
+            "SELECT i.id, i.matter_id, i.stage_key, i.stage_label, i.ordinal,
+                    i.label, i.status, i.note, i.suggested_mention,
+                    u.display_name, i.updated_on
+             FROM matter_checklist_items i
+             JOIN users u ON u.id = i.actor_user_id
+             LEFT JOIN (
+                 SELECT stage_key, MIN(stage_ordinal) AS ord
+                 FROM checklist_stage_templates
+                 GROUP BY stage_key
+             ) t ON t.stage_key = i.stage_key
+             WHERE i.matter_id = ?1
+             ORDER BY COALESCE(t.ord, 9999) ASC, i.stage_key ASC, i.ordinal ASC, i.id ASC",
+            params![matter_id],
+            |row| {
+                Ok(MatterChecklistItemRow {
+                    id: row.get(0)?,
+                    matter_id: row.get(1)?,
+                    stage_key: row.get(2)?,
+                    stage_label: row.get(3)?,
+                    ordinal: row.get::<_, i64>(4)? as u32,
+                    label: row.get(5)?,
+                    status: row.get(6)?,
+                    note: row.get(7)?,
+                    suggested_mention: row.get(8)?,
+                    updated_by: row.get(9)?,
+                    updated_on: row.get(10)?,
+                })
+            },
+        )
+    }
+
+    // ----- holistic `@mention` triage queue ---------------------------------
+
+    /// Returns current (non-superseded) office notes carrying role `@mentions`
+    /// (`@investigator`, `@socialwork`, `@immigration`, `@supervisor`),
+    /// optionally filtered to one role tag and/or active matters.
+    pub fn open_mention_triage(
+        &self,
+        tag: Option<MentionTag>,
+        active_matters_only: bool,
+    ) -> Result<Vec<MentionTriageRow>> {
+        let tag_filter = tag.map(MentionTag::as_str);
+        self.collect(
+            "SELECT n.id,
+                    nm.tag,
+                    CASE
+                        WHEN n.matter_id IS NOT NULL THEN 'matter'
+                        WHEN n.appearance_id IS NOT NULL THEN 'appearance'
+                        ELSE 'client'
+                    END AS scope,
+                    COALESCE(c_direct.id, c_matter.id, c_app.id) AS client_id,
+                    COALESCE(c_direct.display_name, c_matter.display_name, c_app.display_name) AS client_name,
+                    m.id,
+                    m.caption,
+                    m.court_number,
+                    m.status,
+                    n.appearance_id,
+                    COALESCE(n.occurred_on, substr(n.created_at, 1, 10)) AS eff_date,
+                    n.body,
+                    u.display_name
+             FROM note_mentions nm
+             JOIN notes n ON n.id = nm.note_id
+             JOIN users u ON u.id = n.author_user_id
+             LEFT JOIN clients c_direct ON c_direct.id = n.client_id
+             LEFT JOIN matters m ON m.id = n.matter_id
+             LEFT JOIN clients c_matter ON c_matter.id = m.client_id
+             LEFT JOIN appearances a ON a.id = n.appearance_id
+             LEFT JOIN clients c_app ON c_app.id = a.client_id
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM notes newer WHERE newer.supersedes_note_id = n.id
+             )
+               AND (?1 IS NULL OR nm.tag = ?1)
+               AND (?2 = 0 OR m.id IS NULL OR m.status IN ('open', 'pending_appointment', 'diversion_supervision', 'post_conviction', 'on_appeal'))
+             ORDER BY eff_date DESC, n.created_at DESC, nm.tag ASC",
+            params![tag_filter, i64::from(active_matters_only)],
+            |row| {
+                Ok(MentionTriageRow {
+                    note_id: row.get(0)?,
+                    tag: row.get(1)?,
+                    scope: row.get(2)?,
+                    client_id: row.get(3)?,
+                    client_name: row.get(4)?,
+                    matter_id: row.get(5)?,
+                    matter_caption: row.get(6)?,
+                    court_number: row.get(7)?,
+                    matter_status: row.get(8)?,
+                    appearance_id: row.get(9)?,
+                    date: row.get(10)?,
+                    body: row.get(11)?,
+                    author: row.get(12)?,
+                })
+            },
+        )
+    }
+
     // ----- shared read plumbing --------------------------------------------
 
     fn collect<T, P, F>(&self, sql: &str, parameters: P, map: F) -> Result<Vec<T>>
@@ -2366,6 +3845,13 @@ fn optional_language(value: Option<&str>) -> Result<Option<String>> {
         }
         _ => Ok(None),
     }
+}
+
+fn optional_text(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(ToOwned::to_owned)
 }
 
 fn optional_date(value: Option<&str>) -> Result<Option<String>> {
@@ -2984,10 +4470,25 @@ mod schema {
                      DROP INDEX idx_notes_kind;
                      DROP TRIGGER matters_disposed_on_shape_on_insert;
                      DROP TRIGGER matters_disposed_on_shape_on_update;
+                     DROP TRIGGER search_documents_from_matter_insert;
                      DROP TRIGGER search_documents_from_matter_update;
+                     DROP TRIGGER search_documents_from_matter_delete;
+                     DROP TRIGGER search_documents_from_judgment_insert;
+                     DROP TRIGGER search_documents_from_client_insert;
                      DROP TRIGGER search_documents_from_client_update;
+                     DROP TRIGGER search_documents_from_client_rename;
+                     DROP TRIGGER search_documents_from_client_delete;
                      DROP TRIGGER search_documents_from_alert_insert;
                      DROP TRIGGER search_documents_from_alert_update;
+                     DROP VIEW IF EXISTS current_judgments;
+                     DROP TRIGGER IF EXISTS matter_links_record_transmitted_insert;
+                     DROP TRIGGER IF EXISTS matter_links_record_transmitted_update;
+                     DROP TABLE IF EXISTS matter_checklist_items;
+                     DROP TABLE IF EXISTS checklist_stage_templates;
+                     DROP TABLE IF EXISTS charge_template_elements;
+                     DROP TABLE IF EXISTS charge_templates;
+                     DROP TABLE IF EXISTS count_dispositions;
+                     DROP TABLE IF EXISTS judgments;
                      DROP TABLE client_alerts;
                      DROP TABLE custody_periods;
                      DROP TABLE matter_citations;

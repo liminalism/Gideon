@@ -499,6 +499,51 @@ impl OfficeFixture {
             author_user_id: paralegal.clone(),
         })?;
 
+        // Demo-only sample charge templates and default Amsterdam procedural
+        // checklist stages (real offices start with an empty charge template library).
+        let _ = store.seed_default_checklist_templates(&defender)?;
+        let _ = store.save_charge_template(&crate::ProposedChargeTemplate {
+            id: Some("tpl-demo-dui".to_owned()),
+            jurisdiction: "DEMO".to_owned(),
+            label: "Driving Under the Influence (DUI)".to_owned(),
+            citation: Some("RCW 46.61.502".to_owned()),
+            default_grade: Some("Gross Misdemeanor".to_owned()),
+            pattern_instruction_ref: Some("WPIC 92.02".to_owned()),
+            effective_from: Some("2024-07-01".to_owned()),
+            effective_until: None,
+            notes: Some(
+                "Sample demo template. Always verify statute and pattern instruction effective on offense date."
+                    .to_owned(),
+            ),
+            elements: vec![
+                "On or about the alleged date, the client drove a motor vehicle;".to_owned(),
+                "The driving occurred within the charging jurisdiction; and".to_owned(),
+                "At the time of driving, the client was under the influence of intoxicating liquor or drugs, or had an alcohol concentration of 0.08 or higher within two hours."
+                    .to_owned(),
+            ],
+            author_user_id: defender.clone(),
+        })?;
+        let _ = store.save_charge_template(&crate::ProposedChargeTemplate {
+            id: Some("tpl-demo-hit-run".to_owned()),
+            jurisdiction: "DEMO".to_owned(),
+            label: "Hit and Run — Attended Vehicle".to_owned(),
+            citation: Some("RCW 46.52.020(5)".to_owned()),
+            default_grade: Some("Gross Misdemeanor".to_owned()),
+            pattern_instruction_ref: Some("WPIC 97.02".to_owned()),
+            effective_from: None,
+            effective_until: None,
+            notes: Some("Compare lesser unattended vehicle offense.".to_owned()),
+            elements: vec![
+                "The client drove a vehicle in the charging jurisdiction;".to_owned(),
+                "The vehicle was involved in an accident resulting in damage to an attended vehicle;"
+                    .to_owned(),
+                "The client knew they had been involved in an accident; and".to_owned(),
+                "The client failed to immediately stop and fulfill statutory notice/assistance duties."
+                    .to_owned(),
+            ],
+            author_user_id: defender.clone(),
+        })?;
+
         Ok(rivera.id)
     }
 }

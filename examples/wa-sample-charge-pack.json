@@ -1,0 +1,38 @@
+{
+  "schema": "gideon-charge-pack/v1",
+  "jurisdiction": "WA",
+  "pack_name": "Washington Sample Pattern Jury Instruction Offenses (WPIC)",
+  "compiled_on": "2026-12-02",
+  "disclaimer": "Sample office charge template pack. Always verify the statute and pattern jury instruction in effect on the alleged date of offense before filing or trial.",
+  "templates": [
+    {
+      "label": "Driving Under the Influence (DUI)",
+      "citation": "RCW 46.61.502",
+      "default_grade": "Gross Misdemeanor",
+      "pattern_instruction_ref": "WPIC 92.02",
+      "effective_from": "2024-07-01",
+      "effective_until": null,
+      "notes": "Verify prior-offense mandatory minimum grid and implied-consent breath/blood warnings.",
+      "elements": [
+        "On or about the alleged date, the client drove a motor vehicle;",
+        "The driving occurred within the State of Washington; and",
+        "At the time of driving, the client had an alcohol concentration of 0.08 or higher within two hours after driving as shown by an accurate breath/blood analysis, OR was under the influence of or affected by intoxicating liquor, cannabis, or any drug."
+      ]
+    },
+    {
+      "label": "Hit and Run — Attended Vehicle",
+      "citation": "RCW 46.52.020(5)",
+      "default_grade": "Gross Misdemeanor",
+      "pattern_instruction_ref": "WPIC 97.02",
+      "effective_from": null,
+      "effective_until": null,
+      "notes": "Compare lesser unattended vehicle offense (RCW 46.52.010, Simple Misdemeanor).",
+      "elements": [
+        "The client drove a vehicle in the State of Washington;",
+        "The vehicle was involved in an accident resulting in damage to a vehicle driven or attended by another person;",
+        "The client knew that they had been involved in an accident; and",
+        "The client failed to immediately stop at the scene (or as close thereto as possible) and fulfill the statutory duty to provide name, address, insurance, and render reasonable assistance."
+      ]
+    }
+  ]
+}

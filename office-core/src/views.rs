@@ -272,6 +272,10 @@ pub struct MatterProfile {
     pub deadlines: Vec<DeadlineRow>,
     /// Notes on the matter, current versions only, newest first.
     pub notes: Vec<NoteEntry>,
+    /// Current structured judgment (count dispositions, sentence, appeal advice), if recorded.
+    pub current_judgment: Option<JudgmentView>,
+    /// Explicit arithmetic comparison of actual custody periods vs. judgment credit granted.
+    pub credit_comparison: CustodyCreditComparison,
     /// Who opened it.
     pub opened_by: String,
 }
@@ -298,8 +302,13 @@ pub struct MatterLinkRow {
     pub caption: String,
     /// The court's own number for it.
     pub court_number: Option<String>,
-    /// `related`, `consolidated`, `probation_violation`, `companion`, or `refiled`.
+    /// `related`, `consolidated`, `probation_violation`, `companion`, `refiled`,
+    /// `appeal_of`, `remanded_from`, or `post_conviction_of`.
     pub relation: String,
+    /// Appellate or post-conviction court docket number, when recorded.
+    pub appellate_court_number: Option<String>,
+    /// Date the trial record was transmitted (`YYYY-MM-DD`), when recorded.
+    pub record_transmitted_on: Option<String>,
 }
 
 /// A setting reduced to the line a list shows.
@@ -461,6 +470,236 @@ pub struct LogEntry {
     pub setting_id: Option<String>,
     /// The note behind a written line; absent on a derived one.
     pub note: Option<NoteEntry>,
+}
+
+/// One count's disposition inside a structured judgment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CountDispositionRow {
+    /// Row identifier.
+    pub id: String,
+    /// 1-based count ordinal.
+    pub count_ordinal: u32,
+    /// Count label.
+    pub count_label: String,
+    /// Original charged statute citation.
+    pub original_statute: Option<String>,
+    /// Original offense grade.
+    pub original_grade: Option<String>,
+    /// Amended statute citation.
+    pub amended_statute: Option<String>,
+    /// Amended offense grade.
+    pub amended_grade: Option<String>,
+    /// Stable database manner string (`plea_guilty`, `nolle_pros`, etc.).
+    pub manner: String,
+    /// Sentence or restitution terms specific to this count.
+    pub sentence_terms: Option<String>,
+    /// Free-text notes.
+    pub notes: Option<String>,
+    /// Optional bare link to `charges.id` in `evidence.sqlite`.
+    pub evidence_charge_id: Option<String>,
+}
+
+/// Current or historical structured judgment on a matter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct JudgmentView {
+    /// Judgment identifier (changes on each amended version).
+    pub id: String,
+    /// Matter identifier.
+    pub matter_id: String,
+    /// Date entered, `YYYY-MM-DD`.
+    pub entered_on: String,
+    /// Plain-language summary.
+    pub summary: Option<String>,
+    /// Imposed incarceration term.
+    pub incarceration_imposed: Option<String>,
+    /// Suspended incarceration term.
+    pub incarceration_suspended: Option<String>,
+    /// `not_applicable`, `concurrent`, `consecutive`, or `mixed`.
+    pub sentence_concurrency: String,
+    /// Related matter this sentence runs with, when recorded.
+    pub concurrent_with_matter_id: Option<String>,
+    /// Days of jail credit granted on the judgment.
+    pub credit_granted_days: Option<u32>,
+    /// Supervision/probation term.
+    pub supervision_term: Option<String>,
+    /// Supervision end date, `YYYY-MM-DD`.
+    pub supervision_ends_on: Option<String>,
+    /// Fines and court costs.
+    pub fines_and_costs: Option<String>,
+    /// Restitution ordered.
+    pub restitution: Option<String>,
+    /// Deferred/diversion review date, `YYYY-MM-DD`.
+    pub diversion_review_on: Option<String>,
+    /// Collateral terms.
+    pub collateral_terms: Option<String>,
+    /// Date counsel advised client of appeal rights, `YYYY-MM-DD`.
+    pub appeal_rights_advised_on: Option<String>,
+    /// `requested_appeal`, `declined_in_writing`, or `undecided`.
+    pub appeal_client_election: Option<String>,
+    /// Appeal-rights consultation notes.
+    pub appeal_advice_notes: Option<String>,
+    /// Revision number counting from one.
+    pub version: u32,
+    /// Prior judgment replaced by this version, if amended.
+    pub supersedes_judgment_id: Option<String>,
+    /// Author who recorded this version.
+    pub author: String,
+    /// UTC timestamp when recorded.
+    pub created_at: String,
+    /// Count-by-count breakdown, ordered by `count_ordinal`.
+    pub counts: Vec<CountDispositionRow>,
+}
+
+/// Pure arithmetic comparison between actual custody periods and credit granted on a judgment.
+///
+/// Upholds Rule 47: `actual_days_recorded` counts only recorded actual custody
+/// days (never earned or good-time credit), and `delta_days` is simply
+/// `judgment_credit_days - actual_days_recorded` so discrepancies jump out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct CustodyCreditComparison {
+    /// Sum of recorded `custody_periods` days (`None` when no periods recorded).
+    pub actual_days_recorded: Option<u32>,
+    /// Credit days stated on the current judgment (`None` when not recorded).
+    pub judgment_credit_days: Option<u32>,
+    /// `judgment_credit_days - actual_days_recorded` when both are present.
+    pub delta_days: Option<i64>,
+}
+
+/// Summary returned by [`crate::OfficeStore::resolve_matter`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResolutionResult {
+    /// Matter identifier.
+    pub matter_id: String,
+    /// Identifier of the newly recorded judgment, if one was supplied.
+    pub judgment_id: Option<String>,
+    /// Whether an open custody period was closed.
+    pub closed_custody_period: bool,
+    /// Count of future single-matter appearances cancelled.
+    pub cancelled_appearances: u32,
+    /// Count of future multi-matter appearances from which this matter was unlinked.
+    pub unlinked_appearances: u32,
+    /// Identifiers of recorded post-judgment deadlines.
+    pub deadline_ids: Vec<String>,
+}
+
+/// One saved office charge template and its ordered pattern-instruction elements.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChargeTemplateView {
+    /// Template identifier.
+    pub id: String,
+    /// Jurisdiction code (for example `"WA"` or `"US"`).
+    pub jurisdiction: String,
+    /// Offense label.
+    pub label: String,
+    /// Statutory citation.
+    pub citation: Option<String>,
+    /// Default offense grade.
+    pub default_grade: Option<String>,
+    /// Pattern criminal jury instruction reference.
+    pub pattern_instruction_ref: Option<String>,
+    /// Optional effective start date (`YYYY-MM-DD`).
+    pub effective_from: Option<String>,
+    /// Optional effective end date (`YYYY-MM-DD`).
+    pub effective_until: Option<String>,
+    /// Practice notes.
+    pub notes: Option<String>,
+    /// Ordered elements.
+    pub elements: Vec<ChargeTemplateElementRow>,
+    /// Who saved the template.
+    pub author: String,
+}
+
+/// One element line inside a [`ChargeTemplateView`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChargeTemplateElementRow {
+    /// 1-based ordinal.
+    pub ordinal: u32,
+    /// Element wording.
+    pub text: String,
+}
+
+/// One reusable procedural checklist stage template.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChecklistStageTemplateView {
+    /// Stable stage key.
+    pub stage_key: String,
+    /// Stage display heading.
+    pub stage_label: String,
+    /// Ordered stage position.
+    pub stage_ordinal: u32,
+    /// Ordered procedural reminder items.
+    pub items: Vec<ChecklistStageItemTemplateRow>,
+}
+
+/// One item inside a [`ChecklistStageTemplateView`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChecklistStageItemTemplateRow {
+    /// Template row identifier.
+    pub id: String,
+    /// 1-based item ordinal within the stage.
+    pub item_ordinal: u32,
+    /// Procedural item label.
+    pub label: String,
+    /// Optional suggested holistic `@mention` tag.
+    pub suggested_mention: Option<String>,
+}
+
+/// One non-blocking procedural checklist item recorded on a matter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MatterChecklistItemRow {
+    /// Checklist item identifier.
+    pub id: String,
+    /// Owning matter identifier.
+    pub matter_id: String,
+    /// Stage key.
+    pub stage_key: String,
+    /// Stage heading.
+    pub stage_label: String,
+    /// 1-based ordinal within the stage.
+    pub ordinal: u32,
+    /// Procedural label.
+    pub label: String,
+    /// `open`, `done`, or `not_applicable`.
+    pub status: String,
+    /// Optional short procedural note.
+    pub note: Option<String>,
+    /// Optional suggested holistic `@mention` tag.
+    pub suggested_mention: Option<String>,
+    /// Display name of the user who last updated this item.
+    pub updated_by: String,
+    /// Local date (`YYYY-MM-DD`) last updated.
+    pub updated_on: String,
+}
+
+/// One current office note carrying a holistic role `@mention`, for cross-office triage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MentionTriageRow {
+    /// Current note identifier.
+    pub note_id: String,
+    /// Mention tag (`investigator`, `socialwork`, `immigration`, or `supervisor`).
+    pub tag: String,
+    /// Note scope (`client`, `matter`, or `appearance`).
+    pub scope: String,
+    /// Client identifier when resolvable.
+    pub client_id: String,
+    /// Client display name.
+    pub client_name: String,
+    /// Matter identifier when scoped to a matter.
+    pub matter_id: Option<String>,
+    /// Matter caption when scoped to a matter.
+    pub matter_caption: Option<String>,
+    /// Matter court number when scoped to a matter.
+    pub court_number: Option<String>,
+    /// Matter status when scoped to a matter.
+    pub matter_status: Option<String>,
+    /// Appearance identifier when scoped to an appearance.
+    pub appearance_id: Option<String>,
+    /// Effective date (`occurred_on` or note creation date).
+    pub date: String,
+    /// Note body containing the `@mention`.
+    pub body: String,
+    /// Author display name.
+    pub author: String,
 }
 
 impl MatterProfile {

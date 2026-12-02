@@ -11,10 +11,16 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MatterStatus {
-    /// Actively being worked.
+    /// Actively being worked on the trial docket.
     Open,
     /// Awaiting formal appointment or conflict clearance.
     PendingAppointment,
+    /// In active diversion, deferred prosecution, or probation compliance.
+    DiversionSupervision,
+    /// Post-conviction proceedings (motions, resentencing, collateral review).
+    PostConviction,
+    /// Pending direct appeal.
+    OnAppeal,
     /// Disposed; kept for the record rather than deleted.
     Closed,
     /// Moved to another office or another defender.
@@ -25,9 +31,12 @@ pub enum MatterStatus {
 
 impl MatterStatus {
     /// Every status, for a chooser.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::Open,
         Self::PendingAppointment,
+        Self::DiversionSupervision,
+        Self::PostConviction,
+        Self::OnAppeal,
         Self::Closed,
         Self::Transferred,
         Self::Withdrawn,
@@ -38,6 +47,9 @@ impl MatterStatus {
         match self {
             Self::Open => "open",
             Self::PendingAppointment => "pending_appointment",
+            Self::DiversionSupervision => "diversion_supervision",
+            Self::PostConviction => "post_conviction",
+            Self::OnAppeal => "on_appeal",
             Self::Closed => "closed",
             Self::Transferred => "transferred",
             Self::Withdrawn => "withdrawn",
@@ -49,6 +61,9 @@ impl MatterStatus {
         match value {
             "open" => Some(Self::Open),
             "pending_appointment" => Some(Self::PendingAppointment),
+            "diversion_supervision" => Some(Self::DiversionSupervision),
+            "post_conviction" => Some(Self::PostConviction),
+            "on_appeal" => Some(Self::OnAppeal),
             "closed" => Some(Self::Closed),
             "transferred" => Some(Self::Transferred),
             "withdrawn" => Some(Self::Withdrawn),
@@ -56,9 +71,31 @@ impl MatterStatus {
         }
     }
 
-    /// Returns whether a matter in this state still belongs on a working docket.
+    /// Human-readable label for UI and exports.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Open => "Open",
+            Self::PendingAppointment => "Pending Appointment",
+            Self::DiversionSupervision => "Diversion / Supervision",
+            Self::PostConviction => "Post-Conviction",
+            Self::OnAppeal => "On Appeal",
+            Self::Closed => "Closed",
+            Self::Transferred => "Transferred",
+            Self::Withdrawn => "Withdrawn",
+        }
+    }
+
+    /// Returns whether a matter in this state still belongs on an active trial docket.
     pub const fn is_active(self) -> bool {
         matches!(self, Self::Open | Self::PendingAppointment)
+    }
+
+    /// Returns whether a matter is in a post-disposition posture rather than open trial or closed.
+    pub const fn is_post_disposition(self) -> bool {
+        matches!(
+            self,
+            Self::DiversionSupervision | Self::PostConviction | Self::OnAppeal
+        )
     }
 }
 
@@ -723,6 +760,309 @@ impl MatterField {
             Self::OfferSummary => "Offer terms",
             Self::Disposition => "Disposition",
             Self::DisposedOn => "Disposed on",
+        }
+    }
+}
+
+/// How two matters of the same client are tied together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatterLinkRelation {
+    /// Generally related cases.
+    Related,
+    /// Consolidated for hearing or trial.
+    Consolidated,
+    /// Probation or supervision violation tied to an underlying conviction.
+    ProbationViolation,
+    /// Companion case arising from the same incident or term.
+    Companion,
+    /// Refiled after dismissal or nolle pros.
+    Refiled,
+    /// Direct appeal arising from the target trial matter.
+    AppealOf,
+    /// Remanded back to the trial court from the target appellate matter.
+    RemandedFrom,
+    /// Post-conviction / collateral proceeding arising from the target trial matter.
+    PostConvictionOf,
+}
+
+impl MatterLinkRelation {
+    /// Every relation, for a chooser.
+    pub const ALL: [Self; 8] = [
+        Self::Related,
+        Self::Consolidated,
+        Self::ProbationViolation,
+        Self::Companion,
+        Self::Refiled,
+        Self::AppealOf,
+        Self::RemandedFrom,
+        Self::PostConvictionOf,
+    ];
+
+    /// Returns the stable database representation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Related => "related",
+            Self::Consolidated => "consolidated",
+            Self::ProbationViolation => "probation_violation",
+            Self::Companion => "companion",
+            Self::Refiled => "refiled",
+            Self::AppealOf => "appeal_of",
+            Self::RemandedFrom => "remanded_from",
+            Self::PostConvictionOf => "post_conviction_of",
+        }
+    }
+
+    /// Parses the stable database representation.
+    pub fn from_db(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|item| item.as_str() == value)
+    }
+
+    /// Human-readable label for UI and exports.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Related => "Related",
+            Self::Consolidated => "Consolidated",
+            Self::ProbationViolation => "Probation Violation",
+            Self::Companion => "Companion",
+            Self::Refiled => "Refiled",
+            Self::AppealOf => "Appeal Of",
+            Self::RemandedFrom => "Remanded From",
+            Self::PostConvictionOf => "Post-Conviction Of",
+        }
+    }
+}
+
+/// How an individual count in a charging instrument resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CountDispositionManner {
+    /// Dismissed prior to trial (motion, court order, or defect).
+    DismissedPreTrial,
+    /// Nolle prosequi / dismissed by prosecutor (including plea-agreement dismissal).
+    NollePros,
+    /// Placed on diversion or deferred adjudication/prosecution.
+    DiversionDeferred,
+    /// Guilty plea (as charged or amended).
+    PleaGuilty,
+    /// Nolo contendere / no contest plea.
+    PleaNoContest,
+    /// Alford plea (maintaining innocence while acknowledging sufficient evidence).
+    AlfordPlea,
+    /// Acquitted after a bench trial.
+    BenchAcquittal,
+    /// Convicted after a bench trial.
+    BenchConviction,
+    /// Acquitted by jury verdict.
+    JuryAcquittal,
+    /// Convicted by jury verdict.
+    JuryConviction,
+    /// Declared a mistrial.
+    Mistrial,
+}
+
+impl CountDispositionManner {
+    /// Every count disposition manner, for a chooser.
+    pub const ALL: [Self; 11] = [
+        Self::DismissedPreTrial,
+        Self::NollePros,
+        Self::DiversionDeferred,
+        Self::PleaGuilty,
+        Self::PleaNoContest,
+        Self::AlfordPlea,
+        Self::BenchAcquittal,
+        Self::BenchConviction,
+        Self::JuryAcquittal,
+        Self::JuryConviction,
+        Self::Mistrial,
+    ];
+
+    /// Returns the stable database representation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DismissedPreTrial => "dismissed_pre_trial",
+            Self::NollePros => "nolle_pros",
+            Self::DiversionDeferred => "diversion_deferred",
+            Self::PleaGuilty => "plea_guilty",
+            Self::PleaNoContest => "plea_no_contest",
+            Self::AlfordPlea => "alford_plea",
+            Self::BenchAcquittal => "bench_acquittal",
+            Self::BenchConviction => "bench_conviction",
+            Self::JuryAcquittal => "jury_acquittal",
+            Self::JuryConviction => "jury_conviction",
+            Self::Mistrial => "mistrial",
+        }
+    }
+
+    /// Parses the stable database representation.
+    pub fn from_db(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|item| item.as_str() == value)
+    }
+
+    /// Human-readable label for UI and exports.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::DismissedPreTrial => "Dismissed (Pre-Trial)",
+            Self::NollePros => "Nolle Pros / Dismissed",
+            Self::DiversionDeferred => "Diversion / Deferred",
+            Self::PleaGuilty => "Guilty Plea",
+            Self::PleaNoContest => "No Contest Plea",
+            Self::AlfordPlea => "Alford Plea",
+            Self::BenchAcquittal => "Bench Acquittal",
+            Self::BenchConviction => "Bench Conviction",
+            Self::JuryAcquittal => "Jury Acquittal",
+            Self::JuryConviction => "Jury Conviction",
+            Self::Mistrial => "Mistrial",
+        }
+    }
+
+    /// Returns whether this manner results in a conviction triggering appeal/post-trial advice.
+    pub const fn is_conviction(self) -> bool {
+        matches!(
+            self,
+            Self::PleaGuilty
+                | Self::PleaNoContest
+                | Self::AlfordPlea
+                | Self::BenchConviction
+                | Self::JuryConviction
+        )
+    }
+}
+
+/// How a sentence runs relative to other sentences or matters.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SentenceConcurrency {
+    /// Not applicable (single count/matter or non-custodial disposition).
+    #[default]
+    NotApplicable,
+    /// Runs at the same time as another count or matter.
+    Concurrent,
+    /// Runs back-to-back after another count or matter.
+    Consecutive,
+    /// Some counts concurrent, others consecutive (see count terms).
+    Mixed,
+}
+
+impl SentenceConcurrency {
+    /// Every concurrency option, for a chooser.
+    pub const ALL: [Self; 4] = [
+        Self::NotApplicable,
+        Self::Concurrent,
+        Self::Consecutive,
+        Self::Mixed,
+    ];
+
+    /// Returns the stable database representation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotApplicable => "not_applicable",
+            Self::Concurrent => "concurrent",
+            Self::Consecutive => "consecutive",
+            Self::Mixed => "mixed",
+        }
+    }
+
+    /// Parses the stable database representation.
+    pub fn from_db(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|item| item.as_str() == value)
+    }
+
+    /// Human-readable label for UI and exports.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NotApplicable => "N/A",
+            Self::Concurrent => "Concurrent",
+            Self::Consecutive => "Consecutive",
+            Self::Mixed => "Mixed",
+        }
+    }
+}
+
+/// Client's recorded decision after consultation on appellate rights (*Roe v. Flores-Ortega*).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppealClientElection {
+    /// Client directed counsel to file a notice of appeal.
+    RequestedAppeal,
+    /// Client declined appeal in writing after consultation.
+    DeclinedInWriting,
+    /// Client has not yet decided; counsel must follow up before deadline.
+    Undecided,
+}
+
+impl AppealClientElection {
+    /// Every election option, for a chooser.
+    pub const ALL: [Self; 3] = [
+        Self::RequestedAppeal,
+        Self::DeclinedInWriting,
+        Self::Undecided,
+    ];
+
+    /// Returns the stable database representation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RequestedAppeal => "requested_appeal",
+            Self::DeclinedInWriting => "declined_in_writing",
+            Self::Undecided => "undecided",
+        }
+    }
+
+    /// Parses the stable database representation.
+    pub fn from_db(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|item| item.as_str() == value)
+    }
+
+    /// Human-readable label for UI and exports.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::RequestedAppeal => "Requested Appeal",
+            Self::DeclinedInWriting => "Declined in Writing",
+            Self::Undecided => "Undecided (Follow Up)",
+        }
+    }
+}
+
+/// Non-blocking status of one procedural checklist memory aid on a matter.
+///
+/// Strictly an opt-in memory aid: never scored, never turned into a readiness
+/// percentage, and never allowed to block a courtroom action.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChecklistItemStatus {
+    /// Step has not yet been addressed or noted.
+    #[default]
+    Open,
+    /// Step was addressed by counsel or defense staff.
+    Done,
+    /// Step does not apply to this matter.
+    NotApplicable,
+}
+
+impl ChecklistItemStatus {
+    /// Every status, for a chooser.
+    pub const ALL: [Self; 3] = [Self::Open, Self::Done, Self::NotApplicable];
+
+    /// Returns the stable database representation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Done => "done",
+            Self::NotApplicable => "not_applicable",
+        }
+    }
+
+    /// Parses the stable database representation.
+    pub fn from_db(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|item| item.as_str() == value)
+    }
+
+    /// Human-readable label for UI and exports.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Open => "Open",
+            Self::Done => "Done",
+            Self::NotApplicable => "N/A",
         }
     }
 }

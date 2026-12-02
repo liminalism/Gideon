@@ -56,22 +56,30 @@ mod store;
 mod views;
 
 pub use authoring::{
-    ProposedAppearance, ProposedAssignment, ProposedClient, ProposedClientContact, ProposedCourt,
-    ProposedDeadline, ProposedIdentityLinkDecision, ProposedMatter, ProposedNote, ProposedUser,
+    CHARGE_TEMPLATE_PACK_SCHEMA, CHECKLIST_PACK_SCHEMA, ChargeTemplateEntry, ChargeTemplatePack,
+    ChecklistStageEntry, ChecklistStageItemEntry, ChecklistStagePack, MatterResolutionDraft,
+    ProposedAppearance, ProposedAssignment, ProposedChargeTemplate, ProposedChecklistItem,
+    ProposedClient, ProposedClientContact, ProposedCountDisposition, ProposedCourt,
+    ProposedDeadline, ProposedIdentityLinkDecision, ProposedJudgment, ProposedMatter, ProposedNote,
+    ProposedUser,
 };
 pub use civil_date::{CivilDate, Weekday};
 pub use error::{Error, Result};
 pub use fixture::OfficeFixture;
 pub use model::{
-    AppearanceType, AssignmentRole, ClientField, ContactKind, CustodyState, DeadlineOrigin,
-    IdentityLinkState, MatterField, MatterStatus, MentionTag, NoteKind, NoteScope, OfferState, Sex,
+    AppealClientElection, AppearanceType, AssignmentRole, ChecklistItemStatus, ClientField,
+    ContactKind, CountDispositionManner, CustodyState, DeadlineOrigin, IdentityLinkState,
+    MatterField, MatterLinkRelation, MatterStatus, MentionTag, NoteKind, NoteScope, OfferState,
+    SentenceConcurrency, Sex,
 };
 pub use store::{
     ALERT_SUGGESTIONS, ASSIGNMENT_ROLES, COMMON_LANGUAGES, CONTACT_KINDS, OfficeStore, USER_ROLES,
 };
 pub use views::{
-    AlertRow, AppearanceSummary, CitationRow, ClientContactRow, ClientProfile, CustodyPeriodRow,
-    DeadlineRow, DocketDay, DocketEntry, DocketMatterLine, LogEntry, MatterAssignmentRow,
-    MatterLinkRow, MatterProfile, MatterSummary, NoteEntry, NoteHistory, OfficeSearchHit,
-    PossiblePerson, UpcomingDeadlines,
+    AlertRow, AppearanceSummary, ChargeTemplateElementRow, ChargeTemplateView,
+    ChecklistStageItemTemplateRow, ChecklistStageTemplateView, CitationRow, ClientContactRow,
+    ClientProfile, CountDispositionRow, CustodyCreditComparison, CustodyPeriodRow, DeadlineRow,
+    DocketDay, DocketEntry, DocketMatterLine, JudgmentView, LogEntry, MatterAssignmentRow,
+    MatterChecklistItemRow, MatterLinkRow, MatterProfile, MatterSummary, MentionTriageRow,
+    NoteEntry, NoteHistory, OfficeSearchHit, PossiblePerson, ResolutionResult, UpcomingDeadlines,
 };
