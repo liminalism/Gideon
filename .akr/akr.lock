@@ -2,10 +2,10 @@ akr-lock 0.1
 project evidence-intake-project
 
 build {
-    tool "akr 0.8.1"
+    tool "akr 0.8.2"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:34093f3b607fc95e545d796ee4f6ed573baaec01f59429f155758a7ae2f9bd8e"
+    source_graph "sha256:3a431a941b59f26ebd674e9c6eb743fe535181e5b8ccff6eebbd44b2a294ea55"
 }
 
 source ".akr/project.akr" {
@@ -44,8 +44,8 @@ source ".akr/records/evidence-intake-project/observations.akr" {
 }
 
 source ".akr/records/evidence-intake-project/papercuts.akr" {
-    hash "sha256:77c5ca01184d03c4562781f68075aa65775c14b278556c75e38740c20a507cf3"
-    records 58
+    hash "sha256:b6dd7d20c83adf34b643f1f82901db933738bc806862295d992061a1aa3d7f04"
+    records 59
 }
 
 source ".akr/records/evidence-intake-project/questions.akr" {
@@ -54,8 +54,8 @@ source ".akr/records/evidence-intake-project/questions.akr" {
 }
 
 source ".akr/records/evidence-intake-project/work.akr" {
-    hash "sha256:b752e0e0dfd3668b69497b41533985ea8788f0512ce0152cc8305f0ee5dfc964"
-    records 59
+    hash "sha256:21a8cb5ed94fee4ab20b919979524ebd966490973fd1ca8f28c84c70807089e0"
+    records 60
 }
 
 resolution @evidence-intake-project.assembly.candidate-rules/1 {
@@ -870,6 +870,11 @@ seal @evidence-intake-project.distribution.open-source-for-public-defenders/1 {
     hash "sha256:2e9ff4781c8dbe41e4cbf4f2d85466d67f3396fab74499e9adf7f7a153d111e7"
 }
 
+seal @evidence-intake-project.docs.readme-v0-3-5-refresh/1 {
+    state completed
+    hash "sha256:89710ce71a6713d361fa5a4330ccb912a01ea1d3cd0aa6e82cfbbfb5d1aac38f"
+}
+
 seal @evidence-intake-project.evidence.analyzer-suite/1 {
     state verified
     hash "sha256:6d72690ffbc7eaaec7510ba061a62fa3137eef1f71c00eac41a7f1cbfcc57cde"
@@ -1673,6 +1678,11 @@ seal @evidence-intake-project.papercut.knowledge-validate-returned-an-unexpected
 seal @evidence-intake-project.papercut.proposing-records-with-line-based-citations/1 {
     state verified
     hash "sha256:06b9aa8e619d7de58cafca88d50e798817b41a44090d98a8177e3d326a1c6b22"
+}
+
+seal @evidence-intake-project.papercut.python-image-inspection-was-unavailable-because/1 {
+    state verified
+    hash "sha256:f8eab55b65bff164dc0877a4bcfc3c78a705d3b2469e4685eeecadef790540f0"
 }
 
 seal @evidence-intake-project.papercut.ran-knowledge-context-goal-on-a-project-whose/1 {

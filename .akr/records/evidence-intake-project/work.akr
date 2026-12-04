@@ -786,6 +786,22 @@ record evidence-intake-project.collation.time-location-index/2 : work {
     author "GitHub Uploader"
 }
 
+record evidence-intake-project.docs.readme-v0-3-5-refresh/1 : work {
+    title "Rewrite the README for the v0.3.5 feature set and GUI flow"
+    state completed
+    scope [ path "README.md", path "build.rs", path "icon/gideon.png" ]
+    intent """
+        Bring the README to the v0.3.5 feature set: the courtroom exports, disclosure restriction tiers, element re-assessment, structured judgment and resolution, charge and checklist packs, mention triage, the inline Ctrl+K search, the media adapter boundaries, and the current GUI flow, while keeping the existing STE tone. The earlier README predates these features, so a reader cannot see what the program now does or how the screens fit together.
+        """
+    trace [
+        "Ten recent commits added courtroom exports, resolution, disclosure tiers, checklists, packs, mention triage, and the inline search; the README predated them.",
+        "Rewrote the README end to end rather than patching sections, keeping the existing STE voice and the local-first framing.",
+        "Checked every GUI label and CLI example against court.rs, matter.rs, dialogs.rs, search_bar.rs, and the clap enums so the flow matches the code.",
+        "Removed the old README claim that both executables carry the icon; build.rs embeds it only in the desktop shell."
+    ]
+    author "dk"
+}
+
 record evidence-intake-project.gui.winsafe-shell/1 : work {
     title "Feature-gated WinSafe evidence workspace"
     state completed

@@ -287,6 +287,17 @@ record evidence-intake-project.papercut.proposing-records-with-line-based-citati
     created_at 2026-08-23
 }
 
+record evidence-intake-project.papercut.python-image-inspection-was-unavailable-because/1 : papercut {
+    title "Python image inspection was unavailable because Pillow is not…"
+    state verified
+    statement """
+        Python image inspection was unavailable because Pillow is not installed; used other image tooling for the icon conversion.
+        """
+    observed_at git:c4f76444f2ae279c3438a5c091efdaf54cf277f0
+    author "codex"
+    created_at 2026-12-04
+}
+
 record evidence-intake-project.papercut.ran-knowledge-context-goal-on-a-project-whose/1 : papercut {
     title "Ran knowledge.context --goal on a project whose ledger held only the…"
     state verified

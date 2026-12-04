@@ -13,16 +13,12 @@
 //! - macOS: `Gideon.iconset/`, the layout `iconutil` turns into `Gideon.icns`
 //!   (done by `scripts/bundle_macos.sh`).
 //!
-//! Every size carries a thin light outline around the mark. The artwork is a
-//! black emblem on transparency, which all but disappears on a dark taskbar,
-//! dock or title bar; the outline keeps it legible there and is invisible on
-//! light ones. It is drawn per size, about 1/40 of the edge and never under
-//! one pixel, because an outline drawn once at full size would shrink to
-//! nothing at 16 px.
+//! Transparent artwork receives a thin light outline at each size, keeping
+//! dark marks legible on dark taskbars. Opaque artwork retains its background.
 //!
 //! The resampler is an exact area average: each output pixel is the
 //! coverage-weighted mean of the source pixels under it. For downscaling a
-//! flat, high-contrast mark from ~1250 px that is as good as a windowed
+//! flat, high-contrast mark that is as good as a windowed
 //! filter and needs no image-processing dependency.
 
 // Pixel arithmetic: every value is an image edge or coordinate of at most a
