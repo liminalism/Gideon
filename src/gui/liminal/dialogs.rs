@@ -198,6 +198,7 @@ enum ActiveModal {
         new_case_name: TextFieldState,
         plan: DiscoveryDropPlan,
         production_label: TextFieldState,
+        storage_mode: crate::StorageMode,
         file_scroll: ScrollState,
     },
     LinkEvidence {
@@ -711,6 +712,7 @@ impl ModalHost {
             }),
             plan,
             production_label: TextFieldState::with_text(label),
+            storage_mode: crate::StorageMode::Copy,
             file_scroll: ScrollState::default(),
         });
         self.error = None;
@@ -2600,13 +2602,21 @@ impl ModalHost {
                     new_case_name,
                     plan,
                     production_label,
+                    storage_mode,
                     file_scroll,
                 } => {
                     let (docs, audio, video) = plan.counts();
+                    let total_bytes: u64 = plan.files.iter().map(|f| f.byte_length).sum();
+                    let preflight = crate::storage_vault::preflight_batch_storage(
+                        total_bytes,
+                        plan.files.len(),
+                        *storage_mode,
+                    );
                     let rows = vstack(
                         inner,
                         gap,
                         &[
+                            Length::Px(ui.px(28)),
                             Length::Px(ui.px(28)),
                             Length::Px(ui.px(28)),
                             Length::Px(ui.px(30)),
@@ -2651,9 +2661,61 @@ impl ModalHost {
                     claim_initial_focus(ui, lrow[1]);
                     ui.text_field(production_label, lrow[1], "Production label", false, false);
 
+                    // Storage mode selector (Copy / Move / Reference into ~/gideon-files)
+                    let srow = hstack(
+                        rows[2],
+                        gap,
+                        &[
+                            Length::Px(ui.px(96)),
+                            Length::Flex(1.0),
+                            Length::Flex(1.0),
+                            Length::Flex(1.0),
+                        ],
+                    );
+                    ui.desktop_label(srow[0], "Storage", palette::MUTED, Align::Left);
+                    if theme::btn(
+                        ui,
+                        srow[1],
+                        "Keep Local Copy",
+                        body_style,
+                        if *storage_mode == crate::StorageMode::Copy {
+                            primary
+                        } else {
+                            neutral
+                        },
+                    ) {
+                        *storage_mode = crate::StorageMode::Copy;
+                    }
+                    if theme::btn(
+                        ui,
+                        srow[2],
+                        "Move to Vault",
+                        body_style,
+                        if *storage_mode == crate::StorageMode::Move {
+                            primary
+                        } else {
+                            neutral
+                        },
+                    ) {
+                        *storage_mode = crate::StorageMode::Move;
+                    }
+                    if theme::btn(
+                        ui,
+                        srow[3],
+                        "Reference Only",
+                        body_style,
+                        if *storage_mode == crate::StorageMode::Reference {
+                            primary
+                        } else {
+                            neutral
+                        },
+                    ) {
+                        *storage_mode = crate::StorageMode::Reference;
+                    }
+
                     // Picker bar + counts
                     let prow = hstack(
-                        rows[2],
+                        rows[3],
                         gap,
                         &[
                             Length::Px(ui.px(116)),
@@ -2668,27 +2730,28 @@ impl ModalHost {
                         action = ModalAction::PickDiscoveryFolder;
                     }
                     let summary = format!(
-                        "{docs} PDF | {audio} audio | {video} video ({} skipped)",
+                        "{} files ({docs} PDF | {audio} audio | {video} video; {} skipped)",
+                        plan.files.len(),
                         plan.skipped.len()
                     );
                     ui.label_styled(prow[2], &summary, mono, palette::MUTED, Align::Right);
 
-                    ui.flat_panel(rows[3], palette::PANEL, palette::EDGE, false);
+                    ui.flat_panel(rows[4], palette::PANEL, palette::EDGE, false);
                     if plan.files.is_empty() {
                         ui.desktop_label(
-                            rows[3].inset(ui.px(12)),
-                            "Pick files/folder above or drag-and-drop PDFs, audio, or video onto this window.",
+                            rows[4].inset(ui.px(12)),
+                            "Pick files/folder above or drag-and-drop discovery files or folders onto this window.",
                             palette::MUTED,
                             Align::Centre,
                         );
                     } else {
                         let heights = vec![ui.px(24); plan.files.len()];
-                        ui.scroll_list(file_scroll, rows[3].inset(ui.px(3)), &heights, |ui, i, r| {
+                        ui.scroll_list(file_scroll, rows[4].inset(ui.px(3)), &heights, |ui, i, r| {
                             let file = &plan.files[i];
                             let cols = hstack(
                                 r,
                                 ui.px(6),
-                                &[Length::Px(ui.px(74)), Length::FILL, Length::Px(ui.px(76))],
+                                &[Length::Px(ui.px(88)), Length::FILL, Length::Px(ui.px(76))],
                             );
                             let tag = format!("{:?}", file.modality);
                             theme::status_badge(ui, cols[0], &tag, BadgeTone::Neutral);
@@ -2699,11 +2762,13 @@ impl ModalHost {
                     }
 
                     if let Some(err) = &error_out {
-                        ui.desktop_label(rows[4], err, palette::DANGER_TEXT, Align::Left);
+                        ui.desktop_label(rows[5], err, palette::DANGER_TEXT, Align::Left);
+                    } else if let Some(warn) = &preflight.large_batch_warning {
+                        ui.desktop_label(rows[5], warn, palette::WARN_TEXT, Align::Left);
                     }
 
                     let btns = hstack(
-                        rows[5],
+                        rows[6],
                         gap,
                         &[Length::FILL, Length::Px(ui.px(96)), Length::Px(ui.px(140))],
                     );
@@ -2712,7 +2777,7 @@ impl ModalHost {
                     }
                     if theme::btn(ui, btns[2], "Import Media", body_style, primary) {
                         if plan.files.is_empty() {
-                            error_out = Some("Pick or drop at least one PDF, audio, or video file.".to_owned());
+                            error_out = Some("Pick or drop at least one discovery file.".to_owned());
                             return;
                         }
                         let target_case_id = if cases.is_empty() {
@@ -2734,6 +2799,29 @@ impl ModalHost {
                             error_out = Some("Could not select target case.".to_owned());
                             return;
                         };
+                        if workspace.database().is_some() {
+                            match workspace.enqueue_dropped_plan_async(
+                                production_label.text(),
+                                None,
+                                plan,
+                                *storage_mode,
+                            ) {
+                                Ok(batch) => {
+                                    let count = batch.total_files;
+                                    action = ModalAction::DiscoveryIngested {
+                                        case_id,
+                                        message: format!(
+                                            "Queued {count} file(s) for background import ({:?}). You can keep working while Gideon indexes them.",
+                                            *storage_mode
+                                        ),
+                                        queued_jobs: count.max(1) as usize,
+                                    };
+                                    close_now = true;
+                                }
+                                Err(err) => error_out = Some(err.to_string()),
+                            }
+                            return;
+                        }
                         let profiles = workspace
                             .database()
                             .map(|db| workspace.hardware_status().intake_profiles(db))

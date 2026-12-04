@@ -159,11 +159,6 @@ fn sql_u64(value: u64, label: &str) -> Result<i64> {
         .map_err(|_| Error::InvalidIntake(format!("{label} exceeds SQLite integer range")))
 }
 
-// The parent `store` module imports `SearchHit` for its read models.
-// Referencing it from this split module keeps that shared import in use.
-#[allow(dead_code)]
-fn _search_hit_marker(_hit: &super::SearchHit) {}
-
 fn row_to_batch(row: &rusqlite::Row<'_>) -> rusqlite::Result<IntakeBatchSummary> {
     Ok(IntakeBatchSummary {
         id: row.get(0)?,

@@ -29,43 +29,49 @@ const SEARCH_HIT_COLUMNS: &str = "SELECT c.id, c.kind,
             seg.page, seg.bbox_json, seg.start_ms, seg.end_ms,
             COALESCE(c.content_created_at, c.normalized_start, c.raw_time)";
 
-/// One source's index state, derived from integrity, intake, pages, and content.
-const SOURCE_INDEX_STATUS: &str = "SELECT s.id,
+/// One source's index state, derived from integrity, intake, pages, and content
+/// in a single set-based pass (avoiding correlated per-source subqueries).
+const SOURCE_INDEX_STATUS: &str = "WITH
+      job_flags AS (
+        SELECT source_id,
+               MAX(CASE WHEN state = 'failed' THEN 1 ELSE 0 END) AS has_failed,
+               MAX(CASE WHEN state IN ('queued','running','interrupted') THEN 1 ELSE 0 END) AS has_pending
+        FROM intake_jobs
+        WHERE case_id = ?1
+        GROUP BY source_id
+      ),
+      page_flags AS (
+        SELECT source_id,
+               MAX(CASE WHEN extraction_state = 'failed' THEN 1 ELSE 0 END) AS has_failed,
+               MAX(CASE WHEN extraction_state = 'pending' THEN 1 ELSE 0 END) AS has_pending,
+               MAX(CASE WHEN extraction_state IN ('no_text','skipped') THEN 1 ELSE 0 END) AS has_terminal_empty
+        FROM document_pages
+        WHERE case_id = ?1
+        GROUP BY source_id
+      ),
+      content_sources AS (
+        SELECT DISTINCT seg.source_id
+        FROM content c
+        JOIN source_segments seg ON seg.id = c.segment_id
+        WHERE c.case_id = ?1
+      )
+      SELECT s.id,
         CASE
           WHEN s.integrity_status IN ('unreadable','corrupt','password_protected','missing')
             THEN 'failed'
-          WHEN EXISTS (
-                 SELECT 1 FROM intake_jobs j
-                 WHERE j.case_id = s.case_id AND j.source_id = s.id AND j.state = 'failed')
+          WHEN COALESCE(jf.has_failed, 0) = 1 OR COALESCE(pf.has_failed, 0) = 1
             THEN 'failed'
-          WHEN EXISTS (
-                 SELECT 1 FROM document_pages d
-                 WHERE d.case_id = s.case_id AND d.source_id = s.id
-                   AND d.extraction_state = 'failed')
-            THEN 'failed'
-          WHEN EXISTS (
-                 SELECT 1 FROM document_pages d
-                 WHERE d.case_id = s.case_id AND d.source_id = s.id
-                   AND d.extraction_state = 'pending')
+          WHEN COALESCE(pf.has_pending, 0) = 1 OR COALESCE(jf.has_pending, 0) = 1
             THEN 'incomplete'
-          WHEN EXISTS (
-                 SELECT 1 FROM intake_jobs j
-                 WHERE j.case_id = s.case_id AND j.source_id = s.id
-                   AND j.state IN ('queued','running','interrupted'))
-            THEN 'incomplete'
-          WHEN NOT EXISTS (
-                 SELECT 1 FROM content c
-                 JOIN source_segments seg ON seg.id = c.segment_id
-                 WHERE c.case_id = s.case_id AND seg.source_id = s.id)
-               AND NOT EXISTS (
-                 SELECT 1 FROM document_pages d
-                 WHERE d.case_id = s.case_id AND d.source_id = s.id
-                   AND d.extraction_state IN ('no_text','skipped'))
+          WHEN cs.source_id IS NULL AND COALESCE(pf.has_terminal_empty, 0) = 0
             THEN 'incomplete'
           ELSE 'indexed'
         END AS status
       FROM sources s
-      WHERE s.case_id = ?";
+      LEFT JOIN job_flags jf ON jf.source_id = s.id
+      LEFT JOIN page_flags pf ON pf.source_id = s.id
+      LEFT JOIN content_sources cs ON cs.source_id = s.id
+      WHERE s.case_id = ?1";
 
 impl Store {
     /// Full-text search over extracted content in one case, ranked by BM25.

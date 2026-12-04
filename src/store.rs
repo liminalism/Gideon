@@ -27,7 +27,7 @@ use crate::{
     ProposedBriefParagraph, ProposedCase, ProposedCharge, ProposedElementMapping, ProposedEntity,
     ProposedLink, ProposedProduction, ProposedProposition, PropositionEvidence, Result,
     ReviewDecision, ReviewEvent, ReviewQueueItem, ReviewState, ReviewTarget, RevisedElementMapping,
-    SceneOcrCandidateRow, SearchHit, SourceAlignmentSummary, SourceAnchorCoverage,
+    SceneOcrCandidateRow, SourceAlignmentSummary, SourceAnchorCoverage,
     SourceExtractionAppend, SourceLocation, SuggestionKind, SuggestionRun, SyncCandidateRow,
     TimelineEntry, TimelineLane, UnsupportedProposition, VisualIndexCandidate, VisualSearchHit,
     WitnessImpeachmentSheet, WitnessStatement, WorkProductVersion, review::transition_allowed,
@@ -42,6 +42,10 @@ mod intake_batches;
 mod interpretation;
 mod packet;
 mod search;
+
+pub use intake_batches::{
+    IntakeBatchItemRecord, IntakeBatchSummary, ProductionDelivery, ProductionReceipt,
+};
 
 /// Number of migrations applied by [`Store::migrate`].
 ///

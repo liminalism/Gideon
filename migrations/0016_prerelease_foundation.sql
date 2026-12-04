@@ -120,3 +120,10 @@ CREATE TABLE IF NOT EXISTS intake_batch_items (
 
 CREATE INDEX IF NOT EXISTS intake_batch_items_batch_state
 ON intake_batch_items(batch_id, state, created_at, id);
+
+-- Speeds up source-to-content coverage joins and segment lookups on large cases.
+CREATE INDEX IF NOT EXISTS content_case_segment
+ON content(case_id, segment_id);
+
+CREATE INDEX IF NOT EXISTS content_segment_id
+ON content(segment_id);

@@ -44,7 +44,7 @@ pub use authoring::{
     ProposedElementMapping, ProposedEntity, ProposedLink, ProposedProduction, ProposedProposition,
     RevisedElementMapping, WorkProductVersion,
 };
-pub use coordinator::IntakeCoordinator;
+pub use coordinator::{CoordinatorConcurrency, IntakeCoordinator};
 pub use enrichment::{
     EnrichmentField, EnrichmentPassage, EnrichmentSession, EnrichmentSource, EnrichmentValue,
     EntityCandidate, PendingInput, PreviewDescriptor, TimeEntry,
@@ -78,8 +78,9 @@ pub use intake_drop::{
     ProductionArrivalSummary, ScannedDropFile, detect_bates_stamp, enqueue_audio_diarize_job,
     enqueue_audio_events_job, enqueue_source_processing, enqueue_video_caption_job,
     enqueue_video_embed_job, enqueue_video_scene_ocr_job, enqueue_video_sync_job,
-    existing_drop_production, hash_original, ingest_drop_plan, ingest_drop_plan_with_ocr,
-    ingest_drop_plan_with_profiles, language_code_from_preferred, scan_discovery_paths,
+    existing_drop_production, extract_docx_text, extract_safe_zip_members, hash_original,
+    ingest_drop_plan, ingest_drop_plan_with_ocr, ingest_drop_plan_with_profiles,
+    ingest_drop_plan_with_storage, language_code_from_preferred, scan_discovery_paths,
 };
 pub use interpretation::{
     ContentForm, ContentInterpretation, EffectiveInterpretation, InterpretationBatch,
@@ -112,7 +113,8 @@ pub use runtime_setup::{
     TensorRtRuntimeSource, VISUAL_RUNTIME_LOCK_FILENAME, VideoIntakeProfile, VisualIntakeProfile,
     VisualReadiness, VisualRuntimeFile, VisualRuntimeLock, default_broker_endpoint,
     default_data_dir, default_desktop_database_path, ensure_databases_initialized,
-    intake_artifacts_root, is_dev_runtime, probe_nvidia_gpu, run_acoustic_doctor,
+    intake_artifacts_root, is_dev_runtime, is_portable_runtime, portable_install_root,
+    probe_nvidia_gpu, run_acoustic_doctor,
     run_caption_doctor, run_diarization_doctor, run_ocr_doctor, run_speech_doctor,
     run_visual_doctor,
 };
@@ -120,7 +122,10 @@ pub use sheet::{
     ClientSheet, DiscoveryLine, IssueFlag, SheetCitation, SheetCitationState, SheetEvidence,
     SheetMatter,
 };
-pub use store::Store;
+pub use storage_vault::StorageMode;
+pub use store::{
+    IntakeBatchItemRecord, IntakeBatchSummary, ProductionDelivery, ProductionReceipt, Store,
+};
 pub use suggest::{AnalyzerReport, Finding, SuggestionKind, SuggestionRun};
 pub use views::{
     CaseStanding, CaseSummary, ChargeStanding, CollationEntry, CollationGroup, CollationIndex,

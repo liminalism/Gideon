@@ -452,7 +452,8 @@ fn drop_folder_intake_extracts_native_pdf_text_and_registers_audio_without_gpu()
     .expect("write pdf");
     let wav_path = drop_dir.join("dispatch_911.wav");
     fs::write(&wav_path, b"RIFF0000WAVEfmt ").expect("write wav stub");
-    fs::write(drop_dir.join("scratch.bin"), b"ignored non-media").expect("write bin");
+    fs::write(drop_dir.join("scratch.bin"), b"unrecognized non-media").expect("write bin");
+    fs::write(drop_dir.join("Thumbs.db"), b"os junk").expect("write os junk");
 
     let mut ws = workspace_with_user();
     ws.open_case_json(r#"{"name":"State v. Hall"}"#)
@@ -470,7 +471,15 @@ fn drop_folder_intake_extracts_native_pdf_text_and_registers_audio_without_gpu()
     let outcome = ws
         .ingest_dropped_plan("", None, &plan)
         .expect("ingest dropped plan");
-    assert_eq!(outcome.files.len(), 2);
+    assert_eq!(outcome.files.len(), 3);
+    assert!(
+        outcome
+            .files
+            .iter()
+            .any(|report| report.modality == DropModality::CatalogOnly
+                && report.logical_name == "scratch.bin"
+                && report.source_id.is_some())
+    );
     assert!(
         outcome
             .files

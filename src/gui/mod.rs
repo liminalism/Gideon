@@ -4023,6 +4023,89 @@ impl Workspace {
         Ok(outcome)
     }
 
+    /// Persists a discovery batch into the background intake queue and returns
+    /// immediately without hashing or extracting on the GUI thread.
+    pub fn enqueue_dropped_plan_async(
+        &mut self,
+        production_label: &str,
+        existing_production_id: Option<&str>,
+        plan: &DiscoveryDropPlan,
+        storage_mode: crate::StorageMode,
+    ) -> GuiResult<crate::IntakeBatchSummary> {
+        let case_id = self.active_case_id()?.clone();
+        let (production_id, _label) = self.resolve_or_open_drop_production(
+            &case_id,
+            production_label,
+            existing_production_id,
+            plan,
+        )?;
+        let summary =
+            self.store
+                .enqueue_intake_batch(&case_id, &production_id, plan, storage_mode)?;
+        self.refresh_court().ok();
+        Ok(summary)
+    }
+
+    /// Lists persistent bulk intake batches for the active case.
+    pub fn intake_batches(&self) -> GuiResult<Vec<crate::IntakeBatchSummary>> {
+        let case_id = self.active_case_id()?;
+        Ok(self.store.intake_batches(case_id)?)
+    }
+
+    /// Returns the permanent production receipt for one production in the active case.
+    pub fn production_receipt(&self, production_id: &str) -> GuiResult<crate::ProductionReceipt> {
+        let case_id = self.active_case_id()?;
+        Ok(self.store.production_receipt(case_id, production_id)?)
+    }
+
+    /// Pauses a queued or running bulk intake batch.
+    pub fn pause_intake_batch(&mut self, batch_id: &str) -> GuiResult<()> {
+        self.store.pause_intake_batch(batch_id)?;
+        Ok(())
+    }
+
+    /// Resumes a paused bulk intake batch.
+    pub fn resume_intake_batch(&mut self, batch_id: &str) -> GuiResult<()> {
+        self.store.resume_intake_batch(batch_id)?;
+        Ok(())
+    }
+
+    /// Cancels pending items in a bulk intake batch.
+    pub fn cancel_intake_batch(&mut self, batch_id: &str) -> GuiResult<()> {
+        self.store.cancel_intake_batch(batch_id)?;
+        Ok(())
+    }
+
+    /// Re-queues failed items in a bulk intake batch.
+    pub fn retry_failed_batch_items(&mut self, batch_id: &str) -> GuiResult<u32> {
+        Ok(self.store.retry_failed_batch_items(batch_id)?)
+    }
+
+    /// Creates a coordinated portable `.zip` backup of this workspace's databases
+    /// and managed originals vault.
+    pub fn create_backup_archive(
+        &self,
+        archive_path: &Path,
+        options: &crate::backup::BackupOptions,
+    ) -> GuiResult<crate::backup::BackupManifest> {
+        let evidence_db = self
+            .database
+            .as_deref()
+            .ok_or_else(|| GuiError::new("backup requires a persisted database on disk"))?;
+        let office_db = evidence_db.with_file_name("office.sqlite");
+        let office_opt = office_db.is_file().then_some(office_db.as_path());
+        let vault_root = crate::storage_vault::default_vault_root();
+        let artifacts_root = intake_artifacts_root(evidence_db);
+        Ok(crate::backup::create_backup_archive(
+            evidence_db,
+            office_opt,
+            vault_root.is_dir().then_some(vault_root.as_path()),
+            artifacts_root.is_dir().then_some(artifacts_root.as_path()),
+            archive_path,
+            options,
+        )?)
+    }
+
     /// Queues background OCR, transcription, or video indexing for an
     /// already-imported source in the active case.
     pub fn enqueue_processing_for_source(&mut self, source_id: &str) -> GuiResult<IntakeJob> {
