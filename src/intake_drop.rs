@@ -27,14 +27,15 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::storage_vault::{StorageMode, default_vault_root, ingest_into_vault};
 use crate::{
-    AcousticIntakeProfile, AudioIntakeProfile, CaptionIntakeProfile, CaseId,
-    DiarizationIntakeProfile, DocumentOcrProfile, Error, IntakeJob, IntakeProfiles, NewIntakeJob,
-    NormalizedBatch, NormalizedSource, Result, SceneOcrIntakeProfile, SourceKind, Store,
-    TemporalRelation, VideoIntakeProfile, VisualIntakeProfile,
+    AcousticIntakeProfile, AudioIntakeProfile, CaptionIntakeProfile, CaseId, ContentKind,
+    DiarizationIntakeProfile, DisclosureRestriction, DocumentOcrProfile, DocumentPageStatus, Error,
+    ExtractionProvenance, IntakeJob, IntakeProfiles, IntegrityStatus, NewIntakeJob,
+    NormalizedBatch, NormalizedContent, NormalizedSegment, NormalizedSource, Result, ReviewState,
+    SceneOcrIntakeProfile, SourceKind, Store, TemporalRelation, VideoIntakeProfile,
+    VisualIntakeProfile,
 };
-#[cfg(feature = "gui-liminal")]
-use crate::{ContentKind, ExtractionProvenance, NormalizedContent, NormalizedSegment, ReviewState};
 
 /// Broad modality detected from an original's file extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -42,6 +43,12 @@ use crate::{ContentKind, ExtractionProvenance, NormalizedContent, NormalizedSegm
 pub enum DropModality {
     /// PDF document.
     Document,
+    /// Standalone image (`.jpg`, `.jpeg`, `.png`, `.tif`, `.tiff`) routed to CPU OCR.
+    Image,
+    /// Microsoft Word document (`.docx`) with pure-Rust paragraph extraction.
+    Docx,
+    /// Safe discovery archive (`.zip`) whose members are extracted with zip-slip protection.
+    Archive,
     /// Audio recording.
     Audio,
     /// Video recording.
@@ -50,14 +57,21 @@ pub enum DropModality {
     /// cataloged in the Discovery Inventory with `integrity_status = 'unreadable'` rather than silently dropped.
     ProprietaryMedia,
     /// Structured metadata sidecar produced alongside discovery (`.csv`, `.xml`, `.json`, `.txt`, `.log`, `.srt`, `.vtt`)
-    /// cataloged as `SourceKind::StructuredData`.
+    /// cataloged as `SourceKind::StructuredData` and indexed as searchable UTF-8 text.
     SidecarData,
-    /// OS junk or empty files outside discovery inventory cataloging.
+    /// Any other non-OS-junk file (`.xlsx`, `.eml`, `.msg`, `.bin`, `.heic`, ...) cataloged in the
+    /// Discovery Inventory as `SourceKind::Other` with `integrity_status = 'available'`
+    /// instead of being silently dropped.
+    CatalogOnly,
+    /// OS junk (`thumbs.db`, `desktop.ini`, `.ds_store`, `.tmp`) or empty files outside inventory.
     Unsupported,
 }
 
 impl DropModality {
     /// Classifies one file path by its extension (case-insensitive).
+    ///
+    /// Unrecognized non-junk extensions become [`Self::CatalogOnly`] so every
+    /// delivered file is inventoried; only OS junk and empty files are skipped.
     pub fn from_path(path: &Path) -> Self {
         let file_name = path
             .file_name()
@@ -75,6 +89,9 @@ impl DropModality {
             .map(str::to_ascii_lowercase);
         match extension.as_deref() {
             Some("pdf") => Self::Document,
+            Some("jpg" | "jpeg" | "png" | "tif" | "tiff") => Self::Image,
+            Some("docx") => Self::Docx,
+            Some("zip") => Self::Archive,
             Some("wav" | "wave" | "mp3" | "m4a" | "flac" | "ogg" | "opus" | "aac" | "wma") => {
                 Self::Audio
             }
@@ -86,18 +103,54 @@ impl DropModality {
                 Self::ProprietaryMedia
             }
             Some("csv" | "xml" | "json" | "txt" | "log" | "srt" | "vtt") => Self::SidecarData,
-            _ => Self::Unsupported,
+            Some("tmp") => Self::Unsupported,
+            _ => Self::CatalogOnly,
+        }
+    }
+
+    /// Stable lowercase token stored in `intake_batch_items.modality`.
+    pub const fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Document => "pdf",
+            Self::Image => "image",
+            Self::Docx => "docx",
+            Self::Archive => "zip",
+            Self::Audio => "audio",
+            Self::Video => "video",
+            Self::ProprietaryMedia => "proprietary_media",
+            Self::SidecarData => "sidecar_data",
+            Self::CatalogOnly => "catalog_only",
+            Self::Unsupported => "unsupported",
+        }
+    }
+
+    /// Parses a token written by [`Self::as_db_str`], defaulting to [`Self::CatalogOnly`].
+    pub fn from_db_str(value: &str) -> Self {
+        match value.trim() {
+            "pdf" | "document" => Self::Document,
+            "image" => Self::Image,
+            "docx" => Self::Docx,
+            "zip" | "archive" => Self::Archive,
+            "audio" => Self::Audio,
+            "video" => Self::Video,
+            "proprietary_media" => Self::ProprietaryMedia,
+            "sidecar_data" => Self::SidecarData,
+            "unsupported" => Self::Unsupported,
+            _ => Self::CatalogOnly,
         }
     }
 
     /// Corresponding kernel [`SourceKind`].
     pub const fn source_kind(self) -> SourceKind {
         match self {
-            Self::Document => SourceKind::Document,
+            Self::Document | Self::Docx => SourceKind::Document,
+            Self::Image => SourceKind::ImageSet,
             Self::Audio => SourceKind::Audio,
             Self::Video => SourceKind::Video,
-            Self::ProprietaryMedia | Self::Unsupported => SourceKind::Other,
             Self::SidecarData => SourceKind::StructuredData,
+            Self::Archive | Self::ProprietaryMedia | Self::CatalogOnly | Self::Unsupported => {
+                SourceKind::Other
+            }
         }
     }
 
@@ -117,6 +170,13 @@ impl DropModality {
             .map(str::to_ascii_lowercase);
         match (self, ext.as_deref()) {
             (Self::Document, _) => "application/pdf",
+            (Self::Image, Some("png")) => "image/png",
+            (Self::Image, Some("tif" | "tiff")) => "image/tiff",
+            (Self::Image, _) => "image/jpeg",
+            (Self::Docx, _) => {
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            }
+            (Self::Archive, _) => "application/zip",
             (Self::Audio, Some("wav" | "wave")) => "audio/wav",
             (Self::Audio, Some("mp3")) => "audio/mpeg",
             (Self::Audio, Some("m4a" | "aac")) => "audio/mp4",
@@ -136,7 +196,9 @@ impl DropModality {
             (Self::SidecarData, Some("xml")) => "application/xml",
             (Self::SidecarData, Some("json")) => "application/json",
             (Self::SidecarData, _) => "text/plain",
-            (Self::ProprietaryMedia | Self::Unsupported, _) => "application/octet-stream",
+            (Self::ProprietaryMedia | Self::CatalogOnly | Self::Unsupported, _) => {
+                "application/octet-stream"
+            }
         }
     }
 }
@@ -255,11 +317,13 @@ impl DiscoveryDropPlan {
         let mut video = 0;
         for file in &self.files {
             match file.modality {
-                DropModality::Document => docs += 1,
+                DropModality::Document | DropModality::Docx | DropModality::Image => docs += 1,
                 DropModality::Audio => audio += 1,
                 DropModality::Video => video += 1,
-                DropModality::ProprietaryMedia
+                DropModality::Archive
+                | DropModality::ProprietaryMedia
                 | DropModality::SidecarData
+                | DropModality::CatalogOnly
                 | DropModality::Unsupported => {}
             }
         }
@@ -553,6 +617,34 @@ pub fn ingest_drop_plan_with_profiles(
     plan: &DiscoveryDropPlan,
     profiles: &IntakeProfiles,
 ) -> Result<DropIntakeOutcome> {
+    ingest_drop_plan_with_storage(
+        store,
+        case_id,
+        production_id,
+        production_label,
+        plan,
+        profiles,
+        StorageMode::Reference,
+        &default_vault_root(),
+    )
+}
+
+/// Drop intake with managed-vault handling for every original.
+///
+/// `storage_mode` decides whether originals are copied into, moved into, or
+/// referenced from `vault_root`. Each file is isolated: a corrupt original or a
+/// failing extraction is reported and the remaining files still run.
+#[allow(clippy::too_many_arguments)]
+pub fn ingest_drop_plan_with_storage(
+    store: &mut Store,
+    case_id: &CaseId,
+    production_id: &str,
+    production_label: &str,
+    plan: &DiscoveryDropPlan,
+    profiles: &IntakeProfiles,
+    storage_mode: StorageMode,
+    vault_root: &Path,
+) -> Result<DropIntakeOutcome> {
     let mut native_text_pdfs = 0_usize;
     let mut browsable_originals = 0_usize;
     let mut queued_ocr_jobs = 0_usize;
@@ -563,32 +655,85 @@ pub fn ingest_drop_plan_with_profiles(
     let mut reports = Vec::with_capacity(plan.files.len());
 
     for file in &plan.files {
-        let report = match file.modality {
-            DropModality::Document => ingest_document_fast_path(
-                store,
-                case_id,
-                production_id,
-                file,
-                profiles.document_ocr.as_ref(),
-            )?,
-            DropModality::Audio => {
-                ingest_audio_file(store, case_id, production_id, file, profiles.audio.as_ref())?
-            }
-            DropModality::Video => {
-                ingest_video_file(store, case_id, production_id, file, profiles.video.as_ref())?
-            }
-            DropModality::ProprietaryMedia | DropModality::SidecarData => {
-                ingest_catalog_only_file(store, case_id, production_id, file)?
-            }
-            DropModality::Unsupported => continue,
+        if file.modality == DropModality::Unsupported {
+            continue;
+        }
+        let origin_path = file.path.clone();
+        let processed = match storage_mode {
+            StorageMode::Reference => file.clone(),
+            _ => match ingest_into_vault(&file.path, vault_root, storage_mode) {
+                Ok(stored) => ScannedDropFile {
+                    path: stored.stored_path,
+                    ..file.clone()
+                },
+                Err(error) => {
+                    reports.push(DropFileReport {
+                        source_id: None,
+                        queued_job_id: None,
+                        logical_name: file.logical_name.clone(),
+                        modality: file.modality,
+                        extracted_passages: 0,
+                        needs_adapter_processing: false,
+                        already_in_case: false,
+                        note: format!("Vault storage failed: {error}"),
+                    });
+                    continue;
+                }
+            },
         };
+
+        let outcome = ingest_one_file(
+            store,
+            case_id,
+            production_id,
+            &processed,
+            profiles,
+            vault_root,
+        );
+
+        let report = match outcome {
+            Ok(report) => report,
+            Err(error) => DropFileReport {
+                source_id: None,
+                queued_job_id: None,
+                logical_name: file.logical_name.clone(),
+                modality: file.modality,
+                extracted_passages: 0,
+                needs_adapter_processing: false,
+                already_in_case: false,
+                note: format!("Failed: {error}"),
+            },
+        };
+
+        if let Some(source_id) = report.source_id.clone() {
+            if let Ok((sha256, byte_length)) = hash_original(&processed.path) {
+                let _ = store.record_delivery(
+                    &case_id.0,
+                    production_id,
+                    &source_id,
+                    &file.logical_name,
+                    Some(&origin_path),
+                    None,
+                    None,
+                    &sha256,
+                    byte_length,
+                    storage_mode,
+                );
+            }
+            let _ = store.set_source_storage_metadata(&source_id, storage_mode, Some(&file.path));
+        }
+
         if report.queued_job_id.is_some() {
-            match file.modality {
-                DropModality::Document => queued_ocr_jobs += 1,
+            match report.modality {
+                DropModality::Document | DropModality::Image | DropModality::Docx => {
+                    queued_ocr_jobs += 1;
+                }
                 DropModality::Audio => queued_audio_jobs += 1,
                 DropModality::Video => queued_video_jobs += 1,
-                DropModality::ProprietaryMedia
+                DropModality::Archive
+                | DropModality::ProprietaryMedia
                 | DropModality::SidecarData
+                | DropModality::CatalogOnly
                 | DropModality::Unsupported => {}
             }
         } else if report.already_in_case {
@@ -1015,6 +1160,51 @@ fn reuse_existing_source_on_drop(
                 .to_owned(),
         });
     }
+    let pending_pages = store.pending_document_pages(case_id, &existing.source_id)?;
+    if !pending_pages.is_empty()
+        && let Some((artifacts_root, profile)) = retry_profile.clone()
+    {
+        let profile = match profile {
+            AdapterProfile::DocumentCpuOcr { language, dpi, .. } => {
+                AdapterProfile::DocumentCpuOcr {
+                    language,
+                    dpi,
+                    pages: pending_pages.clone(),
+                }
+            }
+            other => other,
+        };
+        let job_id = format!("job-{}", Uuid::now_v7());
+        let request = AdapterJobRequest {
+            schema_version: ADAPTER_PROTOCOL_VERSION,
+            job_id: job_id.clone(),
+            case_id: case_id.0.clone(),
+            production_id: existing.production_id.clone(),
+            source_id: existing.source_id.clone(),
+            original_path: file.path.clone(),
+            original_sha256: sha256.clone(),
+            original_byte_length: byte_length,
+            logical_name: existing.logical_name.clone(),
+            temporal_relation: TemporalRelationArg::Unknown,
+            artifacts_dir: artifacts_root.join(&job_id),
+            profile,
+        };
+        let request_json = serde_json::to_string_pretty(&request)?;
+        let job = store.enqueue_intake_job(&NewIntakeJob { request_json })?;
+        return Ok(DropFileReport {
+            source_id: Some(existing.source_id.clone()),
+            queued_job_id: Some(job.id),
+            logical_name: file.logical_name.clone(),
+            modality: file.modality,
+            extracted_passages: 0,
+            needs_adapter_processing: true,
+            already_in_case: true,
+            note: format!(
+                "Already registered; requeued OCR for {} pending page(s).",
+                pending_pages.len()
+            ),
+        });
+    }
     if existing.segment_count == 0 && !existing.has_completed_job {
         if let Some((artifacts_root, profile)) = retry_profile {
             let job_id = format!("job-{}", Uuid::now_v7());
@@ -1126,6 +1316,7 @@ fn ingest_document_fast_path(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 fn enqueue_document_ocr_job(
     store: &mut Store,
     case_id: &CaseId,
@@ -1405,6 +1596,629 @@ fn ingest_catalog_only_file(
     })
 }
 
+/// One member extracted from a discovery ZIP archive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedZipMember {
+    /// Extracted file path on disk.
+    pub path: PathBuf,
+    /// Member path inside the archive, using forward slashes.
+    pub member_name: String,
+    /// Whether this member is itself a ZIP archive (never recursively unpacked).
+    pub nested_archive: bool,
+    /// Uncompressed byte length.
+    pub byte_length: u64,
+}
+
+/// Maximum number of entries accepted from one discovery archive.
+pub const MAX_ARCHIVE_ENTRIES: usize = 500;
+/// Maximum uncompressed bytes accepted for one archive entry (256 MiB).
+pub const MAX_ARCHIVE_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+/// Maximum total uncompressed bytes accepted from one archive (2 GiB).
+pub const MAX_ARCHIVE_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Maximum `word/document.xml` size parsed from a DOCX (50 MiB).
+pub const MAX_DOCX_XML_BYTES: u64 = 50 * 1024 * 1024;
+/// Maximum text read from one plain-text sidecar (64 MiB).
+const MAX_TEXT_BYTES: u64 = 64 * 1024 * 1024;
+
+fn cpu_ocr_artifacts_root() -> PathBuf {
+    std::env::temp_dir().join("gideon-cpu-ocr")
+}
+
+fn zip_error(error: zip::result::ZipError) -> Error {
+    match error {
+        zip::result::ZipError::Io(error) => Error::Io(error),
+        other => Error::InvalidIntake(format!("zip archive error: {other}")),
+    }
+}
+
+fn xml_unescape_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(index) = rest.find('&') {
+        out.push_str(&rest[..index]);
+        let tail = &rest[index..];
+        let Some(end) = tail.find(';') else {
+            out.push_str(tail);
+            return out;
+        };
+        let entity = &tail[1..end];
+        let replacement = match entity {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ => entity
+                .strip_prefix("#x")
+                .or_else(|| entity.strip_prefix("#X"))
+                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                .or_else(|| entity.strip_prefix('#').and_then(|dec| dec.parse().ok()))
+                .and_then(char::from_u32),
+        };
+        if let Some(character) = replacement {
+            out.push(character);
+            rest = &tail[end + 1..];
+        } else {
+            out.push('&');
+            rest = &tail[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Extracts the paragraphs of `word/document.xml` from a DOCX using pure Rust.
+///
+/// Runs of `<w:t>` inside each `<w:p>` are concatenated into one paragraph.
+/// The embedded XML is refused above [`MAX_DOCX_XML_BYTES`] so a hostile file
+/// cannot exhaust memory.
+pub fn extract_docx_text(path: &Path) -> Result<Vec<String>> {
+    use quick_xml::events::Event;
+
+    let file = File::open(path)?;
+    let mut archive = zip::ZipArchive::new(file).map_err(zip_error)?;
+    let mut entry = archive.by_name("word/document.xml").map_err(zip_error)?;
+    if entry.size() > MAX_DOCX_XML_BYTES {
+        return Err(Error::InvalidIntake(format!(
+            "{}: word/document.xml is {} bytes (limit {MAX_DOCX_XML_BYTES})",
+            path.display(),
+            entry.size()
+        )));
+    }
+    let mut xml = String::new();
+    entry.read_to_string(&mut xml)?;
+
+    let mut reader = quick_xml::Reader::from_str(&xml);
+    reader.config_mut().trim_text(false);
+    let mut paragraphs = Vec::new();
+    let mut current = String::new();
+    let mut in_paragraph = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(event)) if event.name().as_ref() == b"w:p" => {
+                in_paragraph = true;
+                current.clear();
+            }
+            Ok(Event::End(event)) if event.name().as_ref() == b"w:p" => {
+                let paragraph = current.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !paragraph.is_empty() {
+                    paragraphs.push(paragraph);
+                }
+                in_paragraph = false;
+                current.clear();
+            }
+            Ok(Event::Empty(event)) if in_paragraph && event.name().as_ref() == b"w:tab" => {
+                current.push(' ');
+            }
+            Ok(Event::GeneralRef(event)) if in_paragraph => {
+                let raw = String::from_utf8_lossy(&event);
+                current.push_str(&xml_unescape_text(&format!("&{raw};")));
+            }
+            Ok(Event::Text(event)) if in_paragraph => {
+                current.push_str(&xml_unescape_text(&String::from_utf8_lossy(&event)));
+            }
+            Ok(Event::Eof) => break,
+            Ok(_) => {}
+            Err(error) => {
+                return Err(Error::InvalidIntake(format!(
+                    "{}: malformed document.xml: {error}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(paragraphs)
+}
+
+/// Safely extracts the members of a discovery ZIP into `extract_dir`.
+///
+/// Refuses zip-slip paths (`enclosed_name`), more than
+/// [`MAX_ARCHIVE_ENTRIES`] entries, entries above [`MAX_ARCHIVE_ENTRY_BYTES`],
+/// or a total above [`MAX_ARCHIVE_TOTAL_BYTES`]. Nested `.zip` members are
+/// extracted as ordinary files and flagged `nested_archive` so the caller can
+/// catalog them without recursive unpacking.
+pub fn extract_safe_zip_members(
+    archive_path: &Path,
+    extract_dir: &Path,
+) -> Result<Vec<ExtractedZipMember>> {
+    let file = File::open(archive_path)?;
+    let mut archive = zip::ZipArchive::new(file).map_err(zip_error)?;
+    if archive.len() > MAX_ARCHIVE_ENTRIES {
+        return Err(Error::InvalidIntake(format!(
+            "{}: archive has {} entries (limit {MAX_ARCHIVE_ENTRIES})",
+            archive_path.display(),
+            archive.len()
+        )));
+    }
+    std::fs::create_dir_all(extract_dir)?;
+    let mut members = Vec::new();
+    let mut total = 0_u64;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(zip_error)?;
+        let Some(name) = entry.enclosed_name() else {
+            return Err(Error::InvalidIntake(format!(
+                "{}: archive entry `{}` escapes the extraction directory",
+                archive_path.display(),
+                entry.name()
+            )));
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        if entry
+            .unix_mode()
+            .is_some_and(|mode| mode & 0o170_000 == 0o120_000)
+        {
+            return Err(Error::InvalidIntake(format!(
+                "{}: archive entry `{}` is a symbolic link",
+                archive_path.display(),
+                entry.name()
+            )));
+        }
+        if entry.size() > MAX_ARCHIVE_ENTRY_BYTES {
+            return Err(Error::InvalidIntake(format!(
+                "{}: archive entry `{}` is {} bytes (limit {MAX_ARCHIVE_ENTRY_BYTES})",
+                archive_path.display(),
+                entry.name(),
+                entry.size()
+            )));
+        }
+        let target = extract_dir.join(&name);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut output = File::create(&target)?;
+        let written = std::io::copy(&mut entry, &mut output)?;
+        if written > MAX_ARCHIVE_ENTRY_BYTES {
+            let _ = std::fs::remove_file(&target);
+            return Err(Error::InvalidIntake(format!(
+                "{}: archive entry `{}` exceeds {MAX_ARCHIVE_ENTRY_BYTES} bytes",
+                archive_path.display(),
+                entry.name()
+            )));
+        }
+        total = total.saturating_add(written);
+        if total > MAX_ARCHIVE_TOTAL_BYTES {
+            let _ = std::fs::remove_file(&target);
+            return Err(Error::InvalidIntake(format!(
+                "{}: archive exceeds {MAX_ARCHIVE_TOTAL_BYTES} uncompressed bytes",
+                archive_path.display()
+            )));
+        }
+        let member_name = name
+            .components()
+            .filter_map(|component| match component {
+                std::path::Component::Normal(part) => Some(part.to_string_lossy()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        let nested_archive = target
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+        members.push(ExtractedZipMember {
+            path: target,
+            member_name,
+            nested_archive,
+            byte_length: written,
+        });
+    }
+    Ok(members)
+}
+
+fn text_segment(text: String, page: Option<u32>, extractor: &str) -> NormalizedSegment {
+    NormalizedSegment {
+        id: format!("seg-{}", Uuid::now_v7()),
+        locator: match page {
+            Some(page) => format!("page {page}"),
+            None => "text block".to_owned(),
+        },
+        page,
+        start_ms: None,
+        end_ms: None,
+        bounding_box: None,
+        content: vec![NormalizedContent {
+            id: format!("cnt-{}", Uuid::now_v7()),
+            kind: ContentKind::DocumentAssertion,
+            text,
+            speaker_entity_id: None,
+            attributed_to_entity_id: None,
+            parent_content_id: None,
+            raw_time: None,
+            content_created_at: None,
+            asserted_time: None,
+            normalized_start: None,
+            normalized_end: None,
+            time_basis: None,
+            location_text: None,
+            extraction: ExtractionProvenance {
+                extractor: extractor.to_owned(),
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                machine_generated: true,
+                confidence: None,
+                review_state: ReviewState::Suggested,
+            },
+        }],
+    }
+}
+
+fn chunk_text(text: &str, max_chars: usize) -> Vec<String> {
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    for line in text.lines() {
+        if current.len() + line.len() + 1 > max_chars && !current.trim().is_empty() {
+            chunks.push(std::mem::take(&mut current).trim().to_owned());
+        }
+        if line.len() > max_chars {
+            for piece in line.as_bytes().chunks(max_chars) {
+                let piece = String::from_utf8_lossy(piece).trim().to_owned();
+                if !piece.is_empty() {
+                    chunks.push(piece);
+                }
+            }
+            continue;
+        }
+        current.push_str(line);
+        current.push('\n');
+    }
+    if !current.trim().is_empty() {
+        chunks.push(current.trim().to_owned());
+    }
+    chunks
+}
+
+fn read_text_limited(path: &Path) -> Result<String> {
+    let file = File::open(path)?;
+    if file.metadata()?.len() > MAX_TEXT_BYTES {
+        return Err(Error::InvalidIntake(format!(
+            "{} exceeds the {MAX_TEXT_BYTES}-byte text limit",
+            path.display()
+        )));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_TEXT_BYTES).read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn ingest_text_file(
+    store: &mut Store,
+    case_id: &CaseId,
+    production_id: &str,
+    file: &ScannedDropFile,
+    texts: Vec<String>,
+    extractor: &str,
+    note: &str,
+) -> Result<DropFileReport> {
+    let (sha256, byte_length) = hash_original(&file.path)?;
+    if let Some(existing) = store.source_by_sha256(case_id, &sha256)? {
+        return reuse_existing_source_on_drop(
+            store,
+            case_id,
+            file,
+            sha256,
+            byte_length,
+            &existing,
+            None,
+        );
+    }
+    let segments: Vec<NormalizedSegment> = texts
+        .into_iter()
+        .filter(|text| !text.trim().is_empty())
+        .enumerate()
+        .map(|(index, text)| {
+            let mut segment = text_segment(text, None, extractor);
+            segment.locator = format!("block {}", index + 1);
+            segment
+        })
+        .collect();
+    let source_id = format!("source-{}", Uuid::now_v7());
+    let passage_count = segments.len();
+    let batch = NormalizedBatch {
+        case_id: case_id.clone(),
+        sources: vec![NormalizedSource {
+            id: source_id.clone(),
+            production_id: production_id.to_owned(),
+            logical_name: file.logical_name.clone(),
+            media_type: file.modality.media_type(&file.path).to_owned(),
+            source_kind: file.modality.source_kind(),
+            temporal_relation: TemporalRelation::Unknown,
+            sha256,
+            byte_length,
+            integrity_status: IntegrityStatus::Available,
+            disclosure_restriction: DisclosureRestriction::Unrestricted,
+            segments,
+        }],
+        edges: Vec::new(),
+    };
+    store.import_normalized(&batch)?;
+    store.relink_source(&source_id, &file.path)?;
+    Ok(DropFileReport {
+        source_id: Some(source_id),
+        queued_job_id: None,
+        logical_name: file.logical_name.clone(),
+        modality: file.modality,
+        extracted_passages: passage_count,
+        needs_adapter_processing: false,
+        already_in_case: false,
+        note: note.to_owned(),
+    })
+}
+
+fn ingest_sidecar_file(
+    store: &mut Store,
+    case_id: &CaseId,
+    production_id: &str,
+    file: &ScannedDropFile,
+) -> Result<DropFileReport> {
+    let text = read_text_limited(&file.path)?;
+    let chunks = chunk_text(&text, 4_000);
+    if chunks.is_empty() {
+        return ingest_catalog_only_file(store, case_id, production_id, file);
+    }
+    ingest_text_file(
+        store,
+        case_id,
+        production_id,
+        file,
+        chunks,
+        "utf8-text",
+        "Indexed plain-text content; searchable immediately.",
+    )
+}
+
+fn ingest_docx_file(
+    store: &mut Store,
+    case_id: &CaseId,
+    production_id: &str,
+    file: &ScannedDropFile,
+) -> Result<DropFileReport> {
+    let paragraphs = extract_docx_text(&file.path)?;
+    ingest_text_file(
+        store,
+        case_id,
+        production_id,
+        file,
+        paragraphs,
+        "docx-document-xml",
+        "Extracted DOCX paragraphs; searchable immediately.",
+    )
+}
+
+fn ingest_image_file(
+    store: &mut Store,
+    case_id: &CaseId,
+    production_id: &str,
+    file: &ScannedDropFile,
+) -> Result<DropFileReport> {
+    let (sha256, byte_length) = hash_original(&file.path)?;
+    if let Some(existing) = store.source_by_sha256(case_id, &sha256)? {
+        let retry = Some((
+            cpu_ocr_artifacts_root(),
+            AdapterProfile::DocumentCpuOcr {
+                language: "eng".to_owned(),
+                dpi: 300,
+                pages: Vec::new(),
+            },
+        ));
+        return reuse_existing_source_on_drop(
+            store,
+            case_id,
+            file,
+            sha256,
+            byte_length,
+            &existing,
+            retry,
+        );
+    }
+    let source_id =
+        register_zero_segment_source(store, case_id, production_id, file, &sha256, byte_length)?;
+    let job = enqueue_cpu_ocr_job(
+        store,
+        case_id,
+        production_id,
+        file,
+        &sha256,
+        byte_length,
+        &source_id,
+        Vec::new(),
+    )?;
+    Ok(DropFileReport {
+        source_id: Some(source_id),
+        queued_job_id: Some(job),
+        logical_name: file.logical_name.clone(),
+        modality: file.modality,
+        extracted_passages: 0,
+        needs_adapter_processing: true,
+        already_in_case: false,
+        note: "Image registered; queued for universal CPU OCR.".to_owned(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enqueue_cpu_ocr_job(
+    store: &mut Store,
+    case_id: &CaseId,
+    production_id: &str,
+    file: &ScannedDropFile,
+    sha256: &str,
+    byte_length: u64,
+    source_id: &str,
+    pages: Vec<u32>,
+) -> Result<String> {
+    let job_id = format!("job-{}", Uuid::now_v7());
+    let request = AdapterJobRequest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: job_id.clone(),
+        case_id: case_id.0.clone(),
+        production_id: production_id.to_owned(),
+        source_id: source_id.to_owned(),
+        original_path: file.path.clone(),
+        original_sha256: sha256.to_owned(),
+        original_byte_length: byte_length,
+        logical_name: file.logical_name.clone(),
+        temporal_relation: TemporalRelationArg::Unknown,
+        artifacts_dir: cpu_ocr_artifacts_root().join(&job_id),
+        profile: AdapterProfile::DocumentCpuOcr {
+            language: "eng".to_owned(),
+            dpi: 300,
+            pages,
+        },
+    };
+    let request_json = serde_json::to_string_pretty(&request)?;
+    let job = store.enqueue_intake_job(&NewIntakeJob { request_json })?;
+    Ok(job.id)
+}
+
+fn ingest_archive_file(
+    store: &mut Store,
+    case_id: &CaseId,
+    production_id: &str,
+    file: &ScannedDropFile,
+    vault_root: &Path,
+    profiles: &IntakeProfiles,
+) -> Result<DropFileReport> {
+    let (sha256, byte_length) = hash_original(&file.path)?;
+    let archive_source_id = match store.source_by_sha256(case_id, &sha256)? {
+        Some(existing) => existing.source_id,
+        None => {
+            register_zero_segment_source(store, case_id, production_id, file, &sha256, byte_length)?
+        }
+    };
+    let extract_dir = vault_root
+        .join("discovery-archives")
+        .join(&sha256[..2.min(sha256.len())])
+        .join(&sha256);
+    let members = extract_safe_zip_members(&file.path, &extract_dir)?;
+    let mut indexed = 0_usize;
+    let mut cataloged = 0_usize;
+    for member in &members {
+        let modality = if member.nested_archive {
+            DropModality::CatalogOnly
+        } else {
+            DropModality::from_path(&member.path)
+        };
+        if modality == DropModality::Unsupported {
+            continue;
+        }
+        let logical_name = member
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("archive-member")
+            .to_owned();
+        let member_file = ScannedDropFile {
+            path: member.path.clone(),
+            logical_name,
+            modality,
+            byte_length: member.byte_length,
+        };
+        match ingest_one_file(
+            store,
+            case_id,
+            production_id,
+            &member_file,
+            profiles,
+            vault_root,
+        ) {
+            Ok(report) => {
+                if let Some(source_id) = &report.source_id {
+                    if let Ok((hash, length)) = hash_original(&member_file.path) {
+                        let _ = store.record_delivery(
+                            &case_id.0,
+                            production_id,
+                            source_id,
+                            &member_file.logical_name,
+                            Some(&member.path),
+                            Some(&archive_source_id),
+                            Some(&member.member_name),
+                            &hash,
+                            length,
+                            StorageMode::Reference,
+                        );
+                    }
+                }
+                if report.extracted_passages > 0 {
+                    indexed += 1;
+                } else {
+                    cataloged += 1;
+                }
+            }
+            Err(_) => cataloged += 1,
+        }
+    }
+    Ok(DropFileReport {
+        source_id: Some(archive_source_id),
+        queued_job_id: None,
+        logical_name: file.logical_name.clone(),
+        modality: file.modality,
+        extracted_passages: indexed,
+        needs_adapter_processing: false,
+        already_in_case: false,
+        note: format!(
+            "Archive retained; {indexed} member(s) indexed and {cataloged} cataloged (nested archives are not unpacked)."
+        ),
+    })
+}
+
+pub(crate) fn ingest_one_file(
+    store: &mut Store,
+    case_id: &CaseId,
+    production_id: &str,
+    file: &ScannedDropFile,
+    profiles: &IntakeProfiles,
+    vault_root: &Path,
+) -> Result<DropFileReport> {
+    match file.modality {
+        DropModality::Document => ingest_document_fast_path(
+            store,
+            case_id,
+            production_id,
+            file,
+            profiles.document_ocr.as_ref(),
+        ),
+        DropModality::Image => ingest_image_file(store, case_id, production_id, file),
+        DropModality::Docx => ingest_docx_file(store, case_id, production_id, file),
+        DropModality::Archive => {
+            ingest_archive_file(store, case_id, production_id, file, vault_root, profiles)
+        }
+        DropModality::Audio => {
+            ingest_audio_file(store, case_id, production_id, file, profiles.audio.as_ref())
+        }
+        DropModality::Video => {
+            ingest_video_file(store, case_id, production_id, file, profiles.video.as_ref())
+        }
+        DropModality::SidecarData => ingest_sidecar_file(store, case_id, production_id, file),
+        DropModality::ProprietaryMedia | DropModality::CatalogOnly => {
+            ingest_catalog_only_file(store, case_id, production_id, file)
+        }
+        DropModality::Unsupported => Err(Error::InvalidIntake(format!(
+            "unsupported discovery file `{}`",
+            file.path.display()
+        ))),
+    }
+}
+
 fn register_zero_segment_source(
     store: &mut Store,
     case_id: &CaseId,
@@ -1446,20 +2260,7 @@ fn ingest_pdf_with_exprim(
 ) -> Result<DropFileReport> {
     let (sha256, byte_length) = hash_original(&file.path)?;
     if let Some(existing) = store.source_by_sha256(case_id, &sha256)? {
-        let retry_profile = ocr_profile.map(|profile| {
-            (
-                profile.artifacts_root.clone(),
-                AdapterProfile::Document {
-                    lege_ocr: profile.lege_ocr.clone(),
-                    broker_bridge: profile.broker_bridge.clone(),
-                    broker_endpoint: profile.broker_endpoint.clone(),
-                    ocr: ModelRef {
-                        id: profile.model_id.clone(),
-                        revision: profile.model_revision.clone(),
-                    },
-                },
-            )
-        });
+        let retry_profile = document_retry_profile(ocr_profile);
         return reuse_existing_source_on_drop(
             store,
             case_id,
@@ -1473,41 +2274,66 @@ fn ingest_pdf_with_exprim(
     let session = match exprim::RenderSession::open_path(&file.path, None) {
         Ok(session) => session,
         Err(error) => {
-            if let Some(profile) = ocr_profile {
-                return enqueue_document_ocr_job(
+            let source_id = register_zero_segment_source(
+                store,
+                case_id,
+                production_id,
+                file,
+                &sha256,
+                byte_length,
+            )?;
+            let queued = match ocr_profile {
+                Some(profile) => enqueue_gpu_ocr_for_source(
                     store,
                     case_id,
                     production_id,
                     file,
-                    sha256,
+                    &sha256,
                     byte_length,
+                    &source_id,
                     profile,
-                    format!("Queued for GPU OCR (native text inspection failed: {error})."),
-                );
-            }
-            let mut fallback = register_browsable_media(store, case_id, production_id, file)?;
-            fallback.note =
-                format!("Registered original PDF; native text inspection skipped ({error}).");
-            return Ok(fallback);
+                )?,
+                None => enqueue_cpu_ocr_job(
+                    store,
+                    case_id,
+                    production_id,
+                    file,
+                    &sha256,
+                    byte_length,
+                    &source_id,
+                    Vec::new(),
+                )?,
+            };
+            return Ok(DropFileReport {
+                source_id: Some(source_id),
+                queued_job_id: Some(queued),
+                logical_name: file.logical_name.clone(),
+                modality: DropModality::Document,
+                extracted_passages: 0,
+                needs_adapter_processing: true,
+                already_in_case: false,
+                note: format!("Registered PDF and queued OCR (native inspection failed: {error})."),
+            });
         }
     };
 
     let page_count = session.page_count();
     let source_id = format!("source-{}", Uuid::now_v7());
     let mut segments = Vec::new();
-    let mut scanned_pages = 0_u32;
+    let mut pending_pages: Vec<u32> = Vec::new();
+    let mut page_rows: Vec<DocumentPageStatus> = Vec::new();
     let mut passage_count = 0_usize;
 
     for zero_based in 0..page_count {
         let page_num = zero_based + 1;
-        let Ok(evidence) = exprim::page_text_evidence(&session, zero_based, 1000, 1000) else {
-            scanned_pages += 1;
-            continue;
+        let evidence = match exprim::page_text_evidence(&session, zero_based, 1000, 1000) {
+            Ok(evidence) if evidence.trustworthy && !evidence.text.trim().is_empty() => evidence,
+            _ => {
+                pending_pages.push(page_num);
+                page_rows.push(pending_page_row(&source_id, page_num));
+                continue;
+            }
         };
-        if !evidence.trustworthy || evidence.text.trim().is_empty() {
-            scanned_pages += 1;
-            continue;
-        }
         let blocks = cluster_page_blocks(&evidence.text, &evidence.words);
         let page_bates = blocks
             .iter()
@@ -1559,24 +2385,7 @@ fn ingest_pdf_with_exprim(
             });
             passage_count += 1;
         }
-    }
-
-    // Hybrid routing: when GPU OCR is compiled and ready, any PDF with scanned
-    // pages skips placeholder insertion so the brokered document adapter imports
-    // the complete OCR'd source without colliding on source sha256.
-    if (scanned_pages > 0 || segments.is_empty())
-        && let Some(profile) = ocr_profile
-    {
-        return enqueue_document_ocr_job(
-            store,
-            case_id,
-            production_id,
-            file,
-            sha256,
-            byte_length,
-            profile,
-            format!("Queued for GPU OCR ({scanned_pages} scanned page(s) of {page_count})."),
-        );
+        page_rows.push(native_page_row(&source_id, page_num, &evidence.text));
     }
 
     let batch = NormalizedBatch {
@@ -1588,35 +2397,66 @@ fn ingest_pdf_with_exprim(
             media_type: file.modality.media_type(&file.path).to_owned(),
             source_kind: SourceKind::Document,
             temporal_relation: TemporalRelation::Unknown,
-            sha256,
+            sha256: sha256.clone(),
             byte_length,
-            integrity_status: crate::IntegrityStatus::Available,
-            disclosure_restriction: crate::DisclosureRestriction::Unrestricted,
+            integrity_status: IntegrityStatus::Available,
+            disclosure_restriction: DisclosureRestriction::Unrestricted,
             segments,
         }],
         edges: Vec::new(),
     };
     store.import_normalized(&batch)?;
     store.relink_source(&source_id, &file.path)?;
+    for row in &page_rows {
+        store.upsert_document_page(case_id, row)?;
+    }
 
-    let needs_adapter_processing = scanned_pages > 0;
-    let note = if passage_count > 0 && scanned_pages == 0 {
+    let queued_job_id = if pending_pages.is_empty() {
+        None
+    } else if let Some(profile) = ocr_profile {
+        Some(enqueue_gpu_ocr_for_source(
+            store,
+            case_id,
+            production_id,
+            file,
+            &sha256,
+            byte_length,
+            &source_id,
+            profile,
+        )?)
+    } else {
+        Some(enqueue_cpu_ocr_job(
+            store,
+            case_id,
+            production_id,
+            file,
+            &sha256,
+            byte_length,
+            &source_id,
+            pending_pages.clone(),
+        )?)
+    };
+
+    let needs_adapter_processing = !pending_pages.is_empty();
+    let note = if passage_count > 0 && pending_pages.is_empty() {
         format!(
             "Indexed {passage_count} native-text block(s) across {page_count} page(s) — searchable immediately."
         )
     } else if passage_count > 0 {
         format!(
-            "Indexed {passage_count} native-text block(s); {scanned_pages} scanned page(s) still need OCR."
+            "Indexed {passage_count} native-text block(s); {} page(s) queued for OCR.",
+            pending_pages.len()
         )
     } else {
         format!(
-            "Scanned PDF ({page_count} page(s)) attached for viewing; enable GPU OCR under Tools -> Setup & Hardware."
+            "PDF ({page_count} page(s)) registered; {} page(s) queued for OCR.",
+            pending_pages.len()
         )
     };
 
     Ok(DropFileReport {
         source_id: Some(source_id),
-        queued_job_id: None,
+        queued_job_id,
         logical_name: file.logical_name.clone(),
         modality: DropModality::Document,
         extracted_passages: passage_count,
@@ -1624,6 +2464,102 @@ fn ingest_pdf_with_exprim(
         already_in_case: false,
         note,
     })
+}
+
+#[cfg(feature = "gui-liminal")]
+fn pending_page_row(source_id: &str, page_number: u32) -> DocumentPageStatus {
+    DocumentPageStatus {
+        source_id: source_id.to_owned(),
+        page_number,
+        extraction_state: "pending".to_owned(),
+        extraction_method: None,
+        extractor_version: None,
+        word_count: None,
+        last_error: None,
+        processed_at: None,
+    }
+}
+
+#[cfg(feature = "gui-liminal")]
+fn native_page_row(source_id: &str, page_number: u32, text: &str) -> DocumentPageStatus {
+    DocumentPageStatus {
+        source_id: source_id.to_owned(),
+        page_number,
+        extraction_state: "native_text".to_owned(),
+        extraction_method: Some("exprim-native".to_owned()),
+        extractor_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+        word_count: Some(u32::try_from(text.split_whitespace().count()).unwrap_or(u32::MAX)),
+        last_error: None,
+        processed_at: None,
+    }
+}
+
+#[cfg(feature = "gui-liminal")]
+fn document_retry_profile(
+    ocr_profile: Option<&DocumentOcrProfile>,
+) -> Option<(PathBuf, AdapterProfile)> {
+    Some(match ocr_profile {
+        Some(profile) => (
+            profile.artifacts_root.clone(),
+            AdapterProfile::Document {
+                lege_ocr: profile.lege_ocr.clone(),
+                broker_bridge: profile.broker_bridge.clone(),
+                broker_endpoint: profile.broker_endpoint.clone(),
+                ocr: ModelRef {
+                    id: profile.model_id.clone(),
+                    revision: profile.model_revision.clone(),
+                },
+            },
+        ),
+        None => (
+            cpu_ocr_artifacts_root(),
+            AdapterProfile::DocumentCpuOcr {
+                language: "eng".to_owned(),
+                dpi: 300,
+                pages: Vec::new(),
+            },
+        ),
+    })
+}
+
+#[cfg(feature = "gui-liminal")]
+#[allow(clippy::too_many_arguments)]
+fn enqueue_gpu_ocr_for_source(
+    store: &mut Store,
+    case_id: &CaseId,
+    production_id: &str,
+    file: &ScannedDropFile,
+    sha256: &str,
+    byte_length: u64,
+    source_id: &str,
+    profile: &DocumentOcrProfile,
+) -> Result<String> {
+    let job_id = format!("job-{}", Uuid::now_v7());
+    let request = AdapterJobRequest {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: job_id.clone(),
+        case_id: case_id.0.clone(),
+        production_id: production_id.to_owned(),
+        source_id: source_id.to_owned(),
+        original_path: file.path.clone(),
+        original_sha256: sha256.to_owned(),
+        original_byte_length: byte_length,
+        logical_name: file.logical_name.clone(),
+        temporal_relation: TemporalRelationArg::Unknown,
+        artifacts_dir: profile.artifacts_root.join(&job_id),
+        profile: AdapterProfile::Document {
+            lege_ocr: profile.lege_ocr.clone(),
+            broker_bridge: profile.broker_bridge.clone(),
+            broker_endpoint: profile.broker_endpoint.clone(),
+            ocr: ModelRef {
+                id: profile.model_id.clone(),
+                revision: profile.model_revision.clone(),
+            },
+        },
+    };
+    let request_json = serde_json::to_string_pretty(&request)?;
+    let job = store.enqueue_intake_job(&NewIntakeJob { request_json })?;
+    Ok(job.id)
 }
 
 #[cfg(feature = "gui-liminal")]
@@ -1697,6 +2633,7 @@ fn union_word_bbox(words: &[exprim::NativeTextWord]) -> Option<[f64; 4]> {
     ])
 }
 
+#[allow(dead_code)]
 fn register_browsable_media(
     store: &mut Store,
     case_id: &CaseId,
@@ -1712,6 +2649,9 @@ fn register_browsable_media(
     }
     let summary_text = match file.modality {
         DropModality::Document => "Document attached; enable GPU OCR to extract text.".to_owned(),
+        DropModality::Image => "Image attached; queued for universal CPU OCR.".to_owned(),
+        DropModality::Docx => "DOCX attached; extracting paragraph text.".to_owned(),
+        DropModality::Archive => "Archive attached; members extracted safely.".to_owned(),
         DropModality::Audio => {
             "Audio recording attached and playable; run audio adapter to transcribe.".to_owned()
         }
@@ -1725,6 +2665,10 @@ fn register_browsable_media(
         }
         DropModality::SidecarData => {
             "Structured sidecar metadata cataloged in discovery inventory.".to_owned()
+        }
+        DropModality::CatalogOnly => {
+            "Unrecognized file type cataloged in discovery inventory without text extraction."
+                .to_owned()
         }
         DropModality::Unsupported => unreachable!(),
     };
@@ -1741,4 +2685,207 @@ fn register_browsable_media(
         already_in_case: false,
         note: summary_text,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    use zip::write::SimpleFileOptions;
+
+    fn open_case(store: &mut Store) -> (CaseId, String) {
+        let opened = store
+            .open_case(&crate::ProposedCase {
+                id: Some("case-drop-tests".to_owned()),
+                name: "State v. Drop".to_owned(),
+                reference: None,
+                jurisdiction: None,
+                production: None,
+            })
+            .expect("case");
+        let case_id = CaseId(opened.id);
+        let production = store
+            .open_production(
+                &case_id,
+                &crate::ProposedProduction {
+                    id: Some("prod-drop-tests".to_owned()),
+                    label: "Production 1".to_owned(),
+                    received_at: None,
+                    producing_party: None,
+                    notes: None,
+                },
+            )
+            .expect("production");
+        (case_id, production.id)
+    }
+
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        let file = File::create(path).expect("create zip");
+        let mut writer = zip::ZipWriter::new(file);
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for (name, bytes) in entries {
+            writer.start_file(*name, options).expect("start entry");
+            writer.write_all(bytes).expect("write entry");
+        }
+        writer.finish().expect("finish zip");
+    }
+
+    fn plan_for(files: Vec<ScannedDropFile>) -> DiscoveryDropPlan {
+        DiscoveryDropPlan {
+            suggested_production_label: "Discovery".to_owned(),
+            files,
+            skipped: Vec::new(),
+        }
+    }
+
+    fn scanned(path: PathBuf) -> ScannedDropFile {
+        let byte_length = std::fs::metadata(&path).expect("metadata").len();
+        let logical_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("original")
+            .to_owned();
+        ScannedDropFile {
+            modality: DropModality::from_path(&path),
+            path,
+            logical_name,
+            byte_length,
+        }
+    }
+
+    #[test]
+    fn docx_paragraphs_are_extracted_from_document_xml() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("motion.docx");
+        let xml = br#"<?xml version="1.0"?>
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+              <w:body>
+                <w:p><w:r><w:t>Hello</w:t></w:r><w:r><w:t xml:space="preserve"> world &amp; counsel</w:t></w:r></w:p>
+                <w:p><w:r><w:t>Second paragraph</w:t></w:r></w:p>
+                <w:p></w:p>
+              </w:body>
+            </w:document>"#;
+        write_zip(&path, &[("word/document.xml", xml)]);
+        let paragraphs = extract_docx_text(&path).expect("docx text");
+        assert_eq!(
+            paragraphs,
+            vec![
+                "Hello world & counsel".to_owned(),
+                "Second paragraph".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn safe_zip_extraction_rejects_zip_slip_and_does_not_recurse() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let inner = dir.path().join("inner.zip");
+        write_zip(&inner, &[("deep.txt", b"nested")]);
+        let inner_bytes = std::fs::read(&inner).expect("read inner");
+        let archive = dir.path().join("discovery.zip");
+        write_zip(
+            &archive,
+            &[
+                ("evidence/a.txt", b"hello"),
+                ("bundle/inner.zip", &inner_bytes),
+            ],
+        );
+        let extract_dir = dir.path().join("out");
+        let members = extract_safe_zip_members(&archive, &extract_dir).expect("extract");
+        assert_eq!(members.len(), 2);
+        let nested = members
+            .iter()
+            .find(|member| member.member_name == "bundle/inner.zip")
+            .expect("nested member");
+        assert!(nested.nested_archive);
+        assert!(!extract_dir.join("deep.txt").exists());
+
+        let evil = dir.path().join("evil.zip");
+        write_zip(&evil, &[("../escape.txt", b"escape")]);
+        assert!(extract_safe_zip_members(&evil, &dir.path().join("evil-out")).is_err());
+        assert!(!dir.path().join("escape.txt").exists());
+    }
+
+    #[test]
+    fn plain_text_is_indexed_and_unknown_extensions_are_cataloged() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("notes.txt"),
+            b"The defendant arrived at 9pm and signed the log.",
+        )
+        .expect("write txt");
+        std::fs::write(dir.path().join("ledger.xlsx"), b"fake-xlsx-bytes").expect("write xlsx");
+
+        let plan = scan_discovery_paths(&[dir.path().to_path_buf()], "2026-01-01").expect("scan");
+        assert!(
+            plan.files
+                .iter()
+                .any(|file| file.logical_name == "ledger.xlsx"
+                    && file.modality == DropModality::CatalogOnly)
+        );
+
+        let mut store = Store::in_memory().expect("store");
+        let (case_id, production) = open_case(&mut store);
+        let outcome = ingest_drop_plan_with_profiles(
+            &mut store,
+            &case_id,
+            &production,
+            "Production 1",
+            &plan,
+            &IntakeProfiles::default(),
+        )
+        .expect("ingest");
+        assert!(outcome.extracted_passages >= 1);
+        let hits = store.search(&case_id, "defendant", 10).expect("search");
+        assert!(!hits.is_empty(), "plain text should be searchable");
+
+        let ledger = store.discovery_ledger(&case_id).expect("ledger");
+        let xlsx = ledger
+            .iter()
+            .find(|item| item.source == "ledger.xlsx")
+            .expect("xlsx cataloged");
+        assert_eq!(xlsx.integrity_status, "available");
+        assert_eq!(xlsx.source_kind, "other");
+    }
+
+    #[test]
+    fn damaged_pdf_is_isolated_while_valid_sibling_is_indexed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let damaged = dir.path().join("damaged.pdf");
+        std::fs::write(&damaged, b"%PDF-1.4 this is not a real pdf object stream").expect("pdf");
+        let sibling = dir.path().join("sibling.txt");
+        std::fs::write(&sibling, b"Searchable sibling content about the warrant.").expect("txt");
+
+        let plan = plan_for(vec![scanned(damaged), scanned(sibling)]);
+        let mut store = Store::in_memory().expect("store");
+        let (case_id, production) = open_case(&mut store);
+        let outcome = ingest_drop_plan_with_profiles(
+            &mut store,
+            &case_id,
+            &production,
+            "Production 1",
+            &plan,
+            &IntakeProfiles::default(),
+        )
+        .expect("ingest");
+        assert_eq!(outcome.files.len(), 2);
+        let txt = outcome
+            .files
+            .iter()
+            .find(|report| report.logical_name == "sibling.txt")
+            .expect("txt report");
+        assert!(txt.source_id.is_some());
+        assert!(txt.extracted_passages >= 1);
+        let pdf = outcome
+            .files
+            .iter()
+            .find(|report| report.logical_name == "damaged.pdf")
+            .expect("pdf report");
+        assert!(!pdf.note.is_empty());
+        assert!(!pdf.note.starts_with("Failed:"));
+        let hits = store.search(&case_id, "warrant", 10).expect("search");
+        assert!(!hits.is_empty());
+    }
 }
