@@ -60,3 +60,21 @@ __pycache__/
 /.sdk/
 # The TensorRT zip from developer.nvidia.com, which that script looks for here.
 /TensorRT*.zip
+
+# Release hardening: private, copyrighted, and scratch artifacts must never
+# reach a public release, even when they land in a subdirectory rather than at
+# the repository root. The root-anchored rules above are kept as they were.
+PD-reference/
+Gideon-agent-pack-*.zip
+TensorRT-*.zip
+Damion_1-2.jpg
+.dev-install/
+.agent/scratch/
+
+# Local databases and their journals, wherever they are created.
+*.sqlite
+*.sqlite-journal
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
