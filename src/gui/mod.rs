@@ -38,7 +38,8 @@ use crate::{
     ProposedElementMapping, ProposedEntity, ProposedInterpretation, ProposedLink,
     ProposedOccurrence, ProposedProduction, ProposedProposition, ProposedSourceProfile,
     PropositionPacket, ReviewDecision, ReviewEvent, ReviewQueueItem, ReviewState, ReviewTarget,
-    SceneOcrCandidateRow, SearchHit, SourceAlignmentSummary, SourceLocation, SourceProfile, Store,
+    IndexCoverage, SceneOcrCandidateRow, SearchHit, SearchPage, SearchRequest,
+    SourceAlignmentSummary, SourceLocation, SourceProfile, Store,
     SuggestionKind, SyncCandidateRow, TemporalStance, TimeEntry, TimelineEntry,
     VisualIndexCandidate, VisualReadiness, VisualSearchHit, WitnessStatement, WorkProductVersion,
     enqueue_audio_diarize_job, enqueue_audio_events_job, enqueue_source_processing,
@@ -975,6 +976,26 @@ impl Workspace {
     /// Current hash-verified path record for one source.
     pub fn source_location(&self, source_id: &str) -> GuiResult<SourceLocation> {
         Ok(self.store.source_location(source_id)?)
+    }
+
+    /// Registered SHA-256 of one source's untouched original, when known.
+    pub fn source_sha256(&self, source_id: &str) -> GuiResult<Option<String>> {
+        let case_id = self.active_case_id()?.clone();
+        Ok(self
+            .store
+            .source_identity(&case_id, source_id)
+            .ok()
+            .map(|(_, _, _, sha256, _)| sha256))
+    }
+
+    /// One ranked, faceted full-text search page over the selected case.
+    pub fn search_page(&self, request: &SearchRequest) -> GuiResult<SearchPage> {
+        Ok(self.store.search_page(self.active_case_id()?, request)?)
+    }
+
+    /// How much of the selected case the search index actually covers.
+    pub fn index_coverage(&self) -> GuiResult<IndexCoverage> {
+        Ok(self.store.index_coverage(self.active_case_id()?)?)
     }
 
     /// Renders one case read model as presentation-ready text.
@@ -4402,34 +4423,44 @@ impl Workspace {
     ) -> GuiResult<PreviewDescriptor> {
         let location = self.store.source_location(source_id)?;
         let path = location.path;
-        let exists = path.is_file();
-        if !exists {
+        if !path.is_file() {
             return Ok(PreviewDescriptor::Unavailable {
                 locator: source_id.to_owned(),
                 reason: format!("original missing at {}", path.display()),
             });
         }
+        // A file merely existing at the recorded path proves nothing: the bytes
+        // on disk are re-hashed against the source row before any preview is
+        // allowed to call itself verified context.
+        let verified = self
+            .store
+            .source_identity(&location.case_id, source_id)
+            .ok()
+            .and_then(|(_, _, _, sha256, _)| {
+                crate::storage_vault::verify_file_sha256(&path, &sha256).ok()
+            })
+            .unwrap_or(false);
         Ok(match source_kind {
             "document" => PreviewDescriptor::Document {
                 original_path: Some(path),
                 page: 1,
                 bounding_box: None,
                 page_image: None,
-                verified_context: true,
+                verified_context: verified,
             },
             "audio" => PreviewDescriptor::Audio {
                 original_path: Some(path),
                 start_ms: 0,
                 end_ms: 0,
                 waveform: None,
-                verified_context: true,
+                verified_context: verified,
             },
             "video" => PreviewDescriptor::Video {
                 original_path: Some(path),
                 start_ms: 0,
                 end_ms: 0,
                 frames: Vec::new(),
-                verified_context: true,
+                verified_context: verified,
             },
             _ => PreviewDescriptor::Unavailable {
                 locator: source_id.to_owned(),
