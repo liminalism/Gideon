@@ -1122,6 +1122,19 @@ record evidence-intake-project.evidence.sync-known-offset/1 : evidence {
         """
 }
 
+record evidence-intake-project.evidence.v0-4-prerelease-acceptance-scale/1 : evidence {
+    title "Pre-release acceptance and 1,000-doc / 9,500-passage scale run"
+    state verified
+    result pass
+    method command
+    observed_at git:ad28418a02c43e22d3b0a2ab2c0020d640e2fe10
+    command "cargo test --all-features --test pre_release_acceptance"
+    summary """
+        7/7 acceptance tests passed in 1.45s (debug build): 1,000-doc / 9,500-passage faceted FTS5 query returned 272 hits in 67ms; vault copy/verified-move/ref, source_preview tamper refusal, DOCX/TXT/safe-ZIP/damaged-PDF isolation, pause/resume recovery, cross-PC backup/restore, and private temp export cleanup all passed.
+        """
+    author "dk"
+}
+
 record evidence-intake-project.evidence.video-analyze-one-batch/1 : evidence {
     title "1 passed: analyze imports scenes, boxes and captions in one batch."
     state verified

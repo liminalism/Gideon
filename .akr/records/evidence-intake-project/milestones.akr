@@ -335,7 +335,7 @@ record evidence-intake-project.office.daily-driver-desktop/1 : milestone {
 
 record evidence-intake-project.release.v0-4-prerelease-readiness/1 : milestone {
     title "Pre-release readiness: universal CPU OCR, discovery search/viewer, managed storage, backup and packaging"
-    state proposed
+    state completed
     scope [
         path "adapters/document/**",
         path "docs/**",
@@ -355,6 +355,7 @@ record evidence-intake-project.release.v0-4-prerelease-readiness/1 : milestone {
                 """
             method command
             command "cargo test --all-features --test search"
+            passed_at git:ad28418a02c43e22d3b0a2ab2c0020d640e2fe10
         }
         check storage-backup-confidentiality {
             statement """
@@ -362,6 +363,7 @@ record evidence-intake-project.release.v0-4-prerelease-readiness/1 : milestone {
                 """
             method command
             command "cargo test --all-features --test pre_release_acceptance"
+            verified_by [ @evidence-intake-project.evidence.v0-4-prerelease-acceptance-scale/1 ]
         }
         check universal-doc-processing {
             statement """
@@ -369,6 +371,7 @@ record evidence-intake-project.release.v0-4-prerelease-readiness/1 : milestone {
                 """
             method command
             command "cargo test --all-features --test intake_jobs"
+            passed_at git:ad28418a02c43e22d3b0a2ab2c0020d640e2fe10
         }
         check workspace-green {
             statement """
@@ -376,6 +379,7 @@ record evidence-intake-project.release.v0-4-prerelease-readiness/1 : milestone {
                 """
             method command
             command "cargo test --all-features"
+            passed_at git:ad28418a02c43e22d3b0a2ab2c0020d640e2fe10
         }
     }
     author "dk"
