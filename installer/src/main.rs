@@ -699,7 +699,8 @@ struct InstallerScreen {
     progress: f32,
     module_progress: Option<(String, f32)>,
     logs: Vec<String>,
-    log_scroll: ScrollState,
+    advanced_open: bool,
+    adv_scroll: ScrollState,
     summary: Option<InstallSummary>,
     event_rx: Option<Receiver<InstallEvent>>,
     picker_tx: Sender<()>,
@@ -773,7 +774,8 @@ impl InstallerScreen {
             progress: 0.0,
             module_progress: None,
             logs: Vec::new(),
-            log_scroll: ScrollState::default(),
+            advanced_open: false,
+            adv_scroll: ScrollState::default(),
             summary: None,
             event_rx: None,
             picker_tx,
@@ -888,6 +890,43 @@ impl InstallerScreen {
             });
     }
 
+    /// Whether the single top-level media checkbox is on: every pack that
+    /// needs a download has been opted into.
+    fn media_enabled(&self) -> bool {
+        let plans = [
+            (self.download_speech, &self.speech_plan),
+            (self.download_visual, &self.visual_plan),
+            (self.download_diarization, &self.diarization_plan),
+            (self.download_acoustic, &self.acoustic_plan),
+            (self.download_caption, &self.caption_plan),
+        ];
+        for (enabled, plan) in plans {
+            if matches!(plan, ModelDownloadPlan::Download { .. }) && !enabled {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Applies the single top-level media checkbox to every downloadable pack.
+    fn set_media(&mut self, enabled: bool) {
+        if matches!(self.speech_plan, ModelDownloadPlan::Download { .. }) {
+            self.download_speech = enabled;
+        }
+        if matches!(self.visual_plan, ModelDownloadPlan::Download { .. }) {
+            self.download_visual = enabled;
+        }
+        if matches!(self.diarization_plan, ModelDownloadPlan::Download { .. }) {
+            self.download_diarization = enabled;
+        }
+        if matches!(self.acoustic_plan, ModelDownloadPlan::Download { .. }) {
+            self.download_acoustic = enabled;
+        }
+        if matches!(self.caption_plan, ModelDownloadPlan::Download { .. }) {
+            self.download_caption = enabled;
+        }
+    }
+
     fn launch_installed(&self) {
         let Some(summary) = &self.summary else {
             return;
@@ -924,272 +963,225 @@ impl Screen for InstallerScreen {
         let bounds = ui.painter.bounds();
         let outer = Insets::uniform(16).scaled(ui.scale).apply(bounds);
         let gap = ui.px(8);
-        let heading = ui.text_style(TextStyle::new(UI_FONT, 17.0));
+        let heading = ui.text_style(TextStyle::new(UI_FONT, 18.0));
         let body = ui.text_style(TextStyle::new(UI_FONT, 13.0));
-        let mono = ui.text_style(TextStyle::new(MONO_FONT, 11.0));
+        let small = ui.text_style(TextStyle::new(UI_FONT, 12.0));
         let primary = theme::primary_button();
         let neutral = theme::neutral_button();
+        let editable = matches!(self.phase, Phase::Ready | Phase::Failed);
 
         let rows = vstack(
             outer,
             gap,
             &[
-                Length::Px(ui.px(32)),
-                Length::Px(ui.px(20)),
-                Length::Px(ui.px(28)),
-                Length::Px(ui.px(20)),
-                Length::Px(ui.px(24)),
-                Length::Px(ui.px(24)),
-                Length::Px(ui.px(24)),
-                Length::Px(ui.px(24)),
-                Length::Px(ui.px(24)),
-                Length::Px(ui.px(24)),
-                Length::Px(ui.px(24)),
-                Length::Px(ui.px(24)),
-                Length::Px(ui.px(20)),
-                Length::Px(ui.px(20)),
-                Length::Px(ui.px(14)),
-                Length::Px(ui.px(20)),
-                Length::Px(ui.px(10)),
-                Length::FILL,
-                Length::Px(ui.px(34)),
+                Length::Px(ui.px(26)), // 0 Welcome title
+                Length::Px(ui.px(18)), // 1 Subtitle
+                Length::Px(ui.px(22)), // 2 Trust banner
+                Length::Px(ui.px(62)), // 3 Standard installation
+                Length::Px(ui.px(50)), // 4 Optional media processing
+                Length::Px(ui.px(50)), // 5 Optional NVIDIA acceleration
+                Length::Px(ui.px(22)), // 6 Advanced drawer header
+                Length::FILL,          // 7 Advanced drawer body
+                Length::Px(ui.px(18)), // 8 Step label
+                Length::Px(ui.px(12)), // 9 Progress bar
+                Length::Px(ui.px(12)), // 10 Module label
+                Length::Px(ui.px(8)),  // 11 Module bar
+                Length::Px(ui.px(34)), // 12 Action bar
             ],
         );
 
-        // Header + edition badge
-        let header = hstack(rows[0], gap, &[Length::FILL, Length::Px(ui.px(164))]);
+        // Welcome header
         ui.label_styled(
-            header[0],
-            &format!("Gideon {EXPECTED_VERSION} Setup"),
+            rows[0],
+            "Welcome to Gideon",
             heading,
             palette::INK,
             Align::Left,
         );
-        let (flavor_label, flavor_tone) = if is_nvidia_flavor() {
-            ("NVIDIA GPU OCR EDITION", BadgeTone::Ok)
-        } else {
-            ("CPU EDITION", BadgeTone::Neutral)
-        };
-        theme::status_badge(ui, header[1], flavor_label, flavor_tone);
-
-        // Install location
-        ui.label(
-            rows[1],
-            "Program folder (per-user, no administrator prompt required):",
-            palette::MUTED,
-            Align::Left,
-        );
-        let path_row = hstack(rows[2], gap, &[Length::FILL, Length::Px(ui.px(86))]);
-        let editable = matches!(self.phase, Phase::Ready | Phase::Failed);
-        ui.text_field(
-            &mut self.install_field,
-            path_row[0],
-            "Install directory",
-            !editable,
-            false,
-        );
-        if editable && theme::btn(ui, path_row[1], "Browse...", body, neutral) {
-            let _ = self.picker_tx.send(());
-        }
-
-        // Case data directory
         ui.label_styled(
-            rows[3],
-            &format!(
-                "Case data: {} (preserved on upgrade and uninstall)",
-                self.data_path.display()
-            ),
-            mono,
+            rows[1],
+            "Local case and evidence management",
+            body,
+            palette::MUTED,
+            Align::Left,
+        );
+        let trust = ui.flat_panel(rows[2], palette::OK_FILL, palette::OK_EDGE, false);
+        ui.label_styled(
+            trust.inset(ui.px(4)),
+            "Your files and case information remain on your computer.",
+            small,
+            palette::OK_TEXT,
+            Align::Left,
+        );
+
+        // Tier 1: standard installation, always included.
+        let standard_card = ui.flat_panel(rows[3], palette::PANEL, palette::EDGE, false);
+        let standard_lines = vstack(
+            standard_card.inset(ui.px(8)),
+            ui.px(2),
+            &[
+                Length::Px(ui.px(18)),
+                Length::Px(ui.px(16)),
+                Length::Px(ui.px(16)),
+            ],
+        );
+        ui.label_styled(
+            standard_lines[0],
+            "1.  Standard installation (always included)",
+            body,
+            palette::INK,
+            Align::Left,
+        );
+        ui.label_styled(
+            standard_lines[1],
+            "Case management, court calendar, embedded PDF viewer, document search,",
+            small,
+            palette::MUTED,
+            Align::Left,
+        );
+        ui.label_styled(
+            standard_lines[2],
+            "and built-in CPU OCR. No graphics card required.",
+            small,
             palette::MUTED,
             Align::Left,
         );
 
-        // Detected hardware
-        let hw_row = hstack(rows[4], gap, &[Length::Px(ui.px(116)), Length::FILL]);
-        if let Some(gpu) = &self.gpu {
-            theme::status_badge(ui, hw_row[0], "NVIDIA GPU", BadgeTone::Ok);
-            ui.label_styled(
-                hw_row[1],
-                &format!(
-                    "{} ({} MiB VRAM, driver {})",
-                    gpu.name, gpu.total_vram_mib, gpu.driver_version
-                ),
-                mono,
-                palette::INK,
-                Align::Left,
-            );
-        } else {
-            theme::status_badge(ui, hw_row[0], "CPU MODE", BadgeTone::Neutral);
-            ui.label_styled(
-                hw_row[1],
-                "No NVIDIA GPU detected via nvidia-smi (native-text PDFs run on CPU)",
-                mono,
-                palette::MUTED,
-                Align::Left,
-            );
+        // Tier 2: optional media processing, one clean checkbox.
+        let mut media = self.media_enabled();
+        let media_before = media;
+        let media_card = ui.flat_panel(rows[4], palette::PANEL, palette::EDGE, false);
+        let media_lines = vstack(
+            media_card.inset(ui.px(8)),
+            ui.px(2),
+            &[Length::Px(ui.px(18)), Length::Px(ui.px(16))],
+        );
+        draw_choice(
+            ui,
+            media_lines[0],
+            &mut media,
+            "2.  Optional media processing",
+            editable,
+            body,
+        );
+        if media != media_before {
+            self.set_media(media);
         }
+        ui.label_styled(
+            media_lines[1],
+            "Offline audio transcription, speaker separation, and video indexing.",
+            small,
+            palette::MUTED,
+            Align::Left,
+        );
 
-        // Options
-        draw_toggle(
-            ui,
-            rows[5],
-            &mut self.desktop_shortcut,
-            "Create Desktop shortcut",
-            editable,
-            body,
-        );
-        draw_toggle(
-            ui,
-            rows[6],
-            &mut self.start_menu_shortcut,
-            "Create Start Menu shortcut",
-            editable,
-            body,
-        );
-        match &self.gpu_plan {
-            GpuOcrPlan::Compile => draw_toggle(
-                ui,
-                rows[7],
-                &mut self.compile_trt,
-                "Compile GPU OCR engine now (~5-10 min, one-time per GPU/driver)",
-                editable,
-                body,
-            ),
-            GpuOcrPlan::DownloadAndCompile { megabytes } => {
-                draw_toggle(
+        // Tier 3: optional NVIDIA GPU acceleration, only when relevant.
+        if is_nvidia_flavor() {
+            let gpu_card = ui.flat_panel(rows[5], palette::PANEL, palette::EDGE, false);
+            let gpu_lines = vstack(
+                gpu_card.inset(ui.px(8)),
+                ui.px(2),
+                &[Length::Px(ui.px(18)), Length::Px(ui.px(16))],
+            );
+            if matches!(
+                self.gpu_plan,
+                GpuOcrPlan::Compile | GpuOcrPlan::DownloadAndCompile { .. }
+            ) {
+                draw_choice(
                     ui,
-                    rows[7],
+                    gpu_lines[0],
                     &mut self.compile_trt,
-                    "Set up GPU OCR now (download, then a 5-10 min engine compile)",
+                    "3.  Optional NVIDIA GPU acceleration",
                     editable,
                     body,
                 );
-                let speech_suffix = match self.speech_plan {
-                    ModelDownloadPlan::Download { megabytes: sm } => {
-                        format!(" + ~{sm} MB speech (CC-BY-4.0)")
-                    }
-                    ModelDownloadPlan::Bundled => String::new(),
-                };
-                // TensorRT comes from NVIDIA under NVIDIA's licence, not from us.
                 ui.label_styled(
-                    rows[12],
-                    &format!("Downloads NVIDIA TensorRT (~{megabytes} MB){speech_suffix}."),
-                    mono,
+                    gpu_lines[1],
+                    "Faster OCR on supported NVIDIA hardware.",
+                    small,
+                    palette::MUTED,
+                    Align::Left,
+                );
+            } else {
+                let note = match &self.gpu_plan {
+                    GpuOcrPlan::Standby => {
+                        "Activates when an NVIDIA GPU and driver are present."
+                    }
+                    GpuOcrPlan::Blocked(reason) => reason.as_str(),
+                    _ => "Not available in this edition.",
+                };
+                ui.label_styled(
+                    gpu_lines[0],
+                    "3.  NVIDIA GPU acceleration",
+                    body,
+                    palette::MUTED,
+                    Align::Left,
+                );
+                ui.label_styled(
+                    gpu_lines[1],
+                    &theme::truncate_chars(note, 84),
+                    small,
                     palette::MUTED,
                     Align::Left,
                 );
             }
-            GpuOcrPlan::Standby => ui.label(
+        }
+
+        // Advanced settings drawer: every technical knob lives in here, and it
+        // starts collapsed so a standard install is just three clean choices.
+        let advanced_header = ui.flat_panel(rows[6], palette::PANEL, palette::EDGE, false);
+        if ui.input.take_click(advanced_header) {
+            self.advanced_open = !self.advanced_open;
+        }
+        let caret = if self.advanced_open { "[-]" } else { "[+]" };
+        ui.label_styled(
+            advanced_header.inset(ui.px(4)),
+            &format!("{caret}  Advanced settings & diagnostics"),
+            small,
+            palette::MUTED,
+            Align::Left,
+        );
+        if self.advanced_open {
+            self.draw_advanced(ui, rows[7], editable);
+        } else {
+            let hint = vstack(
                 rows[7],
-                "GPU OCR pack will install in standby until an NVIDIA GPU & driver are present.",
+                ui.px(6),
+                &[
+                    Length::Px(ui.px(18)),
+                    Length::Px(ui.px(16)),
+                    Length::Px(ui.px(16)),
+                    Length::Px(ui.px(16)),
+                ],
+            );
+            ui.label_styled(
+                hint[0],
+                "A standard install needs no choices:",
+                small,
+                palette::INK,
+                Align::Left,
+            );
+            ui.label_styled(
+                hint[1],
+                "- Installed for this Windows user, with no administrator prompt.",
+                small,
                 palette::MUTED,
                 Align::Left,
-            ),
-            GpuOcrPlan::Blocked(reason) => ui.label(
-                rows[7],
-                &theme::truncate_chars(reason, 92),
-                palette::DANGER_TEXT,
-                Align::Left,
-            ),
-            GpuOcrPlan::Unavailable => match &self.speech_plan {
-                ModelDownloadPlan::Download { megabytes } => {
-                    draw_toggle(
-                        ui,
-                        rows[7],
-                        &mut self.download_speech,
-                        &format!(
-                            "Download speech transcription model (~{megabytes} MB, 25 languages, CPU)"
-                        ),
-                        editable,
-                        body,
-                    );
-                    ui.label_styled(
-                        rows[12],
-                        "Includes typed PDF extraction, audio transcription, and video scenes on CPU.",
-                        mono,
-                        palette::MUTED,
-                        Align::Left,
-                    );
-                }
-                ModelDownloadPlan::Bundled => ui.label(
-                    rows[7],
-                    "CPU Edition includes typed PDF extraction, bundled offline speech, and video scenes.",
-                    palette::MUTED,
-                    Align::Left,
-                ),
-            },
-        }
-        match &self.visual_plan {
-            ModelDownloadPlan::Download { megabytes } => draw_toggle(
-                ui,
-                rows[8],
-                &mut self.download_visual,
-                &format!(
-                    "Download visual video search model (~{megabytes} MB, SigLIP 2, Apache-2.0, CPU)"
-                ),
-                editable,
-                body,
-            ),
-            ModelDownloadPlan::Bundled => ui.label(
-                rows[8],
-                "Offline visual video search model (SigLIP 2, CPU) is bundled.",
+            );
+            ui.label_styled(
+                hint[2],
+                "- Existing cases, databases, and your files are preserved.",
+                small,
                 palette::MUTED,
                 Align::Left,
-            ),
-        }
-        match &self.diarization_plan {
-            ModelDownloadPlan::Download { megabytes } => draw_toggle(
-                ui,
-                rows[9],
-                &mut self.download_diarization,
-                &format!(
-                    "Download speaker diarization model (~{megabytes} MB, PyAnnote + WeSpeaker, CPU)"
-                ),
-                editable,
-                body,
-            ),
-            ModelDownloadPlan::Bundled => ui.label(
-                rows[9],
-                "Offline anonymous speaker diarization model (SPEAKER_nn, CPU) is bundled.",
+            );
+            ui.label_styled(
+                hint[3],
+                "- Change any detail under Advanced settings before installing.",
+                small,
                 palette::MUTED,
                 Align::Left,
-            ),
-        }
-        match &self.acoustic_plan {
-            ModelDownloadPlan::Download { megabytes } => draw_toggle(
-                ui,
-                rows[10],
-                &mut self.download_acoustic,
-                &format!(
-                    "Download acoustic event tagger (~{megabytes} MB, sirens/gunshots/shouting, CPU)"
-                ),
-                editable,
-                body,
-            ),
-            ModelDownloadPlan::Bundled => ui.label(
-                rows[10],
-                "Offline acoustic event tagger (CPU) is bundled.",
-                palette::MUTED,
-                Align::Left,
-            ),
-        }
-        match &self.caption_plan {
-            ModelDownloadPlan::Download { megabytes } => draw_toggle(
-                ui,
-                rows[11],
-                &mut self.download_caption,
-                &format!(
-                    "Download bounded VLM scene skim model (~{megabytes} MB, Qwen2.5-VL-3B, GPU/CPU)"
-                ),
-                editable,
-                body,
-            ),
-            ModelDownloadPlan::Bundled => ui.label(
-                rows[11],
-                "Offline bounded VLM scene skim model (Qwen2.5-VL-3B) is bundled.",
-                palette::MUTED,
-                Align::Left,
-            ),
+            );
         }
 
         // Step label + progress bar
@@ -1200,9 +1192,9 @@ impl Screen for InstallerScreen {
         } else {
             palette::INK
         };
-        ui.label(rows[13], &self.step_text, step_color, Align::Left);
+        ui.label(rows[8], &self.step_text, step_color, Align::Left);
 
-        let bar = ui.flat_panel(rows[14], palette::PANEL, palette::EDGE, false);
+        let bar = ui.flat_panel(rows[9], palette::PANEL, palette::EDGE, false);
         let fill_w = ((bar.w as f32) * self.progress.clamp(0.0, 1.0)).round() as i32;
         if fill_w > 0 {
             let fill_color = if self.phase == Phase::Failed {
@@ -1219,8 +1211,8 @@ impl Screen for InstallerScreen {
         }
 
         if let Some((label, fraction)) = &self.module_progress {
-            ui.label(rows[15], label, palette::INK, Align::Left);
-            let module_bar = ui.flat_panel(rows[16], palette::PANEL, palette::EDGE, false);
+            ui.label(rows[10], label, palette::INK, Align::Left);
+            let module_bar = ui.flat_panel(rows[11], palette::PANEL, palette::EDGE, false);
             let width = (module_bar.w as f32 * fraction).round() as i32;
             if width > 0 {
                 ui.painter.fill_rect(
@@ -1230,36 +1222,9 @@ impl Screen for InstallerScreen {
             }
         }
 
-        // Scrollable log output
-        let log_panel = ui.flat_panel(rows[17], palette::PANEL, palette::EDGE, false);
-        if self.logs.is_empty() {
-            ui.label(
-                log_panel.inset(ui.px(10)),
-                "Installation log will appear here.",
-                palette::MUTED,
-                Align::Left,
-            );
-        } else {
-            let heights = vec![ui.px(18); self.logs.len()];
-            ui.scroll_list(
-                &mut self.log_scroll,
-                log_panel.inset(ui.px(4)),
-                &heights,
-                |ui, i, r| {
-                    ui.label_styled(
-                        r,
-                        &theme::truncate_chars(&self.logs[i], 88),
-                        mono,
-                        palette::INK,
-                        Align::Left,
-                    );
-                },
-            );
-        }
-
         // Action bar
         let btns = hstack(
-            rows[18],
+            rows[12],
             gap,
             &[Length::FILL, Length::Px(ui.px(110)), Length::Px(ui.px(150))],
         );
@@ -1293,6 +1258,349 @@ impl Screen for InstallerScreen {
                 }
             }
         }
+    }
+}
+
+impl InstallerScreen {
+    /// The collapsible drawer body: install paths, hardware, shortcuts, each
+    /// model pack, and the diagnostics log, all in one scrollable list.
+    fn draw_advanced(&mut self, ui: &mut Ui<'_>, area: Rect, editable: bool) {
+        let body = ui.text_style(TextStyle::new(UI_FONT, 13.0));
+        let small = ui.text_style(TextStyle::new(UI_FONT, 12.0));
+        let mono = ui.text_style(TextStyle::new(MONO_FONT, 11.0));
+        let neutral = theme::neutral_button();
+
+        let mut rows = vec![
+            AdvRow::InstallLabel,
+            AdvRow::InstallPath,
+            AdvRow::DataPath,
+            AdvRow::Hardware,
+            AdvRow::DesktopShortcut,
+            AdvRow::StartMenuShortcut,
+        ];
+        if is_nvidia_flavor() {
+            rows.push(AdvRow::GpuToggle);
+            rows.push(AdvRow::GpuNote);
+        }
+        rows.extend([
+            AdvRow::Speech,
+            AdvRow::Visual,
+            AdvRow::Diarization,
+            AdvRow::Acoustic,
+            AdvRow::Caption,
+            AdvRow::LogHeader,
+        ]);
+        if self.logs.is_empty() {
+            rows.push(AdvRow::LogEmpty);
+        } else {
+            rows.extend((0..self.logs.len()).map(AdvRow::LogLine));
+        }
+
+        let heights: Vec<i32> = rows.iter().map(|row| ui.px(row.height())).collect();
+        let mut scroll = std::mem::take(&mut self.adv_scroll);
+        ui.scroll_list(&mut scroll, area, &heights, |ui, i, rect| {
+            self.draw_advanced_row(ui, rows[i], rect, editable, body, small, mono, neutral);
+        });
+        self.adv_scroll = scroll;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_advanced_row(
+        &mut self,
+        ui: &mut Ui<'_>,
+        row: AdvRow,
+        area: Rect,
+        editable: bool,
+        body: TextStyle,
+        small: TextStyle,
+        mono: TextStyle,
+        neutral: ButtonStyle,
+    ) {
+        match row {
+            AdvRow::InstallLabel => ui.label(
+                area,
+                "Program folder (per-user, no administrator prompt required):",
+                palette::MUTED,
+                Align::Left,
+            ),
+            AdvRow::InstallPath => {
+                let cols = hstack(area, ui.px(8), &[Length::FILL, Length::Px(ui.px(86))]);
+                ui.text_field(
+                    &mut self.install_field,
+                    cols[0],
+                    "Install directory",
+                    !editable,
+                    false,
+                );
+                if editable && theme::btn(ui, cols[1], "Browse...", body, neutral) {
+                    let _ = self.picker_tx.send(());
+                }
+            }
+            AdvRow::DataPath => ui.label_styled(
+                area,
+                &format!(
+                    "Case data: {} (preserved on upgrade and uninstall)",
+                    self.data_path.display()
+                ),
+                mono,
+                palette::MUTED,
+                Align::Left,
+            ),
+            AdvRow::Hardware => {
+                let cols = hstack(area, ui.px(8), &[Length::Px(ui.px(100)), Length::FILL]);
+                if let Some(gpu) = &self.gpu {
+                    theme::status_badge(ui, cols[0], "NVIDIA GPU", BadgeTone::Ok);
+                    ui.label_styled(
+                        cols[1],
+                        &format!(
+                            "{} ({} MiB VRAM, driver {})",
+                            gpu.name, gpu.total_vram_mib, gpu.driver_version
+                        ),
+                        mono,
+                        palette::INK,
+                        Align::Left,
+                    );
+                } else {
+                    theme::status_badge(ui, cols[0], "CPU MODE", BadgeTone::Neutral);
+                    ui.label_styled(
+                        cols[1],
+                        "No NVIDIA GPU detected via nvidia-smi",
+                        mono,
+                        palette::MUTED,
+                        Align::Left,
+                    );
+                }
+            }
+            AdvRow::DesktopShortcut => draw_toggle(
+                ui,
+                area,
+                &mut self.desktop_shortcut,
+                "Create Desktop shortcut",
+                editable,
+                body,
+            ),
+            AdvRow::StartMenuShortcut => draw_toggle(
+                ui,
+                area,
+                &mut self.start_menu_shortcut,
+                "Create Start Menu shortcut",
+                editable,
+                body,
+            ),
+            AdvRow::GpuToggle => match &self.gpu_plan {
+                GpuOcrPlan::Compile => draw_toggle(
+                    ui,
+                    area,
+                    &mut self.compile_trt,
+                    "Compile GPU OCR engine now (~5-10 min, one-time per GPU/driver)",
+                    editable,
+                    body,
+                ),
+                GpuOcrPlan::DownloadAndCompile { .. } => draw_toggle(
+                    ui,
+                    area,
+                    &mut self.compile_trt,
+                    "Set up GPU OCR now (download, then a 5-10 min engine compile)",
+                    editable,
+                    body,
+                ),
+                GpuOcrPlan::Standby => ui.label(
+                    area,
+                    "GPU OCR pack installs in standby until an NVIDIA GPU & driver are present.",
+                    palette::MUTED,
+                    Align::Left,
+                ),
+                GpuOcrPlan::Blocked(reason) => ui.label_styled(
+                    area,
+                    &theme::truncate_chars(reason, 84),
+                    mono,
+                    palette::DANGER_TEXT,
+                    Align::Left,
+                ),
+                GpuOcrPlan::Unavailable => ui.label(
+                    area,
+                    "GPU OCR is not included in this edition.",
+                    palette::MUTED,
+                    Align::Left,
+                ),
+            },
+            AdvRow::GpuNote => {
+                if let GpuOcrPlan::DownloadAndCompile { megabytes } = &self.gpu_plan {
+                    // TensorRT comes from NVIDIA under NVIDIA's licence, not from us.
+                    ui.label_styled(
+                        area,
+                        &format!("Downloads NVIDIA TensorRT (~{megabytes} MB) from NVIDIA."),
+                        mono,
+                        palette::MUTED,
+                        Align::Left,
+                    );
+                }
+            }
+            AdvRow::Speech => match &self.speech_plan {
+                ModelDownloadPlan::Download { megabytes } => draw_toggle(
+                    ui,
+                    area,
+                    &mut self.download_speech,
+                    &format!("Speech transcription model (~{megabytes} MB, CPU)"),
+                    editable,
+                    body,
+                ),
+                ModelDownloadPlan::Bundled => ui.label(
+                    area,
+                    "Speech transcription model is bundled.",
+                    palette::MUTED,
+                    Align::Left,
+                ),
+            },
+            AdvRow::Visual => match &self.visual_plan {
+                ModelDownloadPlan::Download { megabytes } => draw_toggle(
+                    ui,
+                    area,
+                    &mut self.download_visual,
+                    &format!("Visual video search model (~{megabytes} MB, SigLIP 2, CPU)"),
+                    editable,
+                    body,
+                ),
+                ModelDownloadPlan::Bundled => ui.label(
+                    area,
+                    "Visual video search model (SigLIP 2, CPU) is bundled.",
+                    palette::MUTED,
+                    Align::Left,
+                ),
+            },
+            AdvRow::Diarization => match &self.diarization_plan {
+                ModelDownloadPlan::Download { megabytes } => draw_toggle(
+                    ui,
+                    area,
+                    &mut self.download_diarization,
+                    &format!("Speaker diarization model (~{megabytes} MB, CPU)"),
+                    editable,
+                    body,
+                ),
+                ModelDownloadPlan::Bundled => ui.label(
+                    area,
+                    "Speaker diarization model (CPU) is bundled.",
+                    palette::MUTED,
+                    Align::Left,
+                ),
+            },
+            AdvRow::Acoustic => match &self.acoustic_plan {
+                ModelDownloadPlan::Download { megabytes } => draw_toggle(
+                    ui,
+                    area,
+                    &mut self.download_acoustic,
+                    &format!("Acoustic event tagger (~{megabytes} MB, CPU)"),
+                    editable,
+                    body,
+                ),
+                ModelDownloadPlan::Bundled => ui.label(
+                    area,
+                    "Acoustic event tagger (CPU) is bundled.",
+                    palette::MUTED,
+                    Align::Left,
+                ),
+            },
+            AdvRow::Caption => match &self.caption_plan {
+                ModelDownloadPlan::Download { megabytes } => draw_toggle(
+                    ui,
+                    area,
+                    &mut self.download_caption,
+                    &format!("VLM scene skim model (~{megabytes} MB, GPU/CPU)"),
+                    editable,
+                    body,
+                ),
+                ModelDownloadPlan::Bundled => ui.label(
+                    area,
+                    "VLM scene skim model is bundled.",
+                    palette::MUTED,
+                    Align::Left,
+                ),
+            },
+            AdvRow::LogHeader => ui.label_styled(
+                area,
+                "Diagnostics log",
+                small,
+                palette::INK,
+                Align::Left,
+            ),
+            AdvRow::LogEmpty => ui.label(
+                area,
+                "No diagnostics yet. Messages appear here during installation.",
+                palette::MUTED,
+                Align::Left,
+            ),
+            AdvRow::LogLine(index) => ui.label_styled(
+                area,
+                &theme::truncate_chars(&self.logs[index], 84),
+                mono,
+                palette::INK,
+                Align::Left,
+            ),
+        }
+    }
+}
+
+/// One line in the advanced drawer.
+#[derive(Debug, Clone, Copy)]
+enum AdvRow {
+    InstallLabel,
+    InstallPath,
+    DataPath,
+    Hardware,
+    DesktopShortcut,
+    StartMenuShortcut,
+    GpuToggle,
+    GpuNote,
+    Speech,
+    Visual,
+    Diarization,
+    Acoustic,
+    Caption,
+    LogHeader,
+    LogEmpty,
+    LogLine(usize),
+}
+
+impl AdvRow {
+    /// Unscaled row height in logical pixels.
+    const fn height(self) -> i32 {
+        match self {
+            Self::InstallLabel | Self::DataPath | Self::GpuNote | Self::LogHeader => 18,
+            Self::InstallPath => 26,
+            Self::Hardware => 20,
+            Self::DesktopShortcut
+            | Self::StartMenuShortcut
+            | Self::GpuToggle
+            | Self::Speech
+            | Self::Visual
+            | Self::Diarization
+            | Self::Acoustic
+            | Self::Caption => 24,
+            Self::LogEmpty => 18,
+            Self::LogLine(_) => 16,
+        }
+    }
+}
+
+fn draw_choice(
+    ui: &mut Ui<'_>,
+    area: Rect,
+    checked: &mut bool,
+    label: &str,
+    enabled: bool,
+    style: TextStyle,
+) {
+    if enabled {
+        ui.checkbox(area, checked, label);
+    } else {
+        let mark = if *checked { "[x]" } else { "[ ]" };
+        ui.label_styled(
+            area,
+            &format!("{mark}  {label}"),
+            style,
+            palette::MUTED,
+            Align::Left,
+        );
     }
 }
 
