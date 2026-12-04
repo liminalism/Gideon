@@ -9,7 +9,8 @@ use evidence_adapter_protocol::{
     AdapterProfile, AdapterResultManifest, AdapterSourceLocation, TemporalRelationArg,
 };
 use evidence_document::{
-    BrokeredLegeOcrCliBackend, DocumentRequest, LegeOcrCliBackend, from_docir, process,
+    BrokeredLegeOcrCliBackend, CpuOcrBackend, DocumentIdentity, DocumentRequest,
+    LegeOcrCliBackend, document_to_batch, from_docir, process,
 };
 use gideon::{CaseId, TemporalRelation};
 use sha2::{Digest, Sha256};
@@ -41,6 +42,18 @@ enum Command {
         /// Packaged Lege OCR executable.
         #[arg(long, default_value = "lege-ocr")]
         lege_ocr: PathBuf,
+        /// Use embedded CPU OCR instead of the packaged Lege executable.
+        #[arg(long)]
+        cpu_ocr: bool,
+        /// Rasterization DPI for CPU OCR.
+        #[arg(long, default_value_t = 300)]
+        dpi: u32,
+        /// OCR language hint for CPU OCR.
+        #[arg(long, default_value = "eng")]
+        language: String,
+        /// 1-based PDF pages to OCR with CPU OCR (repeat or comma-separate).
+        #[arg(long, value_delimiter = ',')]
+        pages: Vec<u32>,
         /// Packaged TensorRT OCR root.
         #[arg(long)]
         tensorrt_ocr_root: Option<PathBuf>,
@@ -120,6 +133,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             identity,
             artifacts_dir,
             lege_ocr,
+            cpu_ocr,
+            dpi,
+            language,
+            pages,
             tensorrt_ocr_root,
             broker_bridge,
             broker_endpoint,
@@ -128,7 +145,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             output,
         } => {
             let request = request(pdf, identity, artifacts_dir);
-            let batch = if let Some(bridge) = broker_bridge {
+            let batch = if cpu_ocr {
+                process(
+                    &request,
+                    &CpuOcrBackend {
+                        language,
+                        dpi,
+                        pages,
+                    },
+                )?
+            } else if let Some(bridge) = broker_bridge {
                 process(
                     &request,
                     &BrokeredLegeOcrCliBackend {
@@ -175,23 +201,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 fn run_job(path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let request: AdapterJobRequest = serde_json::from_slice(&std::fs::read(path)?)?;
     request.validate()?;
-    let AdapterProfile::Document {
-        lege_ocr,
-        broker_bridge,
-        broker_endpoint,
-        ocr,
-    } = &request.profile
-    else {
-        return Err("document adapter received a non-document profile".into());
-    };
     verify_original(&request)?;
     std::fs::create_dir_all(&request.artifacts_dir)?;
-    emit(
-        &request,
-        "document_ocr",
-        AdapterEventKind::Started,
-        "Running Lege search-profile OCR",
-    )?;
     let document_request = DocumentRequest {
         case_id: CaseId(request.case_id.clone()),
         production_id: request.production_id.clone(),
@@ -201,19 +212,77 @@ fn run_job(path: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         temporal_relation: temporal(request.temporal_relation),
         artifacts_dir: request.artifacts_dir.join("lege"),
     };
-    let batch = process(
-        &document_request,
-        &BrokeredLegeOcrCliBackend {
-            bin: lege_ocr.clone(),
-            bridge: broker_bridge.clone(),
-            endpoint: broker_endpoint.clone(),
-            model: ocr.id.clone(),
-            revision: ocr.revision.clone(),
-        },
-    )?;
+    let (batch, artifact_root) = match &request.profile {
+        AdapterProfile::Document {
+            lege_ocr,
+            broker_bridge,
+            broker_endpoint,
+            ocr,
+        } => {
+            emit(
+                &request,
+                "document_ocr",
+                AdapterEventKind::Started,
+                "Running Lege search-profile OCR",
+            )?;
+            let batch = process(
+                &document_request,
+                &BrokeredLegeOcrCliBackend {
+                    bin: lege_ocr.clone(),
+                    bridge: broker_bridge.clone(),
+                    endpoint: broker_endpoint.clone(),
+                    model: ocr.id.clone(),
+                    revision: ocr.revision.clone(),
+                },
+            )?;
+            (batch, document_request.artifacts_dir.clone())
+        }
+        AdapterProfile::DocumentCpuOcr {
+            language,
+            dpi,
+            pages,
+        } => {
+            emit(
+                &request,
+                "document_ocr",
+                AdapterEventKind::Started,
+                "Running embedded CPU OCR",
+            )?;
+            let backend = CpuOcrBackend {
+                language: language.clone(),
+                dpi: *dpi,
+                pages: pages.clone(),
+            };
+            let (_, document) = backend.process_with_progress(
+                &request.original_path,
+                &document_request.artifacts_dir,
+                |completed, total| {
+                    let message = format!("OCR page {completed}/{total}");
+                    let _ = emit_progress(
+                        &request,
+                        "document_ocr",
+                        completed,
+                        total,
+                        &message,
+                    );
+                },
+            )?;
+            let identity = DocumentIdentity {
+                case_id: document_request.case_id.clone(),
+                production_id: document_request.production_id.clone(),
+                source_id: document_request.source_id.clone(),
+                logical_name: request.logical_name.clone(),
+                temporal_relation: document_request.temporal_relation,
+            };
+            let batch =
+                document_to_batch(&identity, &request.original_path, &document)?;
+            (batch, document_request.artifacts_dir.clone())
+        }
+        _ => return Err("document adapter received a non-document profile".into()),
+    };
     let batch_path = request.artifacts_dir.join("normalized-batch.json");
     std::fs::write(&batch_path, serde_json::to_vec_pretty(&batch)?)?;
-    let mut artifacts = collect_artifacts(&document_request.artifacts_dir)?;
+    let mut artifacts = collect_artifacts(&artifact_root)?;
     let (batch_hash, _) = file_identity(&batch_path)?;
     artifacts.push(AdapterArtifact {
         kind: "normalized_batch".to_owned(),
@@ -280,7 +349,7 @@ fn emit(
     kind: AdapterEventKind,
     message: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let event = AdapterEvent {
+    write_event(&AdapterEvent {
         schema_version: ADAPTER_PROTOCOL_VERSION,
         job_id: request.job_id.clone(),
         stage: stage.to_owned(),
@@ -288,9 +357,30 @@ fn emit(
         completed: None,
         total: None,
         message: message.to_owned(),
-    };
+    })
+}
+
+fn emit_progress(
+    request: &AdapterJobRequest,
+    stage: &str,
+    completed: u32,
+    total: u32,
+    message: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    write_event(&AdapterEvent {
+        schema_version: ADAPTER_PROTOCOL_VERSION,
+        job_id: request.job_id.clone(),
+        stage: stage.to_owned(),
+        kind: AdapterEventKind::Progress,
+        completed: Some(u64::from(completed)),
+        total: Some(u64::from(total)),
+        message: message.to_owned(),
+    })
+}
+
+fn write_event(event: &AdapterEvent) -> Result<(), Box<dyn std::error::Error>> {
     let mut stdout = io::stdout().lock();
-    serde_json::to_writer(&mut stdout, &event)?;
+    serde_json::to_writer(&mut stdout, event)?;
     stdout.write_all(b"\n")?;
     stdout.flush()?;
     Ok(())

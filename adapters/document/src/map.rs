@@ -70,6 +70,11 @@ pub fn document_to_batch(
     } else {
         document.source.mime_type.clone()
     };
+    let source_kind = if media_type.starts_with("image/") {
+        SourceKind::ImageSet
+    } else {
+        SourceKind::Document
+    };
     Ok(NormalizedBatch {
         case_id: identity.case_id.clone(),
         edges: Vec::new(),
@@ -78,7 +83,7 @@ pub fn document_to_batch(
             production_id: identity.production_id.clone(),
             logical_name: identity.logical_name.clone(),
             media_type,
-            source_kind: SourceKind::Document,
+            source_kind,
             temporal_relation: identity.temporal_relation,
             sha256,
             byte_length: bytes.len() as u64,

@@ -9,7 +9,9 @@ pub mod docir;
 mod error;
 mod map;
 
-pub use backend::{BrokeredLegeOcrCliBackend, DocumentBackend, LegeOcrCliBackend};
+pub use backend::{
+    BrokeredLegeOcrCliBackend, CpuOcrBackend, DocumentBackend, LegeOcrCliBackend,
+};
 pub use error::{Error, Result};
 pub use map::{DocumentIdentity, EXTRACTOR_DOCUMENT, document_to_batch};
 

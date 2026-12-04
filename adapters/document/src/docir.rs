@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
 
@@ -12,7 +12,7 @@ pub const SCHEMA_NAME: &str = "lege.document";
 pub const SCHEMA_VERSION: u32 = 1;
 
 /// The subset of a canonical Lege document needed for evidence mapping.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Document {
     /// Schema identity.
     pub schema: SchemaIdentity,
@@ -62,7 +62,7 @@ impl Document {
 }
 
 /// DocIR schema discriminator.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SchemaIdentity {
     /// Schema name.
     pub name: String,
@@ -71,7 +71,7 @@ pub struct SchemaIdentity {
 }
 
 /// Original source identity recorded by the OCR product.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SourceIdentity {
     /// Source path used during processing.
     pub path: String,
@@ -85,7 +85,7 @@ pub struct SourceIdentity {
 }
 
 /// Version and configuration of the OCR run.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ProcessingManifest {
     /// Lege pipeline version.
     pub pipeline_version: String,
@@ -94,17 +94,23 @@ pub struct ProcessingManifest {
 }
 
 /// One zero-indexed page.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Page {
     /// Zero-indexed page number.
     pub index: u32,
+    /// Rendered page width in pixels, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// Rendered page height in pixels, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
     /// Ordered layout/text regions.
     #[serde(default)]
     pub regions: Vec<Region>,
 }
 
 /// One region on a page.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Region {
     /// Stable DocIR region identifier.
     pub id: String,
@@ -119,7 +125,7 @@ pub struct Region {
 }
 
 /// A page-space point.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 pub struct Point {
     /// Horizontal coordinate.
     pub x: f32,
@@ -128,14 +134,14 @@ pub struct Point {
 }
 
 /// Aggregate region confidence.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct RegionConfidence {
     /// OCR recognition confidence, when supplied.
     pub recognition: Option<f32>,
 }
 
 /// Region content; only raw text blocks become first-slice Evidence records.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "type", content = "value", rename_all = "kebab-case")]
 pub enum RegionContent {
     /// A block of native or OCR text.
@@ -153,7 +159,7 @@ pub enum RegionContent {
 }
 
 /// Ordered text lines in one region.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct TextBlock {
     /// Raw lines.
     #[serde(default)]
@@ -161,7 +167,7 @@ pub struct TextBlock {
 }
 
 /// One line and its OCR confidence details.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TextLine {
     /// Raw and derivative text views.
     pub text: TextEvidence,
@@ -171,14 +177,14 @@ pub struct TextLine {
 }
 
 /// Raw text plus derivative alternatives. Mapping intentionally reads only `raw`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TextEvidence {
     /// Text as extracted without correction.
     pub raw: String,
 }
 
 /// Confidence information retained on a DocIR line.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct RecognitionConfidence {
     /// Mean token probability.
     pub mean_token: Option<f32>,
