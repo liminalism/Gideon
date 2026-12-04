@@ -49,7 +49,7 @@ evidence-adapter-protocol = { path = "adapters/protocol" }
 # of Gideon builds with nothing checked out beside it. To work against a local
 # checkout instead, add a `[patch]` section in a local .cargo/config.toml.
 exprim = { git = "https://github.com/liminalism/exprim", rev = "3657aaa799dc454e80cff7712664a278f6d5887f", optional = true }
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"], optional = true }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "tiff"], optional = true }
 liminalkit = { git = "https://github.com/liminalism/liminalkit", rev = "2ae1bc6f9e016c9f036957ed9a3802701b185c6c", optional = true }
 office-core = { path = "office-core" }
 # Lege's vendored file-dialog crate. This rev is also the one Lege commit the
@@ -57,7 +57,9 @@ office-core = { path = "office-core" }
 # Lege's submodule), so the desktop and the packaged OCR always match.
 rfd = { git = "https://github.com/liminalism/Lege", rev = "aefe957c6fe0c178d288680ac88820ae2eeaaec8", optional = true }
 rodio = { version = "0.23.0", optional = true, features = ["symphonia-all"] }
-rusqlite = { version = "0.43.0", features = ["bundled", "uuid"] }
+rusqlite = { version = "0.43.0", features = ["bundled", "uuid", "backup"] }
+quick-xml = "0.41.0"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 hex = "0.4.3"

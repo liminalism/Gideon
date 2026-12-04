@@ -332,3 +332,51 @@ record evidence-intake-project.office.daily-driver-desktop/1 : milestone {
     after [ @evidence-intake-project.office.court-office-foundation/1 ]
     author "dk"
 }
+
+record evidence-intake-project.release.v0-4-prerelease-readiness/1 : milestone {
+    title "Pre-release readiness: universal CPU OCR, discovery search/viewer, managed storage, backup and packaging"
+    state proposed
+    scope [
+        path "adapters/document/**",
+        path "docs/**",
+        path "installer/**",
+        path "migrations/**",
+        path "scripts/**",
+        path "src/**",
+        path "tests/**"
+    ]
+    intent """
+        Make Gideon a dependable, self-contained local-first case management and discovery application on an ordinary office laptop without requiring an NVIDIA GPU. Covers four coordinated workstreams from the v0.3.5 pre-release review: (A) universal non-NVIDIA document OCR via embedded lege-ocr + exprim, per-page extraction state, persistent async bulk intake, expanded file formats/safe ZIP, and production receipts; (B) DustRAG-informed scoped/faceted/paginated FTS5 search with index coverage honesty, redesigned Discovery search UI, and PDF viewer verification/usability fixes; (C) managed content-addressed original vault in ~/gideon-files (copy, verified-move, or reference), coordinated portable zip backup/restore, and private cleaned-up temp HTML exports; and (D) simplified 3-tier installer UX, portable Windows distribution, quick-start docs, licensing hygiene, and automated acceptance/scale verification.
+        """
+    acceptance {
+        check search-and-viewer-integrity {
+            statement """
+                Structured SearchHit carries stable IDs and locators, scoped/faceted/paginated FTS5 queries report total counts and index coverage honestly, proposition link loading is scoped to returned content IDs, and PDF verification requires a matching EvidenceRenderIdentity on a successfully rendered hash-verified original.
+                """
+            method command
+            command "cargo test --all-features --test search"
+        }
+        check storage-backup-confidentiality {
+            statement """
+                Copy, verified-move, and reference import modes work against the ~/gideon-files content-addressed vault; coordinated backup/restore round-trips both databases and managed originals onto a fresh directory; temp HTML exports write only to a private app-local directory with randomized names and cleanup; and disclosable exports remain isolated from privileged work product.
+                """
+            method command
+            command "cargo test --all-features --test pre_release_acceptance"
+        }
+        check universal-doc-processing {
+            statement """
+                Scanned, native-text, and hybrid PDFs, images (TIFF/JPEG/PNG), plain text/sidecars, DOCX, and ZIP archives ingest asynchronously via the persistent coordinator with per-page document_pages tracking, embedded lege-ocr CPU OCR fallback, production receipts, and per-file fault isolation without duplicate passages on resume.
+                """
+            method command
+            command "cargo test --all-features --test intake_jobs"
+        }
+        check workspace-green {
+            statement """
+                cargo test --all-features and cargo clippy --all-targets --all-features pass cleanly with no regressions across existing kernel, office, and adapter tests.
+                """
+            method command
+            command "cargo test --all-features"
+        }
+    }
+    author "dk"
+}

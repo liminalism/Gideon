@@ -1682,6 +1682,84 @@ record evidence-intake-project.performance.read-path-optimization/1 : work {
     }
 }
 
+record evidence-intake-project.release.workstream-a-universal-docs/1 : work {
+    title "Workstream A: universal lege-ocr CPU OCR, per-page state, async intake, formats and receipts"
+    state proposed
+    scope [
+        path "adapters/document/**",
+        path "migrations/**",
+        path "src/coordinator.rs",
+        path "src/intake.rs",
+        path "src/intake_drop.rs",
+        path "src/store.rs",
+        path "src/store/**"
+    ]
+    intent """
+        Eliminate the NVIDIA-only OCR gap and synchronous bulk import freeze by embedding lege-ocr + exprim in adapters/document for per-page CPU/non-NVIDIA OCR (WinOCR on Windows, Paddle wgpu / Tesseract on Unix, retaining BrokeredLegeOcrCliBackend for TensorRT), tracking per-page extraction status in document_pages so native pages index immediately while scanned pages queue for OCR, moving bulk hashing/extraction behind the persistent SQLite intake coordinator with pause/resume/cancel/retry and concurrency controls, adding TIFF/JPEG/PNG/plain-text/DOCX/safe-ZIP and catch-all inventory cataloging, and emitting permanent production receipts.
+        """
+    part_of [ @evidence-intake-project.release.v0-4-prerelease-readiness ]
+    author "dk"
+}
+
+record evidence-intake-project.release.workstream-b-search-and-viewer/1 : work {
+    title "Workstream B: scoped faceted discovery search UI and PDF viewer render-identity fixes"
+    state proposed
+    scope [
+        path "src/gui/liminal/matter.rs",
+        path "src/gui/liminal/pdf_viewer.rs",
+        path "src/gui/liminal/search_bar.rs",
+        path "src/store.rs",
+        path "src/views.rs"
+    ]
+    intent """
+        Upgrade Gideon's SQLite FTS5 discovery search with DustRAG-inspired scoped search requests, total hit counts, media-type and production facets, pagination, group-by-document, within-document search, highlighted FTS5 excerpts, and explicit IndexCoverage / honest absence reporting; carry stable IDs and locators on SearchHit and restrict proposition link queries to returned content IDs; redesign the Discovery & Viewer screen with a full-width search bar and filter/coverage sidebar; and fix embedded PDF viewer stale highlights, direct page entry, auto-scroll to highlight, maximize toggle, horizontal panning, consistent original re-hashing, and EvidenceRenderIdentity-gated verification.
+        """
+    part_of [ @evidence-intake-project.release.v0-4-prerelease-readiness ]
+    author "dk"
+}
+
+record evidence-intake-project.release.workstream-c-storage-backup-privacy/1 : work {
+    title "Workstream C: ~/gideon-files managed vault, verified move/copy/ref, backup/restore and private temp exports"
+    state proposed
+    scope [
+        path "migrations/**",
+        path "src/gui/liminal/matter.rs",
+        path "src/intake_drop.rs",
+        path "src/runtime_setup.rs",
+        path "src/store.rs"
+    ]
+    intent """
+        Protect evidence durability and client confidentiality by introducing a content-addressed managed originals vault defaulting to ~/gideon-files with three import modes (copy default, verified move-after-SHA256, and reference-in-place) plus large-batch disk-space warnings, implementing coordinated online SQLite backup and portable zip restore for both databases and managed originals/artifacts, moving temporary HTML print exports from system temp into a private app-local directory with randomized UUID filenames and automatic cleanup, and surfacing clear confidentiality and storage disclosures.
+        """
+    part_of [ @evidence-intake-project.release.v0-4-prerelease-readiness ]
+    author "dk"
+}
+
+record evidence-intake-project.release.workstream-d-packaging-acceptance/1 : work {
+    title "Workstream D: simplified 3-tier installer, portable Windows build, quick-start docs and acceptance suite"
+    state proposed
+    scope [ path "docs/**", path "installer/**", path "scripts/**", path "tests/**" ]
+    intent """
+        Make Gideon straightforward to install and trust on locked-down office laptops by simplifying the installer UI into three plain-language tiers (Standard CPU with built-in OCR, Optional Media, Optional NVIDIA GPU) with CUDA/TensorRT/broker controls tucked under Advanced, adding a Portable Windows zip build script, authoring an end-user quick-start guide and third-party licensing/repo-hygiene check, and building an automated acceptance and synthetic scale test suite covering the pre-release checklist.
+        """
+    part_of [ @evidence-intake-project.release.v0-4-prerelease-readiness ]
+    author "dk"
+}
+
+record evidence-intake-project.security.post-quantum-encryption-at-rest/1 : work {
+    title "Follow-up: post-quantum encryption at rest via RustCrypto"
+    state proposed
+    scope [ path "Cargo.toml", path "src/runtime_setup.rs", path "src/store.rs" ]
+    intent """
+        Planned follow-up pass (not implemented in v0.4.0 pre-release): encrypt Gideon's local SQLite databases, managed originals vault (~/gideon-files), derived artifacts, and portable backup archives at rest using audited pure-Rust post-quantum cryptography from https://github.com/RustCrypto (e.g., hybrid ML-KEM key encapsulation with symmetric AEAD data encryption keys). Implementation is explicitly deferred until the key management and zero-accidental-loss recovery design is resolved.
+        """
+    note """
+        Scoped as an AKR planning pass only per owner direction; do not implement until @evidence-intake-project.security.pq-key-management-and-recovery-question is resolved.
+        """
+    after [ @evidence-intake-project.release.v0-4-prerelease-readiness ]
+    author "dk"
+}
+
 record evidence-intake-project.video.analyze-job/1 : work {
     title "Overnight analyze job: scenes, boxes, and captions in one batch"
     state completed

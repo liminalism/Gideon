@@ -70,6 +70,14 @@ const fn default_detector_confidence() -> f64 {
     0.25
 }
 
+fn default_ocr_language() -> String {
+    "eng".to_owned()
+}
+
+const fn default_ocr_dpi() -> u32 {
+    300
+}
+
 /// Immutable identity of a checksum-pinned broker model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelRef {
@@ -233,6 +241,18 @@ pub enum AdapterProfile {
         broker_endpoint: String,
         /// OCR model selected from the broker.
         ocr: ModelRef,
+    },
+    /// Universal non-NVIDIA CPU OCR using embedded `lege-ocr` and `exprim`.
+    DocumentCpuOcr {
+        /// Language hint (e.g., `"eng"`, `"spa"`).
+        #[serde(default = "default_ocr_language")]
+        language: String,
+        /// Rasterization DPI for PDF pages requiring OCR (defaults to 300).
+        #[serde(default = "default_ocr_dpi")]
+        dpi: u32,
+        /// Optional 1-based page numbers to OCR (empty = all pages needing OCR / standalone image).
+        #[serde(default)]
+        pages: Vec<u32>,
     },
     /// Audio transcription and deterministic signal observations.
     Audio {
@@ -406,7 +426,7 @@ impl AdapterProfile {
                     || detector.is_some()
                     || caption.is_some()
             }
-            Self::VideoSync { .. } => false,
+            Self::VideoSync { .. } | Self::DocumentCpuOcr { .. } => false,
         }
     }
 
@@ -661,6 +681,19 @@ fn validate_profile(profile: &AdapterProfile) -> Result<()> {
     };
     match profile {
         AdapterProfile::Document { ocr, .. } => validate_model(ocr),
+        AdapterProfile::DocumentCpuOcr { language, dpi, .. } => {
+            if language.trim().is_empty() {
+                return Err(Error::Invalid(
+                    "document cpu ocr language may not be empty".to_owned(),
+                ));
+            }
+            if !(72..=600).contains(dpi) {
+                return Err(Error::Invalid(format!(
+                    "document cpu ocr dpi `{dpi}` must be between 72 and 600"
+                )));
+            }
+            Ok(())
+        }
         AdapterProfile::Audio {
             speech,
             diarization,

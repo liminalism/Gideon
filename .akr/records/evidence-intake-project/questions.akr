@@ -49,6 +49,27 @@ record evidence-intake-project.review.reassessment-trail-audience/1 : question {
     }
 }
 
+record evidence-intake-project.security.pq-key-management-and-recovery-question/1 : question {
+    title "How should post-quantum at-rest encryption keys be stored and recovered without risking accidental permanent loss of a caseload?"
+    state open
+    scope [ path "src/runtime_setup.rs", path "src/store.rs" ]
+    question """
+        Gideon plans to adopt post-quantum encryption at rest via https://github.com/RustCrypto for case databases, ~/gideon-files managed originals, and portable backups. The unresolved design risk is key custody and recovery: if a public defender forgets a passphrase, reinstalls Windows, or moves to a replacement laptop, an unrecoverable key would destroy active client files. What key-wrapping architecture gives strong at-rest protection while making accidental self-lockout practically impossible? Candidate designs to evaluate: (1) per-workspace random DEK wrapped by a hybrid PQ KEK (ML-KEM + X25519) sealed to OS user credentials (Windows DPAPI / TPM / macOS Keychain / Linux Secret Service) for frictionless daily unlock, paired with an enforced printable/offline Paper Recovery Kit (human-readable words or QR code) verified during setup; (2) optional user passphrase / Argon2id KEK as a second unlock slot; (3) hardware token (FIDO2/PIV) or split recovery shares (e.g. office IT escrow or 2-of-3 Shamir shares) for defender offices; and (4) how encrypted portable backups unlock on a brand-new machine without requiring the original laptop's TPM/DPAPI state.
+        """
+    claim key-loss-hazard {
+        text """
+            Losing access to active criminal defense files because of a forgotten or machine-bound encryption key is a catastrophic failure mode that outweighs theoretical confidentiality gains if recovery is fragile.
+            """
+    }
+    claim rustcrypto-target {
+        text """
+            Cryptographic primitives should come from the RustCrypto ecosystem (https://github.com/RustCrypto), using pure-Rust post-quantum key encapsulation (ML-KEM) combined with authenticated symmetric encryption for bulk files and databases.
+            """
+    }
+    blocks [ @evidence-intake-project.security.post-quantum-encryption-at-rest ]
+    author "dk"
+}
+
 record evidence-intake-project.video.anonymous-tracking-question/1 : question {
     title "Does anonymous within-clip tracking (track_n, no identity) belong in scope, or is it identity by another name?"
     state open

@@ -18,13 +18,19 @@ path = "src/bin/evidence-document.rs"
 [dependencies]
 blake3 = "1.8.9"
 clap = { version = "4.6.10", features = ["derive"] }
+exprim = { git = "https://github.com/liminalism/exprim", rev = "3657aaa799dc454e80cff7712664a278f6d5887f" }
 gideon = { path = "../..", default-features = false }
 evidence-adapter-protocol = { path = "../protocol" }
 hex = "0.4.3"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "tiff"] }
+lege-ocr = { git = "https://github.com/liminalism/Lege", rev = "aefe957c6fe0c178d288680ac88820ae2eeaaec8" }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = { version = "1.0.154" }
 sha2 = "0.11.3"
 thiserror = "2.0.21"
+
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+lege-ocr = { git = "https://github.com/liminalism/Lege", rev = "aefe957c6fe0c178d288680ac88820ae2eeaaec8", features = ["paddle-ocr"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

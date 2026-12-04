@@ -6,6 +6,7 @@
 
 mod assembly;
 mod authoring;
+pub mod backup;
 mod coordinator;
 mod enrichment;
 mod error;
@@ -24,8 +25,10 @@ mod review;
 pub mod runtime_setup;
 mod sheet;
 pub mod statute_link;
+pub mod storage_vault;
 mod store;
 mod suggest;
+pub mod temp_export;
 mod views;
 
 pub use assembly::{

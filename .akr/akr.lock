@@ -5,7 +5,7 @@ build {
     tool "akr 0.8.2"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:3a431a941b59f26ebd674e9c6eb743fe535181e5b8ccff6eebbd44b2a294ea55"
+    source_graph "sha256:f83a968f91d12a9be4008f820e9d4daaab3983fbbbda39d0398bff1886781b29"
 }
 
 source ".akr/project.akr" {
@@ -34,8 +34,8 @@ source ".akr/records/evidence-intake-project/evidence.akr" {
 }
 
 source ".akr/records/evidence-intake-project/milestones.akr" {
-    hash "sha256:7ec413623d91116aa93a8247f29caaf834596a9ee9f774b96eb5ef78ee3ca780"
-    records 5
+    hash "sha256:efc061805f48437bf3df10051f0a9c8e42b6aa31438f0479bad36cdf92b77e15"
+    records 6
 }
 
 source ".akr/records/evidence-intake-project/observations.akr" {
@@ -49,13 +49,13 @@ source ".akr/records/evidence-intake-project/papercuts.akr" {
 }
 
 source ".akr/records/evidence-intake-project/questions.akr" {
-    hash "sha256:d4ab018408e060db4ae602828d4d4bc286b63d927f7a5857570ad8d44884318d"
-    records 7
+    hash "sha256:289fa0137db36b22d65d5fa45c0f8a542baed2c44de668b57a7308a0d56a6766"
+    records 8
 }
 
 source ".akr/records/evidence-intake-project/work.akr" {
-    hash "sha256:21a8cb5ed94fee4ab20b919979524ebd966490973fd1ca8f28c84c70807089e0"
-    records 60
+    hash "sha256:c2135542da2c81e312e70fa1eca1d47bd89695b16f501bcaaa926cf373465a63"
+    records 65
 }
 
 resolution @evidence-intake-project.assembly.candidate-rules/1 {
@@ -536,6 +536,42 @@ resolution @evidence-intake-project.office.program-icon-and-unix-builds/1 {
     slot part_of
     to @evidence-intake-project.office.daily-driver-desktop/1
     hash "sha256:8ffe46e5d5afa32c9e4ab010d320ea183241bc1ad2871e4936e8a8b2bd745fc2"
+}
+
+resolution @evidence-intake-project.release.workstream-a-universal-docs/1 {
+    slot part_of
+    to @evidence-intake-project.release.v0-4-prerelease-readiness/1
+    hash "sha256:c77d468c94dd9ed0f032b0374960b58eb9011c2708a4eb2ba3b9beb47fa7c011"
+}
+
+resolution @evidence-intake-project.release.workstream-b-search-and-viewer/1 {
+    slot part_of
+    to @evidence-intake-project.release.v0-4-prerelease-readiness/1
+    hash "sha256:c77d468c94dd9ed0f032b0374960b58eb9011c2708a4eb2ba3b9beb47fa7c011"
+}
+
+resolution @evidence-intake-project.release.workstream-c-storage-backup-privacy/1 {
+    slot part_of
+    to @evidence-intake-project.release.v0-4-prerelease-readiness/1
+    hash "sha256:c77d468c94dd9ed0f032b0374960b58eb9011c2708a4eb2ba3b9beb47fa7c011"
+}
+
+resolution @evidence-intake-project.release.workstream-d-packaging-acceptance/1 {
+    slot part_of
+    to @evidence-intake-project.release.v0-4-prerelease-readiness/1
+    hash "sha256:c77d468c94dd9ed0f032b0374960b58eb9011c2708a4eb2ba3b9beb47fa7c011"
+}
+
+resolution @evidence-intake-project.security.post-quantum-encryption-at-rest/1 {
+    slot after
+    to @evidence-intake-project.release.v0-4-prerelease-readiness/1
+    hash "sha256:c77d468c94dd9ed0f032b0374960b58eb9011c2708a4eb2ba3b9beb47fa7c011"
+}
+
+resolution @evidence-intake-project.security.pq-key-management-and-recovery-question/1 {
+    slot blocks
+    to @evidence-intake-project.security.post-quantum-encryption-at-rest/1
+    hash "sha256:eb0a719ed31909379ba7fc14924c2dd69929385a4d713d6140edd33d9adbf24f"
 }
 
 resolution @evidence-intake-project.video.analyze-job/1 {
@@ -1863,6 +1899,11 @@ seal @evidence-intake-project.review.reassessment-trail-audience/1 {
 seal @evidence-intake-project.scope.owner-feature-lock/1 {
     state verified
     hash "sha256:e312b5b2422cc9edd68f7d1edb31e186f49e5533d8d04e4b9847fcea80fb54b4"
+}
+
+seal @evidence-intake-project.security.pq-key-management-and-recovery-question/1 {
+    state open
+    hash "sha256:69e28f7a09580855eb9a6716fe680a7437126cf4eb19db222db84c88ea61c357"
 }
 
 seal @evidence-intake-project.video.analyze-job/1 {
