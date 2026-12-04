@@ -38,6 +38,7 @@ mod assembly;
 mod courtroom;
 mod digest;
 mod enrichment_rules;
+mod intake_batches;
 mod interpretation;
 mod packet;
 mod search;

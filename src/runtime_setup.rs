@@ -978,6 +978,9 @@ pub fn default_data_dir() -> PathBuf {
     if let Some(root) = dev_install_root() {
         return root.join("data");
     }
+    if let Some(root) = portable_install_root() {
+        return root.join("data");
+    }
     let product_dir = if cfg!(feature = "dev") {
         "Gideon-Dev"
     } else {
@@ -1029,15 +1032,39 @@ pub fn default_data_dir() -> PathBuf {
     }
 }
 
+/// Returns the portable directory root when Gideon runs in portable mode
+/// (`GIDEON_PORTABLE=1`/`true` or a `.portable` marker file beside the executable).
+#[must_use]
+pub fn portable_install_root() -> Option<PathBuf> {
+    let env_portable = std::env::var("GIDEON_PORTABLE")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    if env_portable || exe_dir.join(".portable").is_file() {
+        Some(exe_dir)
+    } else {
+        None
+    }
+}
+
+/// Returns whether this process is running in portable mode.
+#[must_use]
+pub fn is_portable_runtime() -> bool {
+    portable_install_root().is_some()
+}
+
 /// Default database path for `gideon-desktop` when launched without a CLI argument.
 ///
-/// On Windows, in dev mode (`--features dev` or `.gideon-dev` install), or
+/// On Windows, in dev/portable mode (`--features dev`, `.gideon-dev`, or `.portable`), or
 /// whenever `GIDEON_DATA_DIR` is set, stores `evidence.sqlite` inside
 /// [`default_data_dir`] so upgrades and uninstalls never touch case databases.
-/// On Linux/macOS outside dev mode and without `GIDEON_DATA_DIR`, preserves the
+/// On Linux/macOS outside dev/portable mode and without `GIDEON_DATA_DIR`, preserves the
 /// current-directory convention used by terminal launches and desktop launchers.
 pub fn default_desktop_database_path() -> PathBuf {
-    if std::env::var_os("GIDEON_DATA_DIR").is_some_and(|v| !v.is_empty()) || is_dev_runtime() {
+    if std::env::var_os("GIDEON_DATA_DIR").is_some_and(|v| !v.is_empty())
+        || is_dev_runtime()
+        || is_portable_runtime()
+    {
         return default_data_dir().join("evidence.sqlite");
     }
     #[cfg(target_os = "windows")]
