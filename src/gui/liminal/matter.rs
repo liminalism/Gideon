@@ -25,13 +25,17 @@ use office_core::{ClientField, CustodyState, MatterField, MatterStatus, NoteKind
 use crate::gui::{LogDraft, SheetField, Workspace, parse_log_line};
 use crate::{
     CaseId, ClientSheet, EnrichmentPassage, ExportAudience, NodeKind, NodeRef, PreviewDescriptor,
-    ReviewState, SearchHit, SheetCitationState, SheetEvidence, SheetMatter, VisualSearchHit,
+    ReviewState, SearchHit, SearchPage, SearchRequest, SheetCitationState, SheetEvidence,
+    SheetMatter, VisualSearchHit,
 };
 
 use super::audio_player::{AudioPlayerAction, EmbeddedAudioPlayer, format_ms};
 use super::pdf_viewer::{EmbeddedPdfViewer, PdfViewerAction};
 use super::search_bar::OpenCaseContext;
 use super::theme::{self, BadgeTone, DesktopLabels as _, MONO_FONT, UI_FONT, palette};
+
+/// Number of ranked discovery hits shown per search page.
+const SEARCH_PAGE_SIZE: u32 = 50;
 
 /// Actions bubbled from the Matter workspace up to the root shell.
 #[derive(Debug, Clone)]
@@ -160,6 +164,24 @@ pub struct MatterScreen {
     visual_search_mode: bool,
     search_results: Option<Vec<SearchHit>>,
     visual_results: Option<Vec<VisualSearchHit>>,
+    /// Faceted, paginated discovery search page for the active text query.
+    search_page: Option<SearchPage>,
+    /// Ranked offset of the current `SearchPage`.
+    search_offset: u32,
+    /// Whether hits are grouped under expandable document headers.
+    group_by_doc: bool,
+    /// Whether the search is restricted to the selected source.
+    this_doc_only: bool,
+    /// Selected media-type facet keys (empty keeps every media type).
+    media_filter: Vec<String>,
+    /// Selected production facet key, if any.
+    production_filter: Option<String>,
+    /// Selected review-state filter, if any.
+    review_filter: Option<String>,
+    /// Document groups the reviewer has expanded.
+    expanded_groups: std::collections::HashSet<String>,
+    /// Scroll state for the left-hand filter/inventory column.
+    filter_scroll: ScrollState,
     selected_source_id: Option<String>,
     selected_content_id: Option<String>,
     sources_scroll: ScrollState,
@@ -200,6 +222,15 @@ impl MatterScreen {
             visual_search_mode: false,
             search_results: None,
             visual_results: None,
+            search_page: None,
+            search_offset: 0,
+            group_by_doc: true,
+            this_doc_only: false,
+            media_filter: Vec::new(),
+            production_filter: None,
+            review_filter: None,
+            expanded_groups: std::collections::HashSet::new(),
+            filter_scroll: ScrollState::default(),
             selected_source_id: None,
             selected_content_id: None,
             sources_scroll: ScrollState::default(),
@@ -236,6 +267,8 @@ impl MatterScreen {
         self.standalone_case_id = None;
         self.search_results = None;
         self.visual_results = None;
+        self.search_page = None;
+        self.search_offset = 0;
         self.selected_source_id = None;
         self.selected_content_id = None;
         self.current_preview = None;
@@ -255,6 +288,8 @@ impl MatterScreen {
         self.active_tab = 1; // Discovery & Viewer
         self.search_results = None;
         self.visual_results = None;
+        self.search_page = None;
+        self.search_offset = 0;
         self.selected_source_id = None;
         self.selected_content_id = None;
         self.current_preview = None;
@@ -316,6 +351,8 @@ impl MatterScreen {
         self.visual_search_mode = false;
         self.visual_results = None;
         self.search_results = None;
+        self.search_page = None;
+        self.search_offset = 0;
         self.selected_source_id = Some(source_id.to_owned());
         self.selected_content_id = None;
         self.current_preview = None;
@@ -423,6 +460,8 @@ impl MatterScreen {
     pub fn after_discovery_ingested(&mut self) {
         self.active_tab = 1;
         self.search_results = None;
+        self.search_page = None;
+        self.search_offset = 0;
         self.selected_source_id = None;
         self.selected_content_id = None;
     }
@@ -1148,44 +1187,37 @@ impl MatterScreen {
             return action;
         }
 
-        // 3-column Discovery layout:
-        // Col 0 (23%): Production summaries + Sources + Search
-        // Col 1 (32%): Clickable Passages / Search Hits
-        // Col 2 (45%): Embedded PDF / Audio / Video Viewer + 1-click Action Bar
-        let cols = hstack(
-            area,
-            gap,
-            &[Length::Flex(23.0), Length::Flex(32.0), Length::Flex(45.0)],
-        );
-        let left_panel = ui.flat_panel(cols[0], palette::PANEL, palette::EDGE, false);
-        let mid_panel = ui.flat_panel(cols[1], palette::PANEL, palette::EDGE, false);
-        let right_panel = ui.flat_panel(cols[2], palette::PANEL, palette::EDGE, false);
-
-        // --- Column 0: Case Search + Import + Sources ---
-        let lstack = vstack(
-            left_panel,
-            ui.px(6),
+        // --- Full-width search bar spanning all three columns ---
+        let rows = vstack(area, gap, &[Length::Px(ui.px(30)), Length::FILL]);
+        let top_panel = ui.flat_panel(rows[0], palette::PANEL, palette::EDGE, false);
+        let tcols = hstack(
+            top_panel,
+            ui.px(4),
             &[
-                Length::Px(ui.px(28)),
-                Length::Px(ui.px(28)),
-                Length::Px(ui.px(22)),
                 Length::FILL,
-                Length::Px(ui.px(28)),
+                Length::Px(ui.px(84)),
+                Length::Px(ui.px(50)),
+                Length::Px(ui.px(72)),
+                Length::Px(ui.px(84)),
+                Length::Px(ui.px(46)),
+                Length::Px(ui.px(46)),
+                Length::Px(ui.px(58)),
+                Length::Px(ui.px(64)),
             ],
         );
-        let srow = hstack(
-            lstack[0],
-            ui.px(4),
-            &[Length::FILL, Length::Px(ui.px(56)), Length::Px(ui.px(48))],
-        );
         let search_enter = ui.input.keys().contains(&KeyInput::Enter);
-        let (_, sf) = ui.text_field_input(&mut self.search_field, srow[0], false, false);
+        let (_, sf) = ui.text_field_input(&mut self.search_field, tcols[0], false, false);
         let placeholder = if self.visual_search_mode {
             "Visual frame..."
         } else {
-            "Search text..."
+            "consent to search"
         };
-        ui.paint_text_field(&mut self.search_field, srow[0], placeholder, sf, false);
+        ui.paint_text_field(&mut self.search_field, tcols[0], placeholder, sf, false);
+        let counter = self
+            .search_page
+            .as_ref()
+            .map_or_else(String::new, |page| format!("{} matches", page.total_hits));
+        ui.desktop_label(tcols[1], &counter, palette::MUTED, Align::Right);
         let mode_label = if self.visual_search_mode {
             "Visual"
         } else {
@@ -1193,7 +1225,7 @@ impl MatterScreen {
         };
         if theme::btn(
             ui,
-            srow[1],
+            tcols[2],
             mode_label,
             body,
             if self.visual_search_mode {
@@ -1203,41 +1235,97 @@ impl MatterScreen {
             },
         ) {
             self.visual_search_mode = !self.visual_search_mode;
-            self.search_results = None;
-            self.visual_results = None;
+            self.clear_search();
         }
-        let run_search = (sf && search_enter) || ui.button(srow[2], "Find");
+        if theme::btn(
+            ui,
+            tcols[3],
+            if self.this_doc_only {
+                "This doc"
+            } else {
+                "All docs"
+            },
+            body,
+            if self.this_doc_only {
+                primary
+            } else {
+                neutral
+            },
+        ) {
+            self.this_doc_only = !self.this_doc_only;
+            self.search_offset = 0;
+            if let Some(err) = self.run_text_search(workspace) {
+                action = MatterAction::Toast(err);
+            }
+        }
+        if theme::btn(
+            ui,
+            tcols[4],
+            if self.group_by_doc {
+                "Group by doc"
+            } else {
+                "Flat list"
+            },
+            body,
+            if self.group_by_doc {
+                primary
+            } else {
+                neutral
+            },
+        ) {
+            self.group_by_doc = !self.group_by_doc;
+        }
+        let run_search = (sf && search_enter) || ui.button(tcols[5], "Find");
         if run_search {
-            let q = self.search_field.text().trim();
-            if q.is_empty() {
-                self.search_results = None;
-                self.visual_results = None;
-            } else if self.visual_search_mode {
-                match workspace.search_visual(q, 24) {
+            if self.visual_search_mode {
+                let q = self.search_field.text().trim().to_owned();
+                match workspace.search_visual(&q, 24) {
                     Ok(hits) => {
+                        self.search_page = None;
                         self.search_results = None;
                         self.visual_results = Some(hits);
                     }
                     Err(err) => action = MatterAction::Toast(err.to_string()),
                 }
             } else {
-                match workspace.search_hits(q, 100) {
-                    Ok(hits) => {
-                        self.visual_results = None;
-                        self.search_results = Some(hits);
-                    }
-                    Err(err) => action = MatterAction::Toast(err.to_string()),
+                self.search_offset = 0;
+                if let Some(err) = self.run_text_search(workspace) {
+                    action = MatterAction::Toast(err);
                 }
             }
         }
-
-        let imp_row = hstack(lstack[1], ui.px(6), &[Length::Flex(1.0), Length::Flex(1.0)]);
-        if theme::btn(ui, imp_row[0], "+ Files", body, neutral) {
+        if ui.button(tcols[6], "Clear") {
+            self.search_field.set_text("");
+            self.clear_search();
+        }
+        if theme::btn(ui, tcols[7], "+ Files", body, neutral) {
             action = MatterAction::PickDiscoveryFiles;
         }
-        if theme::btn(ui, imp_row[1], "+ Folder", body, primary) {
+        if theme::btn(ui, tcols[8], "+ Folder", body, primary) {
             action = MatterAction::PickDiscoveryFolder;
         }
+
+        // 3-column Discovery layout (the viewer takes everything when maximized):
+        // Col 0 (23%): Filters or inventory + index coverage
+        // Col 1 (32%): Matching passages / source passages
+        // Col 2 (45%): Embedded PDF / Audio / Video Viewer + 1-click Action Bar
+        let maximized = self.pdf_viewer.is_maximized();
+        let cols = if maximized {
+            hstack(
+                rows[1],
+                gap,
+                &[Length::Px(1), Length::Px(1), Length::FILL],
+            )
+        } else {
+            hstack(
+                rows[1],
+                gap,
+                &[Length::Flex(23.0), Length::Flex(32.0), Length::Flex(45.0)],
+            )
+        };
+        let left_panel = ui.flat_panel(cols[0], palette::PANEL, palette::EDGE, false);
+        let mid_panel = ui.flat_panel(cols[1], palette::PANEL, palette::EDGE, false);
+        let right_panel = ui.flat_panel(cols[2], palette::PANEL, palette::EDGE, false);
 
         let sources = workspace.enrichment_sources().unwrap_or_default();
         let summaries = workspace.production_summaries().unwrap_or_default();
@@ -1289,71 +1377,107 @@ impl MatterScreen {
         } else {
             palette::MUTED
         };
-        ui.label_styled(lstack[2], &header_line, mono, header_color, Align::Left);
-
         if self.selected_source_id.is_none()
             && let Some(first) = sources.first()
         {
             self.selected_source_id = Some(first.source_id.clone());
         }
 
-        if sources.is_empty() {
-            ui.desktop_label(
-                lstack[3].inset(ui.px(8)),
-                "Drop files or folders to add discovery.",
-                palette::MUTED,
-                Align::Left,
-            );
-        } else {
-            let sheights = vec![ui.px(42); sources.len()];
-            let mut picked_source = None;
-            ui.scroll_list(
-                &mut self.sources_scroll,
-                lstack[3],
-                &sheights,
-                |ui, i, r| {
-                    let src = &sources[i];
-                    let selected = self.selected_source_id.as_deref()
-                        == Some(src.source_id.as_str())
-                        && self.search_results.is_none();
-                    if selected {
-                        ui.painter.fill_rect(r, palette::SELECTION);
-                    } else if ui.input.hovering(r) {
-                        ui.painter.fill_rect(r, palette::HOVER);
-                    }
-                    if ui.input.take_click(r) {
-                        picked_source = Some(src.source_id.clone());
-                    }
-                    let srows = vstack(
-                        r.inset(ui.px(4)),
-                        ui.px(2),
-                        &[Length::Px(ui.px(18)), Length::FILL],
-                    );
-                    ui.desktop_label(
-                        srows[0],
-                        &theme::truncate_chars(&src.name, 30),
-                        palette::INK,
-                        Align::Left,
-                    );
-                    let meta = format!("{} | {} passages", src.kind, src.passages);
-                    ui.label_styled(srows[1], &meta, mono, palette::MUTED, Align::Left);
-                },
-            );
-            if let Some(sid) = picked_source {
-                self.selected_source_id = Some(sid);
-                self.search_results = None;
-                self.visual_results = None;
-                self.selected_content_id = None;
-                self.current_preview = None;
+        let coverage = workspace.index_coverage().ok();
+        if maximized {
+            // Viewer maximized: the sidebar is collapsed behind the viewer.
+        } else if let Some(page) = self.search_page.clone() {
+            if let Some(err) =
+                self.draw_search_filters(ui, left_panel, &page, coverage.as_ref(), workspace)
+            {
+                action = MatterAction::Toast(err);
             }
-        }
+        } else {
+            let lstack = vstack(
+                left_panel,
+                ui.px(6),
+                &[
+                    Length::Px(ui.px(20)),
+                    Length::Px(ui.px(20)),
+                    Length::FILL,
+                    Length::Px(ui.px(28)),
+                    Length::Px(ui.px(64)),
+                    Length::Px(ui.px(28)),
+                ],
+            );
+            ui.label_styled(lstack[0], "DISCOVERY INVENTORY", mono, palette::ACCENT, Align::Left);
+            ui.label_styled(lstack[1], &header_line, mono, header_color, Align::Left);
 
-        let bottom_row = hstack(lstack[4], ui.px(6), &[Length::Flex(1.0), Length::Flex(1.0)]);
-        if theme::btn(ui, bottom_row[0], "Enrichment Sweep", body, neutral) {
-            action = MatterAction::OpenSweep(self.selected_source_id.clone());
-        }
-        if theme::btn(ui, bottom_row[1], "Deep Analysis...", body, neutral) {
-            action = MatterAction::OpenDeepAnalysis;
+            if sources.is_empty() {
+                ui.desktop_label(
+                    lstack[2].inset(ui.px(8)),
+                    "Drop files or folders to add discovery.",
+                    palette::MUTED,
+                    Align::Left,
+                );
+            } else {
+                let sheights = vec![ui.px(42); sources.len()];
+                let mut picked_source = None;
+                ui.scroll_list(
+                    &mut self.sources_scroll,
+                    lstack[2],
+                    &sheights,
+                    |ui, i, r| {
+                        let src = &sources[i];
+                        let selected = self.selected_source_id.as_deref()
+                            == Some(src.source_id.as_str())
+                            && self.search_page.is_none();
+                        if selected {
+                            ui.painter.fill_rect(r, palette::SELECTION);
+                        } else if ui.input.hovering(r) {
+                            ui.painter.fill_rect(r, palette::HOVER);
+                        }
+                        if ui.input.take_click(r) {
+                            picked_source = Some(src.source_id.clone());
+                        }
+                        let srows = vstack(
+                            r.inset(ui.px(4)),
+                            ui.px(2),
+                            &[Length::Px(ui.px(18)), Length::FILL],
+                        );
+                        ui.desktop_label(
+                            srows[0],
+                            &theme::truncate_chars(&src.name, 30),
+                            palette::INK,
+                            Align::Left,
+                        );
+                        let meta = format!("{} | {} passages", src.kind, src.passages);
+                        ui.label_styled(srows[1], &meta, mono, palette::MUTED, Align::Left);
+                    },
+                );
+                if let Some(sid) = picked_source {
+                    self.selected_source_id = Some(sid);
+                    self.search_page = None;
+                    self.search_results = None;
+                    self.visual_results = None;
+                    self.selected_content_id = None;
+                    self.current_preview = None;
+                }
+            }
+
+            let imp_row = hstack(lstack[3], ui.px(6), &[Length::Flex(1.0), Length::Flex(1.0)]);
+            if theme::btn(ui, imp_row[0], "+ Files", body, neutral) {
+                action = MatterAction::PickDiscoveryFiles;
+            }
+            if theme::btn(ui, imp_row[1], "+ Folder", body, primary) {
+                action = MatterAction::PickDiscoveryFolder;
+            }
+
+            draw_index_coverage(ui, lstack[4], coverage.as_ref());
+
+            let bottom_row =
+                hstack(lstack[5], ui.px(6), &[Length::Flex(1.0), Length::Flex(1.0)]);
+            if theme::btn(ui, bottom_row[0], "Enrichment Sweep", body, neutral) {
+                action = MatterAction::OpenSweep(self.selected_source_id.clone());
+            }
+            if theme::btn(ui, bottom_row[1], "Deep Analysis...", body, neutral) {
+                action = MatterAction::OpenDeepAnalysis;
+            }
         }
 
         // --- Column 1: Passages or Search Hits ---
@@ -1437,6 +1561,182 @@ impl MatterScreen {
                         frames: item.still_path.iter().cloned().collect(),
                         verified_context: true,
                     });
+                }
+            }
+        } else if let Some(page) = self.search_page.clone() {
+            let mstack = vstack(
+                mid_panel,
+                ui.px(6),
+                &[
+                    Length::Px(ui.px(22)),
+                    Length::FILL,
+                    Length::Px(ui.px(26)),
+                ],
+            );
+            ui.desktop_label(
+                mstack[0],
+                &format!("Matching passages ({})", page.total_hits),
+                palette::INK,
+                Align::Left,
+            );
+            let mut picked_hit: Option<SearchHit> = None;
+            let mut toggle_group: Option<String> = None;
+            if page.total_hits == 0 {
+                let coverage = &page.coverage;
+                let message = if coverage.is_complete() {
+                    format!(
+                        "No matches found across all {} indexed files.",
+                        coverage.indexed_sources
+                    )
+                } else {
+                    format!(
+                        "No matches found among {} indexed files — {} files / {} pages are still incomplete or unindexed.",
+                        coverage.indexed_sources,
+                        coverage.incomplete_sources + coverage.failed_sources,
+                        coverage.pending_pages + coverage.failed_pages
+                    )
+                };
+                ui.desktop_label(
+                    mstack[1].inset(ui.px(10)),
+                    &message,
+                    palette::WARN_TEXT,
+                    Align::Left,
+                );
+            } else {
+                enum HitRow {
+                    Group(String, String, usize, bool),
+                    Hit(SearchHit),
+                }
+                let mut hit_rows: Vec<HitRow> = Vec::new();
+                if self.group_by_doc {
+                    for group in &page.grouped {
+                        let expanded = self.expanded_groups.contains(&group.source_id);
+                        hit_rows.push(HitRow::Group(
+                            group.source_id.clone(),
+                            group.source.clone(),
+                            group.hit_count,
+                            expanded,
+                        ));
+                        if expanded {
+                            for hit in &group.hits {
+                                hit_rows.push(HitRow::Hit(hit.clone()));
+                            }
+                        }
+                    }
+                } else {
+                    for hit in &page.hits {
+                        hit_rows.push(HitRow::Hit(hit.clone()));
+                    }
+                }
+                let heights: Vec<i32> = hit_rows
+                    .iter()
+                    .map(|row| match row {
+                        HitRow::Group(..) => ui.px(26),
+                        HitRow::Hit(_) => ui.px(74),
+                    })
+                    .collect();
+                ui.scroll_list(
+                    &mut self.passages_scroll,
+                    mstack[1],
+                    &heights,
+                    |ui, i, r| match &hit_rows[i] {
+                        HitRow::Group(source_id, source, count, expanded) => {
+                            if ui.input.hovering(r) {
+                                ui.painter.fill_rect(r, palette::HOVER);
+                            }
+                            if ui.input.take_click(r) {
+                                toggle_group = Some(source_id.clone());
+                            }
+                            let glyph = if *expanded { "v" } else { ">" };
+                            ui.label_styled(
+                                r,
+                                &format!("{glyph} {source} ({count})"),
+                                mono,
+                                palette::ACCENT,
+                                Align::Left,
+                            );
+                        }
+                        HitRow::Hit(hit) => {
+                            let selected =
+                                self.selected_content_id.as_deref() == Some(hit.id.as_str());
+                            if selected {
+                                ui.painter.fill_rect(r, palette::SELECTION);
+                            } else if ui.input.hovering(r) {
+                                ui.painter.fill_rect(r, palette::HOVER);
+                            }
+                            if ui.input.take_click(r) {
+                                picked_hit = Some(hit.clone());
+                            }
+                            let card = r.inset(ui.px(4));
+                            let crows = vstack(
+                                card,
+                                ui.px(2),
+                                &[
+                                    Length::Px(ui.px(18)),
+                                    Length::Px(ui.px(14)),
+                                    Length::FILL,
+                                ],
+                            );
+                            ui.label_styled(
+                                crows[0],
+                                &hit.source,
+                                mono,
+                                palette::INK,
+                                Align::Left,
+                            );
+                            let subtitle = match (hit.page, hit.start_ms) {
+                                (Some(page_no), _) => format!("Page {page_no} · {}", hit.locator),
+                                (None, Some(start)) => format_ms(start),
+                                _ => hit.locator.clone(),
+                            };
+                            ui.desktop_label(crows[1], &subtitle, palette::MUTED, Align::Left);
+                            draw_excerpt(ui, crows[2], &hit.excerpt, mono);
+                        }
+                    },
+                );
+                if let Some(source_id) = toggle_group {
+                    if !self.expanded_groups.remove(&source_id) {
+                        self.expanded_groups.insert(source_id);
+                    }
+                }
+                if let Some(hit) = picked_hit {
+                    self.navigate_to_hit(workspace, &hit);
+                }
+            }
+            // Pagination bar: 50 ranked hits per page.
+            let shown = page.hits.len() as u64;
+            let start = if shown == 0 {
+                0
+            } else {
+                u64::from(page.offset) + 1
+            };
+            let end = u64::from(page.offset) + shown;
+            let pcols = hstack(
+                mstack[2],
+                ui.px(6),
+                &[
+                    Length::FILL,
+                    Length::Px(ui.px(48)),
+                    Length::Px(ui.px(48)),
+                ],
+            );
+            ui.label_styled(
+                pcols[0],
+                &format!("Showing {start}–{end} of {}", page.total_hits),
+                mono,
+                palette::MUTED,
+                Align::Left,
+            );
+            if ui.button(pcols[1], "Prev") && self.search_offset >= SEARCH_PAGE_SIZE {
+                self.search_offset -= SEARCH_PAGE_SIZE;
+                if let Some(err) = self.run_text_search(workspace) {
+                    action = MatterAction::Toast(err);
+                }
+            }
+            if ui.button(pcols[2], "Next") && end < page.total_hits {
+                self.search_offset += SEARCH_PAGE_SIZE;
+                if let Some(err) = self.run_text_search(workspace) {
+                    action = MatterAction::Toast(err);
                 }
             }
         } else if let Some(hits) = self.search_results.clone() {
@@ -1812,10 +2112,41 @@ impl MatterScreen {
 
         match self.current_preview.clone() {
             Some(PreviewDescriptor::Document { original_path, .. }) => {
-                if self.pdf_viewer.draw(ui, viewer_rect) == PdfViewerAction::OpenExternal
-                    && let Some(path) = original_path
-                {
-                    let _ = theme::open_external(&path);
+                match self.pdf_viewer.draw(ui, viewer_rect) {
+                    PdfViewerAction::OpenExternal => {
+                        if let Some(path) = original_path.as_deref() {
+                            let _ = theme::open_external(path);
+                        }
+                    }
+                    PdfViewerAction::OpenExternalAtPage(page) => {
+                        if let Some(path) = original_path.as_deref() {
+                            let _ = theme::open_external(path);
+                        }
+                        action = MatterAction::Toast(format!("Opened original at page {page}"));
+                    }
+                    PdfViewerAction::CopyPageText => {
+                        let text = active_passage
+                            .as_ref()
+                            .map(|p| p.text.clone())
+                            .or_else(|| {
+                                self.selected_content_id.as_deref().and_then(|cid| {
+                                    self.search_page.as_ref().and_then(|page| {
+                                        page.hits
+                                            .iter()
+                                            .find(|hit| hit.id == cid)
+                                            .map(|hit| hit.excerpt.clone())
+                                    })
+                                })
+                            })
+                            .unwrap_or_default();
+                        if text.is_empty() {
+                            action = MatterAction::Toast("Nothing to copy on this page.".to_owned());
+                        } else {
+                            theme::copy_text(&text);
+                            action = MatterAction::Toast("Copied page text.".to_owned());
+                        }
+                    }
+                    PdfViewerAction::ToggleMaximize | PdfViewerAction::None => {}
                 }
             }
             Some(PreviewDescriptor::Audio { original_path, .. }) => {
@@ -1981,10 +2312,24 @@ impl MatterScreen {
             &[Length::Px(ui.px(20)), Length::Px(ui.px(30))],
         );
         if let Some(p) = &active_passage {
-            let preview_verified = self
-                .current_preview
-                .as_ref()
-                .is_some_and(PreviewDescriptor::verified_context);
+            // A PDF may only be verified once the exact page is rendered from a
+            // hash-verified original; unrendered or tampered files stay blocked.
+            let preview_verified = match &self.current_preview {
+                Some(PreviewDescriptor::Document { .. }) => {
+                    let sha256 = workspace
+                        .source_sha256(&p.source_id)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+                    self.pdf_viewer.is_verified_for(
+                        &p.source_id,
+                        &sha256,
+                        self.pdf_viewer.page(),
+                    )
+                }
+                Some(preview) => preview.verified_context(),
+                None => false,
+            };
             ui.label_styled(
                 arows[0],
                 &format!(
@@ -2090,15 +2435,22 @@ impl MatterScreen {
         source_kind: &str,
     ) {
         let preview = workspace.source_preview(source_id, source_kind).ok();
-        self.apply_preview(preview);
+        let sha256 = workspace.source_sha256(source_id).ok().flatten();
+        self.apply_preview(preview, source_id, sha256.as_deref());
     }
 
     fn sync_preview_for_passage(&mut self, workspace: &Workspace, passage: &EnrichmentPassage) {
         let preview = workspace.passage_preview(passage).ok();
-        self.apply_preview(preview);
+        let sha256 = workspace.source_sha256(&passage.source_id).ok().flatten();
+        self.apply_preview(preview, &passage.source_id, sha256.as_deref());
     }
 
-    fn apply_preview(&mut self, preview: Option<PreviewDescriptor>) {
+    fn apply_preview(
+        &mut self,
+        preview: Option<PreviewDescriptor>,
+        source_id: &str,
+        source_sha256: Option<&str>,
+    ) {
         match &preview {
             Some(PreviewDescriptor::Document {
                 original_path: Some(path),
@@ -2108,8 +2460,14 @@ impl MatterScreen {
                 ..
             }) => {
                 self.audio_player.stop();
-                self.pdf_viewer
-                    .show(path.clone(), *page, *bounding_box, *verified_context);
+                self.pdf_viewer.show_identified(
+                    source_id,
+                    source_sha256.unwrap_or_default(),
+                    path.clone(),
+                    *page,
+                    *bounding_box,
+                    *verified_context,
+                );
             }
             Some(PreviewDescriptor::Audio {
                 original_path: Some(path),
@@ -2126,6 +2484,254 @@ impl MatterScreen {
             }
         }
         self.current_preview = preview;
+    }
+
+    /// Runs the active text search into a faceted [`SearchPage`].
+    ///
+    /// Returns a user-facing error message when the query could not run.
+    fn run_text_search(&mut self, workspace: &Workspace) -> Option<String> {
+        let query = self.search_field.text().trim().to_owned();
+        if query.is_empty() {
+            self.clear_search();
+            return None;
+        }
+        let request = SearchRequest {
+            query,
+            media_types: self.media_filter.clone(),
+            production_id: self.production_filter.clone(),
+            source_id: if self.this_doc_only {
+                self.selected_source_id.clone()
+            } else {
+                None
+            },
+            review_state: self.review_filter.clone(),
+            offset: self.search_offset,
+            limit: SEARCH_PAGE_SIZE,
+            ..SearchRequest::default()
+        };
+        match workspace.search_page(&request) {
+            Ok(page) => {
+                self.search_page = Some(page);
+                self.search_results = None;
+                self.visual_results = None;
+                None
+            }
+            Err(error) => {
+                self.search_page = None;
+                self.search_offset = 0;
+                Some(error.to_string())
+            }
+        }
+    }
+
+    /// Clears every active search result list without touching the query text.
+    fn clear_search(&mut self) {
+        self.search_page = None;
+        self.search_results = None;
+        self.visual_results = None;
+        self.search_offset = 0;
+        self.expanded_groups.clear();
+    }
+
+    /// Opens one ranked search hit directly by its stored identifiers.
+    fn navigate_to_hit(&mut self, workspace: &Workspace, hit: &SearchHit) {
+        self.selected_source_id = Some(hit.source_id.clone());
+        self.selected_content_id = Some(hit.id.clone());
+        let mut preview = workspace.source_preview(&hit.source_id, &hit.source_kind).ok();
+        match preview.as_mut() {
+            Some(PreviewDescriptor::Document {
+                page,
+                bounding_box,
+                ..
+            }) => {
+                *page = hit.page.unwrap_or(1);
+                *bounding_box = hit.bounding_box;
+            }
+            Some(PreviewDescriptor::Audio {
+                start_ms, end_ms, ..
+            })
+            | Some(PreviewDescriptor::Video {
+                start_ms, end_ms, ..
+            }) => {
+                *start_ms = hit.start_ms.unwrap_or(0);
+                *end_ms = hit.end_ms.unwrap_or(*start_ms);
+            }
+            _ => {}
+        }
+        let sha256 = workspace.source_sha256(&hit.source_id).ok().flatten();
+        self.apply_preview(preview, &hit.source_id, sha256.as_deref());
+    }
+
+    /// Draws the FILTER RESULTS sidebar for an active search page.
+    ///
+    /// Returns a user-facing error when a filter change could not re-run the
+    /// search.
+    fn draw_search_filters(
+        &mut self,
+        ui: &mut Ui<'_>,
+        area: Rect,
+        page: &SearchPage,
+        coverage: Option<&crate::IndexCoverage>,
+        workspace: &Workspace,
+    ) -> Option<String> {
+        let mono = ui.text_style(TextStyle::new(MONO_FONT, 11.0));
+        let body = ui.text_style(TextStyle::new(UI_FONT, 13.0));
+        let neutral = theme::neutral_button();
+        let primary = theme::primary_button();
+
+        let rows = vstack(
+            area,
+            ui.px(4),
+            &[
+                Length::Px(ui.px(20)),
+                Length::Px(ui.px(18)),
+                Length::Px(ui.px(18) * 6),
+                Length::Px(ui.px(18)),
+                Length::Px(ui.px(84)),
+                Length::Px(ui.px(24)),
+                Length::Px(ui.px(18)),
+                Length::Px(ui.px(48)),
+                Length::FILL,
+            ],
+        );
+
+        ui.label_styled(rows[0], "FILTER RESULTS", mono, palette::ACCENT, Align::Left);
+        ui.label_styled(rows[1], "Media type", mono, palette::MUTED, Align::Left);
+
+        let mut toggled_media: Option<String> = None;
+        for (i, facet) in page.media_facets.iter().take(6).enumerate() {
+            let r = Rect::new(
+                rows[2].x,
+                rows[2].y + ui.px(18) * i as i32,
+                rows[2].w,
+                ui.px(18),
+            );
+            let active = self.media_filter.iter().any(|key| key == &facet.key);
+            if active {
+                ui.painter.fill_rect(r, palette::SELECTION);
+            } else if ui.input.hovering(r) {
+                ui.painter.fill_rect(r, palette::HOVER);
+            }
+            if ui.input.take_click(r) {
+                toggled_media = Some(facet.key.clone());
+            }
+            let label = format!(
+                "{} {} ({})",
+                if active { "[x]" } else { "[ ]" },
+                facet.label,
+                facet.count
+            );
+            ui.desktop_label(
+                r,
+                &theme::truncate_chars(&label, 34),
+                palette::INK,
+                Align::Left,
+            );
+        }
+        if let Some(key) = toggled_media {
+            if let Some(pos) = self.media_filter.iter().position(|k| k == &key) {
+                self.media_filter.remove(pos);
+            } else {
+                self.media_filter.push(key);
+            }
+            self.search_offset = 0;
+            return self.run_text_search(workspace);
+        }
+
+        ui.label_styled(rows[3], "Production", mono, palette::MUTED, Align::Left);
+        let mut productions: Vec<(String, String, u64)> =
+            vec![(String::new(), "All productions".to_owned(), page.total_hits)];
+        for facet in &page.production_facets {
+            productions.push((
+                facet.key.clone(),
+                if facet.label.is_empty() {
+                    facet.key.clone()
+                } else {
+                    facet.label.clone()
+                },
+                facet.count,
+            ));
+        }
+        let active_production = self.production_filter.clone();
+        let mut picked_production: Option<String> = None;
+        let prod_heights = vec![ui.px(20); productions.len()];
+        ui.scroll_list(
+            &mut self.filter_scroll,
+            rows[4],
+            &prod_heights,
+            |ui, i, r| {
+                let (key, label, count) = &productions[i];
+                let active = if key.is_empty() {
+                    active_production.is_none()
+                } else {
+                    active_production.as_deref() == Some(key.as_str())
+                };
+                if active {
+                    ui.painter.fill_rect(r, palette::SELECTION);
+                } else if ui.input.hovering(r) {
+                    ui.painter.fill_rect(r, palette::HOVER);
+                }
+                if ui.input.take_click(r) {
+                    picked_production = Some(key.clone());
+                }
+                ui.desktop_label(
+                    r,
+                    &theme::truncate_chars(&format!("{label} ({count})"), 32),
+                    if active { palette::INK } else { palette::MUTED },
+                    Align::Left,
+                );
+            },
+        );
+        if let Some(key) = picked_production {
+            self.production_filter = if key.is_empty() { None } else { Some(key) };
+            self.search_offset = 0;
+            return self.run_text_search(workspace);
+        }
+
+        let review_row = hstack(
+            rows[5],
+            ui.px(4),
+            &[
+                Length::Flex(1.0),
+                Length::Flex(1.0),
+                Length::Flex(1.0),
+                Length::Flex(1.0),
+            ],
+        );
+        let review_options: [(&str, Option<&str>); 4] = [
+            ("All", None),
+            ("Suggested", Some("suggested")),
+            ("Verified", Some("verified")),
+            ("Unreviewed", Some("unreviewed")),
+        ];
+        let mut picked_review: Option<Option<String>> = None;
+        for (i, (label, value)) in review_options.iter().enumerate() {
+            let active = self.review_filter.as_deref() == *value;
+            if theme::btn(
+                ui,
+                review_row[i],
+                label,
+                body,
+                if active { primary } else { neutral },
+            ) {
+                picked_review = Some(value.map(str::to_owned));
+            }
+        }
+        if let Some(value) = picked_review {
+            self.review_filter = value;
+            self.search_offset = 0;
+            return self.run_text_search(workspace);
+        }
+
+        ui.label_styled(
+            rows[6],
+            "INDEX COVERAGE",
+            mono,
+            palette::ACCENT,
+            Align::Left,
+        );
+        draw_index_coverage(ui, rows[7], coverage);
+        None
     }
 
     fn draw_analysis_tab(
@@ -3397,8 +4003,8 @@ pub fn open_printable_sheet(workspace: &Workspace, client_id: &str) -> Result<Pa
     let html = workspace
         .client_sheet_html(client_id)
         .map_err(|err| err.to_string())?;
-    let path = std::env::temp_dir().join(format!("gideon-sheet-{client_id}.html"));
-    std::fs::write(&path, html).map_err(|err| err.to_string())?;
+    let path = crate::temp_export::write_private_temp_html(&workspace.data_dir(), &html)
+        .map_err(|err| err.to_string())?;
     theme::open_external(&path).map_err(|err| err.to_string())?;
     Ok(path)
 }
@@ -3412,15 +4018,8 @@ pub fn open_printable_html(
     let html = workspace
         .export_html(audience)
         .map_err(|err| err.to_string())?;
-    let suffix = match audience {
-        ExportAudience::Disclosable => "disclosable",
-        ExportAudience::WorkFile => "privileged-work-file",
-    };
-    let case_slug = workspace
-        .active_case()
-        .map_or_else(|| "case".to_owned(), |(id, _)| id.0.clone());
-    let path = std::env::temp_dir().join(format!("evidence-{case_slug}-{suffix}.html"));
-    std::fs::write(&path, html).map_err(|err| err.to_string())?;
+    let path = crate::temp_export::write_private_temp_html(&workspace.data_dir(), &html)
+        .map_err(|err| err.to_string())?;
     theme::open_external(&path).map_err(|err| err.to_string())?;
     Ok(path)
 }
@@ -3438,11 +4037,8 @@ pub fn open_printable_motion_timeline(workspace: &Workspace) -> Result<PathBuf, 
             ExportAudience::Disclosable,
         )
         .map_err(|err| err.to_string())?;
-    let case_slug = workspace
-        .active_case()
-        .map_or_else(|| "case".to_owned(), |(id, _)| id.0.clone());
-    let path = std::env::temp_dir().join(format!("gideon-{case_slug}-motion-timeline.html"));
-    std::fs::write(&path, html).map_err(|err| err.to_string())?;
+    let path = crate::temp_export::write_private_temp_html(&workspace.data_dir(), &html)
+        .map_err(|err| err.to_string())?;
     theme::open_external(&path).map_err(|err| err.to_string())?;
     Ok(path)
 }
@@ -3468,12 +4064,8 @@ pub fn open_printable_impeachment_sheet_for(
     let html = workspace
         .witness_impeachment_html(entity_id, ExportAudience::WorkFile)
         .map_err(|err| err.to_string())?;
-    let case_slug = workspace
-        .active_case()
-        .map_or_else(|| "case".to_owned(), |(id, _)| id.0.clone());
-    let path =
-        std::env::temp_dir().join(format!("gideon-{case_slug}-impeachment-{entity_id}.html"));
-    std::fs::write(&path, html).map_err(|err| err.to_string())?;
+    let path = crate::temp_export::write_private_temp_html(&workspace.data_dir(), &html)
+        .map_err(|err| err.to_string())?;
     theme::open_external(&path).map_err(|err| err.to_string())?;
     Ok(path)
 }
@@ -3487,13 +4079,8 @@ pub fn open_printable_cross_plan(
     let html = workspace
         .export_cross_plan_html(witness_entity_id)
         .map_err(|err| err.to_string())?;
-    let case_slug = workspace
-        .active_case()
-        .map_or_else(|| "case".to_owned(), |(id, _)| id.0.clone());
-    let path = std::env::temp_dir().join(format!(
-        "gideon-{case_slug}-cross-plan-{witness_entity_id}.html"
-    ));
-    std::fs::write(&path, html).map_err(|err| err.to_string())?;
+    let path = crate::temp_export::write_private_temp_html(&workspace.data_dir(), &html)
+        .map_err(|err| err.to_string())?;
     theme::open_external(&path).map_err(|err| err.to_string())?;
     Ok(path)
 }
@@ -3503,13 +4090,144 @@ pub fn open_printable_proof_outline(workspace: &Workspace) -> Result<PathBuf, St
     let html = workspace
         .export_proof_outline_html(ExportAudience::WorkFile)
         .map_err(|err| err.to_string())?;
-    let case_slug = workspace
-        .active_case()
-        .map_or_else(|| "case".to_owned(), |(id, _)| id.0.clone());
-    let path = std::env::temp_dir().join(format!("gideon-{case_slug}-proof-outline.html"));
-    std::fs::write(&path, html).map_err(|err| err.to_string())?;
+    let path = crate::temp_export::write_private_temp_html(&workspace.data_dir(), &html)
+        .map_err(|err| err.to_string())?;
     theme::open_external(&path).map_err(|err| err.to_string())?;
     Ok(path)
+}
+
+/// Draws the three-line index-coverage summary in green/amber/red tones.
+fn draw_index_coverage(
+    ui: &mut Ui<'_>,
+    area: Rect,
+    coverage: Option<&crate::IndexCoverage>,
+) {
+    let rows = vstack(
+        area,
+        ui.px(2),
+        &[
+            Length::Px(ui.px(14)),
+            Length::Px(ui.px(14)),
+            Length::Px(ui.px(14)),
+        ],
+    );
+    let Some(coverage) = coverage else {
+        ui.desktop_label(
+            rows[0],
+            "Index coverage unavailable",
+            palette::MUTED,
+            Align::Left,
+        );
+        return;
+    };
+    ui.desktop_label(
+        rows[0],
+        &format!("{} files indexed", coverage.indexed_sources),
+        0x166534,
+        Align::Left,
+    );
+    ui.desktop_label(
+        rows[1],
+        &format!("{} incomplete", coverage.incomplete_sources),
+        0x92400e,
+        Align::Left,
+    );
+    ui.desktop_label(
+        rows[2],
+        &format!("{} failed", coverage.failed_sources),
+        0x991b1b,
+        Align::Left,
+    );
+}
+
+/// Draws a FTS excerpt across up to `area`'s lines, centred on the first
+/// `[matched]` term and tinting every bracketed span.
+///
+/// The excerpt is never truncated from the start of the stored text: the
+/// visible window is chosen around the first match so the reason the row
+/// matched is always on screen.
+fn draw_excerpt(ui: &mut Ui<'_>, area: Rect, excerpt: &str, style: TextStyle) {
+    if area.w <= 0 || area.h <= 0 {
+        return;
+    }
+    // Parse the `[matched]` markers into characters carrying a match flag.
+    let mut chars: Vec<(char, bool)> = Vec::new();
+    let mut matched = false;
+    for ch in excerpt.chars() {
+        match ch {
+            '[' => matched = true,
+            ']' => matched = false,
+            '\n' | '\r' => {
+                if chars.last().is_some_and(|(c, _)| *c != ' ') {
+                    chars.push((' ', matched));
+                }
+            }
+            _ => chars.push((ch, matched)),
+        }
+    }
+    if chars.is_empty() {
+        return;
+    }
+
+    let char_w = ui.px(6).max(4);
+    let capacity = (area.w / char_w).max(8) as usize;
+    let line_h = ui.px(14);
+    let lines = (area.h / line_h).max(1) as usize;
+    let total = chars.len();
+    let window = capacity * lines;
+    let first_match = chars.iter().position(|(_, m)| *m).unwrap_or(0);
+    let start = if total <= window {
+        0
+    } else {
+        first_match
+            .saturating_sub(window / 3)
+            .min(total - window)
+    };
+
+    for line in 0..lines {
+        let from = start + line * capacity;
+        if from >= total {
+            break;
+        }
+        let to = (from + capacity).min(total);
+        let y = area.y + line_h * line as i32;
+        // Group runs of equal match state.
+        let mut runs: Vec<(usize, usize, bool)> = Vec::new();
+        let mut i = from;
+        while i < to {
+            let is_match = chars[i].1;
+            let mut j = i;
+            while j < to && chars[j].1 == is_match {
+                j += 1;
+            }
+            runs.push((i, j, is_match));
+            i = j;
+        }
+        // Tints first, then text, so a later run never covers earlier glyphs.
+        for (a, b, is_match) in &runs {
+            if *is_match {
+                let x = area.x + (*a - from) as i32 * char_w;
+                let w = (*b - *a) as i32 * char_w;
+                ui.painter.fill_rect(Rect::new(x, y, w, line_h), 0xfde68a);
+            }
+        }
+        for (a, b, is_match) in runs {
+            let text: String = chars[a..b].iter().map(|(c, _)| *c).collect();
+            let x = area.x + (a - from) as i32 * char_w;
+            let rect = Rect::new(x, y, (area.right() - x).max(char_w), line_h);
+            ui.label_styled(
+                rect,
+                &text,
+                style,
+                if is_match {
+                    palette::INK
+                } else {
+                    palette::MUTED
+                },
+                Align::Left,
+            );
+        }
+    }
 }
 
 /// Decodes a retained keyframe JPEG/PNG into a `PreparedImage` scaled to fit
