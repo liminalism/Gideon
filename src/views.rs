@@ -1,6 +1,6 @@
 //! Decision-oriented case views.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// One row of the case docket: enough to pick a matter, not a reading of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -367,7 +367,7 @@ pub struct LocatedRecord {
 /// A hit is a place to look, never a finding. It carries the exact locator so
 /// the passage can be opened in the original, and the propositions it is already
 /// tied to so a defender can see whether the case has done anything with it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SearchHit {
     /// Content identifier.
     pub id: String,
@@ -390,6 +390,191 @@ pub struct SearchHit {
     /// Empty means the case has not connected the passage to anything, which is
     /// worth seeing: a search hit nobody has used is work waiting to be done.
     pub bears_on: Vec<String>,
+    /// Stable identifier of the immutable source this passage came from.
+    pub source_id: String,
+    /// Stable identifier of the source segment the passage sits on.
+    pub segment_id: String,
+    /// Discovery production the source arrived in, when recorded.
+    pub production_id: Option<String>,
+    /// Broad original-source category, such as `document`, `audio`, or `video`.
+    pub source_kind: String,
+    /// Page number in the original, when the segment is a page.
+    pub page: Option<u32>,
+    /// Bounding box on the page as `[x0, y0, x1, y1]`, when recorded.
+    pub bounding_box: Option<[f64; 4]>,
+    /// Start of the segment on the original timeline, in milliseconds.
+    pub start_ms: Option<u64>,
+    /// End of the segment on the original timeline, in milliseconds.
+    pub end_ms: Option<u64>,
+    /// Date the content was created, normalized, or asserted, when known.
+    ///
+    /// Taken from the first of `content_created_at`, `normalized_start`, and
+    /// `raw_time` that is present, so navigation always has the best date the
+    /// record actually carries rather than an invented one.
+    pub content_date: Option<String>,
+}
+
+/// One scoped full-text search over a case.
+///
+/// Every filter is optional: an empty `media_types` means all media, and an
+/// absent identifier or date bound places no restriction. `source_id` narrows
+/// the search to one original, which is what "find it again in this document"
+/// needs without leaving the case.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchRequest {
+    /// What to look for; full-text syntax is passed through to `SQLite` FTS5.
+    pub query: String,
+    /// Media types to keep, such as `document`, `audio`, or `video`.
+    ///
+    /// Empty keeps every media type.
+    pub media_types: Vec<String>,
+    /// Restrict to one discovery production.
+    pub production_id: Option<String>,
+    /// Restrict to one original source, for within-document search.
+    pub source_id: Option<String>,
+    /// Restrict to content in one human review state.
+    pub review_state: Option<String>,
+    /// Inclusive lower bound on the content date, as `YYYY-MM-DD`.
+    pub date_from: Option<String>,
+    /// Inclusive upper bound on the content date, as `YYYY-MM-DD`.
+    pub date_to: Option<String>,
+    /// Number of ranked hits to skip.
+    pub offset: u32,
+    /// Maximum number of ranked hits to return.
+    pub limit: u32,
+}
+
+impl Default for SearchRequest {
+    fn default() -> Self {
+        Self {
+            query: String::new(),
+            media_types: Vec::new(),
+            production_id: None,
+            source_id: None,
+            review_state: None,
+            date_from: None,
+            date_to: None,
+            offset: 0,
+            limit: 50,
+        }
+    }
+}
+
+impl SearchRequest {
+    /// Builds a search for `query` with no filters and the default page size.
+    pub fn new(query: impl Into<String>) -> Self {
+        Self {
+            query: query.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// One value a facet can take and how many matching hits carry it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchFacetCount {
+    /// Stable facet key, such as a source kind or production identifier.
+    pub key: String,
+    /// Human-readable label for the key.
+    pub label: String,
+    /// Number of matching hits under the active filters except this facet.
+    pub count: u64,
+}
+
+/// How much of a case the search index actually covers.
+///
+/// The counts describe work done and work outstanding. A source is `indexed`
+/// when nothing about it is waiting or broken, `incomplete` when extraction is
+/// still pending or queued, and `failed` when intake or extraction recorded a
+/// terminal error or the source itself is unreadable.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexCoverage {
+    /// Sources belonging to the case.
+    pub total_sources: u64,
+    /// Sources whose material is fully accounted for.
+    pub indexed_sources: u64,
+    /// Sources with pending or queued extraction work.
+    pub incomplete_sources: u64,
+    /// Sources whose intake or extraction failed terminally.
+    pub failed_sources: u64,
+    /// Pages with usable text or a recorded no-text result.
+    pub indexed_pages: u64,
+    /// Pages still waiting for extraction.
+    pub pending_pages: u64,
+    /// Pages whose extraction failed.
+    pub failed_pages: u64,
+}
+
+impl IndexCoverage {
+    /// Whether every source and page has finished without error.
+    pub fn is_complete(&self) -> bool {
+        self.incomplete_sources == 0
+            && self.failed_sources == 0
+            && self.pending_pages == 0
+            && self.failed_pages == 0
+    }
+}
+
+/// The hits from one original source, kept together for navigation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DocumentHitGroup {
+    /// Stable identifier of the source the hits came from.
+    pub source_id: String,
+    /// Source name shown to the reviewer.
+    pub source: String,
+    /// Broad original-source category.
+    pub source_kind: String,
+    /// Discovery production the source arrived in, when recorded.
+    pub production_id: Option<String>,
+    /// Number of hits in this group.
+    pub hit_count: usize,
+    /// The hits themselves, in the page's ranking order.
+    pub hits: Vec<SearchHit>,
+}
+
+/// One page of search results together with facets and index coverage.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SearchPage {
+    /// The query as submitted.
+    pub query: String,
+    /// All matching hits under the active filters, before `limit` is applied.
+    pub total_hits: u64,
+    /// Number of ranked hits skipped.
+    pub offset: u32,
+    /// Maximum number of ranked hits requested.
+    pub limit: u32,
+    /// The returned slice, ordered by match quality then content identifier.
+    pub hits: Vec<SearchHit>,
+    /// The returned hits grouped by original source, in first-appearance order.
+    pub grouped: Vec<DocumentHitGroup>,
+    /// Matching counts per media type, applying every filter except media type.
+    pub media_facets: Vec<SearchFacetCount>,
+    /// Matching counts per production, applying every filter except production.
+    pub production_facets: Vec<SearchFacetCount>,
+    /// How much of the case's material the index covers.
+    pub coverage: IndexCoverage,
+}
+
+/// Extraction state for one page of one original.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentPageStatus {
+    /// Stable identifier of the source the page belongs to.
+    pub source_id: String,
+    /// One-based page number in the original.
+    pub page_number: u32,
+    /// Extraction state, such as `pending`, `native_text`, `ocr_complete`,
+    /// `no_text`, `failed`, or `skipped`.
+    pub extraction_state: String,
+    /// How the page's text was obtained, when recorded.
+    pub extraction_method: Option<String>,
+    /// Version of the extractor that processed the page.
+    pub extractor_version: Option<String>,
+    /// Number of words extracted from the page.
+    pub word_count: Option<u32>,
+    /// Last error recorded for the page, if extraction failed.
+    pub last_error: Option<String>,
+    /// When the page was last processed, if it has been.
+    pub processed_at: Option<String>,
 }
 
 /// One still matching a visual query, with the original it was cut from.
