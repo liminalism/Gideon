@@ -124,8 +124,9 @@ pub use store::Store;
 pub use suggest::{AnalyzerReport, Finding, SuggestionKind, SuggestionRun};
 pub use views::{
     CaseStanding, CaseSummary, ChargeStanding, CollationEntry, CollationGroup, CollationIndex,
-    DecisionBrief, DiscoveryItem, ElementCoverage, ElementRow, ElementStanding, IssueWorkspace,
-    KeyframeHit, LiveDispute, LoadBearingSource, LocatedRecord, OffenseComparison, OpenGap,
-    Overview, PlacementGap, PropositionEvidence, SearchHit, SourceAnchorCoverage, TimelineEntry,
-    WitnessStatement,
+    DecisionBrief, DiscoveryItem, DocumentHitGroup, DocumentPageStatus, ElementCoverage,
+    ElementRow, ElementStanding, IndexCoverage, IssueWorkspace, KeyframeHit, LiveDispute,
+    LoadBearingSource, LocatedRecord, OffenseComparison, OpenGap, Overview, PlacementGap,
+    PropositionEvidence, SearchFacetCount, SearchHit, SearchPage, SearchRequest,
+    SourceAnchorCoverage, TimelineEntry, WitnessStatement,
 };
