@@ -741,7 +741,7 @@ function Resolve-MpcHcDir {
         Write-Host 'Downloading portable clsid2/mpc-hc (with built-in LAV Filters, GPLv3)...'
         Invoke-Native curl.exe @('-fsSL', '-o', $archive, $MpcHcArchiveUrl) 'Portable MPC-HC download'
     }
-    Invoke-Native tar @('-xf', $archive, '-C', $targetDir) 'Portable MPC-HC extract'
+    Expand-Archive -LiteralPath $archive -DestinationPath $targetDir -Force
     if (-not (Test-Path -LiteralPath (Join-Path $targetDir 'mpc-hc64.exe') -PathType Leaf)) {
         throw "Extracted MPC-HC archive did not contain mpc-hc64.exe in $targetDir"
     }

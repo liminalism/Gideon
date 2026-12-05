@@ -5,7 +5,7 @@ build {
     tool "akr 0.8.2"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:5fa42a466e6a368283ab574d19c5e03f8b40e5e2071e97b6af0a60c54cd83571"
+    source_graph "sha256:69273130939e4085e1e48cd9b125e36e884cd1c0cdd12f1fb7978172dab7fdf2"
 }
 
 source ".akr/project.akr" {
@@ -44,8 +44,8 @@ source ".akr/records/evidence-intake-project/observations.akr" {
 }
 
 source ".akr/records/evidence-intake-project/papercuts.akr" {
-    hash "sha256:b6dd7d20c83adf34b643f1f82901db933738bc806862295d992061a1aa3d7f04"
-    records 59
+    hash "sha256:a966aa22c9572bfc4183100eb05119c6757e5235947576631d9790e236d3e4b6"
+    records 60
 }
 
 source ".akr/records/evidence-intake-project/questions.akr" {
@@ -54,7 +54,7 @@ source ".akr/records/evidence-intake-project/questions.akr" {
 }
 
 source ".akr/records/evidence-intake-project/work.akr" {
-    hash "sha256:588e52fddfc3765bc4248441e61b782bed6ef0ad61d6c8ad8ff13f72ab8be848"
+    hash "sha256:6ca9c17160cf3be573acda678db724a2f17b897ee542a5d5414d928068141970"
     records 65
 }
 
@@ -307,7 +307,7 @@ resolution @evidence-intake-project.decision.client-sheet-shape/1 {
 resolution @evidence-intake-project.decision.gideon-builds-turboocr-against-recorded-sdks/1 {
     slot derived_from
     to @evidence-intake-project.inference.windows-package/1
-    hash "sha256:97786cff5c94195c7b00a9fafcd6175cc7550ce560b16094117492e01902ccfb"
+    hash "sha256:e241d2de3decd778b5668c33eac3196686dfc4adbd36f683d8e622aa8a5d67d4"
 }
 
 resolution @evidence-intake-project.inference.document-adapter/1 {
@@ -337,7 +337,7 @@ resolution @evidence-intake-project.inference.gui-intake-orchestration/3 {
 resolution @evidence-intake-project.inference.installer-fetches-tensorrt-runtime/1 {
     slot after
     to @evidence-intake-project.inference.windows-package/1
-    hash "sha256:97786cff5c94195c7b00a9fafcd6175cc7550ce560b16094117492e01902ccfb"
+    hash "sha256:e241d2de3decd778b5668c33eac3196686dfc4adbd36f683d8e622aa8a5d67d4"
 }
 
 resolution @evidence-intake-project.inference.installer-fetches-tensorrt-runtime/1 {
@@ -1694,6 +1694,11 @@ seal @evidence-intake-project.papercut.git-filter-repo-to-drop-damion-1-2-jpg-re
 seal @evidence-intake-project.papercut.i-passed-scope-terms-as-path-src-gui-winsafe-rs/1 {
     state verified
     hash "sha256:c36fa646c0bab3ed79c9341200171504f66213dc99336c637651846c1f1c339d"
+}
+
+seal @evidence-intake-project.papercut.invoking-build-windows-installer-ps1-through/1 {
+    state verified
+    hash "sha256:0c25ec684b22db1c374b486bbf80676eeefadd1ad06793dc2005cb1a061ee773"
 }
 
 seal @evidence-intake-project.papercut.knowledge-explain-crashed-with-akr-x099/1 {

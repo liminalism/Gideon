@@ -227,6 +227,17 @@ record evidence-intake-project.papercut.i-passed-scope-terms-as-path-src-gui-win
     created_at 2026-08-10
 }
 
+record evidence-intake-project.papercut.invoking-build-windows-installer-ps1-through/1 : papercut {
+    title "Invoking build_windows_installer.ps1 through powershell.exe from Git…"
+    state verified
+    statement """
+        Invoking build_windows_installer.ps1 through powershell.exe from Git Bash with .\scripts\... lost the backslashes, so PowerShell looked for .scriptsbuild_windows_installer.ps1. Use forward slashes in the -File path.
+        """
+    observed_at git:2b3ec78fec176d127092bb75d5d9b4cfc70eb05c
+    author "devin"
+    created_at 2026-12-05
+}
+
 record evidence-intake-project.papercut.knowledge-explain-crashed-with-akr-x099/1 : papercut {
     title "knowledge.explain crashed with AKR-X099 (internal) for both `decision`…"
     state verified
