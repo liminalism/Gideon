@@ -1657,7 +1657,7 @@ dependencies = [
 
 [[package]]
 name = "gideon"
-version = "0.3.5"
+version = "0.4.0"
 dependencies = [
  "clap",
  "evidence-adapter-protocol",
