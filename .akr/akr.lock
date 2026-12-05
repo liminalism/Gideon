@@ -5,7 +5,7 @@ build {
     tool "akr 0.8.2"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:7eb1f7fbb7302418b50347e8bb89464b4a205bf14fbd6bdeef9e5635c0f09a3b"
+    source_graph "sha256:a93a2c9ab6c19bbdca9a40f5ea43d6ac3f935b3dab51fce4be11582c6951285d"
 }
 
 source ".akr/project.akr" {
@@ -54,7 +54,7 @@ source ".akr/records/evidence-intake-project/questions.akr" {
 }
 
 source ".akr/records/evidence-intake-project/work.akr" {
-    hash "sha256:e5f85312ae23605ed8babd9ccf042045381658e6c8a38c34696ce81b3b42e5f5"
+    hash "sha256:68ee880df2a9cdfd17aad1facea25943a797ff25d9697d3ac255b52d9a6a7bac"
     records 65
 }
 
@@ -307,7 +307,7 @@ resolution @evidence-intake-project.decision.client-sheet-shape/1 {
 resolution @evidence-intake-project.decision.gideon-builds-turboocr-against-recorded-sdks/1 {
     slot derived_from
     to @evidence-intake-project.inference.windows-package/1
-    hash "sha256:f6565a819eaf3b802233532b4019653d39e88b0fe46114a78249bc388de5b659"
+    hash "sha256:4cbcca76a6065ca9d122c0d8933eb3a8d4af98636a8fdc04e2d887ddaef0a532"
 }
 
 resolution @evidence-intake-project.inference.document-adapter/1 {
@@ -337,7 +337,7 @@ resolution @evidence-intake-project.inference.gui-intake-orchestration/3 {
 resolution @evidence-intake-project.inference.installer-fetches-tensorrt-runtime/1 {
     slot after
     to @evidence-intake-project.inference.windows-package/1
-    hash "sha256:f6565a819eaf3b802233532b4019653d39e88b0fe46114a78249bc388de5b659"
+    hash "sha256:4cbcca76a6065ca9d122c0d8933eb3a8d4af98636a8fdc04e2d887ddaef0a532"
 }
 
 resolution @evidence-intake-project.inference.installer-fetches-tensorrt-runtime/1 {

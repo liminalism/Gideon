@@ -10,6 +10,10 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 fn install_pack(root: &Path, id: &str, vram: u64) {
+    install_pack_with_runtime(root, id, vram, "tensor_rt");
+}
+
+fn install_pack_with_runtime(root: &Path, id: &str, vram: u64, runtime: &str) {
     let pack = root.join(id);
     fs::create_dir_all(&pack).unwrap();
     fs::write(pack.join("model.bin"), id.as_bytes()).unwrap();
@@ -30,7 +34,7 @@ fn install_pack(root: &Path, id: &str, vram: u64) {
             "revision": "test-revision",
             "provider": "test",
             "license": "Apache-2.0",
-            "runtime": "tensor_rt",
+            "runtime": runtime,
             "worker": worker_name,
             "worker_args": ["protocol-fixture"],
             "operations": ["embed_text"],
@@ -224,5 +228,63 @@ fn cpu_only_broker_with_zero_vram_admits_native_cpu_and_refuses_gpu_packs() {
     assert!(
         matches!(gpu_res.response, Response::Error { ref code, .. } if code == "vram_budget"),
         "GPU pack must fail closed when vram_budget=0: {gpu_res:?}"
+    );
+}
+
+fn embed(broker: &mut Broker, id: u64, model: &str) -> Response {
+    broker
+        .handle(
+            &RequestEnvelope::new(
+                id,
+                Request::Infer {
+                    model: model.to_owned(),
+                    revision: "test-revision".to_owned(),
+                    operation: Operation::EmbedText,
+                    input: InputMetadata::default(),
+                },
+            ),
+            b"text",
+        )
+        .response
+}
+
+#[test]
+fn default_cpu_budget_grows_to_fit_the_largest_installed_cpu_pack() {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let temporary = tempfile::tempdir().unwrap();
+    // Larger than the 4 GiB floor, like the ~4.2 GiB vlm-scene pack.
+    install_pack_with_runtime(temporary.path(), "big-cpu", 5 * GIB, "native_cpu");
+    install_pack_with_runtime(temporary.path(), "small-cpu", GIB, "native_cpu");
+
+    let mut broker = Broker::discover(temporary.path(), 0, "none", "none", None).unwrap();
+    let big = embed(&mut broker, 1, "big-cpu");
+    assert!(matches!(big, Response::Ok { .. }), "{big:?}");
+    // Both cannot be resident in 5 GiB: the small pack evicts the big one.
+    let small = embed(&mut broker, 2, "small-cpu");
+    assert!(matches!(small, Response::Ok { .. }), "{small:?}");
+    let models = broker.handle(&RequestEnvelope::new(3, Request::Models), &[]);
+    let Response::Ok {
+        result: ResultBody::Models { models },
+    } = models.response
+    else {
+        panic!("models request failed");
+    };
+    assert!(!models.iter().find(|m| m.id == "big-cpu").unwrap().resident);
+    assert!(
+        models
+            .iter()
+            .find(|m| m.id == "small-cpu")
+            .unwrap()
+            .resident
+    );
+
+    // An explicit budget is still a hard limit.
+    let mut capped =
+        Broker::discover_with_cpu_budget(temporary.path(), 0, 4 * GIB, "none", "none", None)
+            .unwrap();
+    let refused = embed(&mut capped, 4, "big-cpu");
+    assert!(
+        matches!(refused, Response::Error { ref code, .. } if code == "vram_budget"),
+        "{refused:?}"
     );
 }

@@ -10,7 +10,9 @@ use crate::protocol::{
 use crate::worker::{ProcessWorker, Worker};
 use crate::{Error, Result};
 
-/// Default resident-memory budget for `NativeCpu` model packs (4 GiB).
+/// Floor of the default resident-memory budget for `NativeCpu` model packs
+/// (4 GiB). [`Broker::discover`] raises it to the largest installed
+/// `NativeCpu` pack, so every installed pack can run, if need be alone.
 pub const DEFAULT_CPU_RAM_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
@@ -49,8 +51,10 @@ impl std::fmt::Debug for Broker {
 }
 
 impl Broker {
-    /// Build a broker from verified model-pack directories using the default
-    /// CPU RAM budget for `NativeCpu` packs.
+    /// Build a broker from verified model-pack directories. The CPU RAM budget
+    /// is [`DEFAULT_CPU_RAM_BUDGET`], or the largest installed `NativeCpu`
+    /// pack's estimate when that is larger: a pack is never refused merely for
+    /// being installed; others are evicted to make room for it.
     pub fn discover(
         model_root: &Path,
         vram_budget: u64,
@@ -58,14 +62,23 @@ impl Broker {
         tensorrt_version: impl Into<String>,
         tensorrt_llm_version: Option<String>,
     ) -> Result<Self> {
-        Self::discover_with_cpu_budget(
+        let mut broker = Self::discover_with_cpu_budget(
             model_root,
             vram_budget,
             DEFAULT_CPU_RAM_BUDGET,
             gpu,
             tensorrt_version,
             tensorrt_llm_version,
-        )
+        )?;
+        let largest_cpu_pack = broker
+            .installed
+            .values()
+            .filter(|model| model.manifest.runtime == RuntimeKind::NativeCpu)
+            .map(|model| model.manifest.estimated_vram_bytes)
+            .max()
+            .unwrap_or(0);
+        broker.cpu_ram_budget = broker.cpu_ram_budget.max(largest_cpu_pack);
+        Ok(broker)
     }
 
     /// Build a broker from verified model-pack directories with explicit GPU

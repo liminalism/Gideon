@@ -1069,7 +1069,7 @@ impl Screen for InstallerScreen {
         }
         ui.label_styled(
             media_lines[1],
-            "Offline audio transcription, speaker separation, and video indexing.",
+            "Transcription, speakers, sound events, video search and scene skims.",
             small,
             palette::MUTED,
             Align::Left,

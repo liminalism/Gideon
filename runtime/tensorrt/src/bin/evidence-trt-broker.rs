@@ -3,7 +3,6 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use evidence_trt::broker::DEFAULT_CPU_RAM_BUDGET;
 use evidence_trt::{Broker, Request, RequestEnvelope, Response, ResultBody};
 
 #[derive(Debug, Parser)]
@@ -26,9 +25,10 @@ enum Command {
         /// Maximum resident GPU VRAM bytes (`0` on CPU-only hosts).
         #[arg(long)]
         vram_budget: u64,
-        /// Maximum resident CPU RAM bytes for `NativeCpu` packs.
-        #[arg(long, default_value_t = DEFAULT_CPU_RAM_BUDGET)]
-        cpu_ram_budget: u64,
+        /// Maximum resident CPU RAM bytes for `NativeCpu` packs; default 4 GiB,
+        /// or the largest installed `NativeCpu` pack when that is larger.
+        #[arg(long)]
+        cpu_ram_budget: Option<u64>,
         /// GPU name reported by the packaged native probe (`none` on CPU-only hosts).
         #[arg(long)]
         gpu: String,
@@ -47,9 +47,10 @@ enum Command {
         /// Maximum resident GPU VRAM bytes (`0` on CPU-only hosts).
         #[arg(long)]
         vram_budget: u64,
-        /// Maximum resident CPU RAM bytes for `NativeCpu` packs.
-        #[arg(long, default_value_t = DEFAULT_CPU_RAM_BUDGET)]
-        cpu_ram_budget: u64,
+        /// Maximum resident CPU RAM bytes for `NativeCpu` packs; default 4 GiB,
+        /// or the largest installed `NativeCpu` pack when that is larger.
+        #[arg(long)]
+        cpu_ram_budget: Option<u64>,
         /// GPU name reported by the packaged native probe (`none` on CPU-only hosts).
         #[arg(long)]
         gpu: String,
@@ -208,17 +209,26 @@ fn protocol_fixture() -> Result<(), Box<dyn std::error::Error>> {
 fn broker(
     models: &std::path::Path,
     vram_budget: u64,
-    cpu_ram_budget: u64,
+    cpu_ram_budget: Option<u64>,
     gpu: String,
     tensorrt_version: String,
     tensorrt_llm_version: Option<String>,
 ) -> evidence_trt::Result<Broker> {
-    Broker::discover_with_cpu_budget(
-        models,
-        vram_budget,
-        cpu_ram_budget,
-        gpu,
-        tensorrt_version,
-        tensorrt_llm_version,
-    )
+    match cpu_ram_budget {
+        Some(budget) => Broker::discover_with_cpu_budget(
+            models,
+            vram_budget,
+            budget,
+            gpu,
+            tensorrt_version,
+            tensorrt_llm_version,
+        ),
+        None => Broker::discover(
+            models,
+            vram_budget,
+            gpu,
+            tensorrt_version,
+            tensorrt_llm_version,
+        ),
+    }
 }

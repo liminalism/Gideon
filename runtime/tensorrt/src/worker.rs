@@ -3,6 +3,7 @@
 use std::io::{BufReader, BufWriter};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::frame::{read_frame, write_frame};
 use crate::manifest::ModelManifest;
@@ -15,10 +16,15 @@ pub trait Worker: Send {
     fn request(&mut self, request: &RequestEnvelope, payload: &[u8]) -> Result<ResponseEnvelope>;
 }
 
+/// How long a dropped worker may take to exit on its own after its stdin
+/// closes, before it is killed.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+
 /// A fail-closed child process speaking the same framed protocol on stdio.
 pub struct ProcessWorker {
     child: Child,
-    stdin: BufWriter<ChildStdin>,
+    /// `None` only while dropping: closing it is the worker's signal to exit.
+    stdin: Option<BufWriter<ChildStdin>>,
     stdout: BufReader<ChildStdout>,
     failed: bool,
 }
@@ -66,7 +72,7 @@ impl ProcessWorker {
         };
         let mut worker = Self {
             child,
-            stdin: BufWriter::new(stdin),
+            stdin: Some(BufWriter::new(stdin)),
             stdout: BufReader::new(stdout),
             failed: false,
         };
@@ -93,7 +99,10 @@ impl Worker for ProcessWorker {
                 "worker is unavailable after a previous failure".to_owned(),
             ));
         }
-        if let Err(error) = write_frame(&mut self.stdin, request, payload) {
+        let Some(stdin) = self.stdin.as_mut() else {
+            return Err(Error::Worker("worker stdin is closed".to_owned()));
+        };
+        if let Err(error) = write_frame(stdin, request, payload) {
             self.failed = true;
             return Err(error);
         }
@@ -129,6 +138,14 @@ impl Worker for ProcessWorker {
 
 impl Drop for ProcessWorker {
     fn drop(&mut self) {
+        // End of input lets a worker shut down cleanly and stop what it started
+        // (the caption worker's llama-server); killing it outright would orphan
+        // those grandchildren, which keep RAM and inherited pipe handles alive.
+        drop(self.stdin.take());
+        let deadline = Instant::now() + SHUTDOWN_GRACE;
+        while Instant::now() < deadline && matches!(self.child.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(25));
+        }
         terminate(&mut self.child);
     }
 }

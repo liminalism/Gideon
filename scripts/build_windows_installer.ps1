@@ -44,10 +44,16 @@ param(
     #   bundle    embeds them in the installer for air-gapped offices.
     [ValidateSet('download', 'bundle')]
     [string]$DiarizationRuntime = 'download',
-    # Both editions: how users get the ~50 MB acoustic-events ONNX weights.
+    # Both editions: how users get the ~22 MB acoustic-events ONNX weights (CED-Small).
+    #   download  (default) installer downloads & SHA-256 checks them once on Setup (checked by default).
+    #   bundle    embeds them in the installer for air-gapped offices.
     [ValidateSet('download', 'bundle')]
     [string]$AcousticRuntime = 'download',
-    # Both editions: how users get the ~2.8 GB vlm-scene GGUF + mmproj weights.
+    # Both editions: how users get the ~3.3 GB vlm-scene GGUF + mmproj weights (Qwen2.5-VL-3B).
+    #   download  (default) installer downloads & SHA-256 checks them once on Setup (checked by default);
+    #             llama-server itself stays bundled.
+    #   bundle    embeds them in the installer for air-gapped offices.
+    # The packaging script fetches every pinned model into .sdk\ itself on first use.
     [ValidateSet('download', 'bundle')]
     [string]$CaptionRuntime = 'download',
     [string]$SherpaOnnxDir,
@@ -148,11 +154,25 @@ $required = @(
     'models\parakeet-tdt-0.6b-v3\manifest.json',
     'models\siglip2-base-patch16-384\manifest.json',
     'models\speaker-turns\manifest.json',
+    'models\acoustic-events\manifest.json',
+    'models\vlm-scene\manifest.json',
+    'models\vlm-scene\bin\llama-server.exe',
     'package-manifest.json'
 )
 if ($SpeechRuntime -eq 'download') { $required += 'speech-runtime-lock.json' }
 if ($VisualRuntime -eq 'download') { $required += 'visual-runtime-lock.json' }
 if ($DiarizationRuntime -eq 'download') { $required += 'diarization-runtime-lock.json' }
+if ($AcousticRuntime -eq 'download') { $required += 'acoustic-runtime-lock.json' }
+if ($CaptionRuntime -eq 'download') { $required += 'caption-runtime-lock.json' }
+# A download-mode pack must not also carry the weights it leaves to Setup.
+$mustBeAbsent = @()
+if ($SpeechRuntime -eq 'download') { $mustBeAbsent += 'models\parakeet-tdt-0.6b-v3\models\encoder.int8.onnx' }
+if ($VisualRuntime -eq 'download') { $mustBeAbsent += 'models\siglip2-base-patch16-384\model\vision_model_int8.onnx' }
+if ($DiarizationRuntime -eq 'download') { $mustBeAbsent += 'models\speaker-turns\models\embedding.onnx' }
+if ($AcousticRuntime -eq 'download') { $mustBeAbsent += 'models\acoustic-events\model\ced_small_int8.onnx' }
+if ($CaptionRuntime -eq 'download') {
+    $mustBeAbsent += 'models\vlm-scene\model\qwen2.5-vl-3b-instruct-q4_k_m.gguf', 'models\vlm-scene\model\mmproj-f16.gguf'
+}
 if ($IncludeVideoPlayer) { $required += 'bin\mpc-hc\mpc-hc64.exe' }
 if ($Flavor -eq 'nvidia') {
     $required += @(
@@ -166,6 +186,11 @@ if ($Flavor -eq 'nvidia') {
 foreach ($rel in $required) {
     if (-not (Test-Path -LiteralPath (Join-Path $PayloadDirectory $rel) -PathType Leaf)) {
         throw "Installer payload is incomplete; missing $rel"
+    }
+}
+foreach ($rel in $mustBeAbsent) {
+    if (Test-Path -LiteralPath (Join-Path $PayloadDirectory $rel)) {
+        throw "Installer payload bundles $rel, which its runtime lock leaves to Setup to download"
     }
 }
 

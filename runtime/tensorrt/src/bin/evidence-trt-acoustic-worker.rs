@@ -3,7 +3,9 @@
 //! Serves `Operation::TagAudioEvents` on CPU by dynamically loading the
 //! pack-local `onnxruntime.dll` through safe-Rust `ort` (`load-dynamic`) and
 //! running a pinned AudioSet/CED-Small ONNX classifier over overlapping 16 kHz
-//! mono PCM windows.
+//! mono PCM windows. The sherpa-onnx CED export takes 64-bin Kaldi log-mel
+//! features `[batch, 64, frames]`, not samples; [`ced_features`] reproduces
+//! sherpa-onnx's CED front end so scores match `sherpa-onnx-offline-audio-tagging`.
 //!
 //! Only a curated defense-triage acoustic taxonomy (`siren`,
 //! `gunshot_or_explosion`, `shouting_or_screaming`, `glass_breaking`, `alarm`,
@@ -39,6 +41,8 @@ const PCM_MEDIA_TYPE: &str = "audio/x-f32le";
 const WINDOW_SAMPLES: usize = 32_000;
 /// Window hop in samples (1.0 second at 16 kHz).
 const HOP_SAMPLES: usize = 16_000;
+/// Shortest window handed to the model; a shorter tail is zero-padded to it.
+const MIN_WINDOW_SAMPLES: usize = 16_000;
 /// Floor confidence emitted by the worker (adapters may apply a stricter cut).
 const WORKER_FLOOR_CONFIDENCE: f32 = 0.25;
 /// Maximum gap between adjacent detections of the same label before merging.
@@ -98,6 +102,20 @@ enum WorkerCommand {
     /// Deterministic fixture worker for model-free broker integration tests.
     #[command(hide = true)]
     Fixture,
+    /// Print the top AudioSet labels for a whole 16 kHz mono 16-bit WAV file,
+    /// for comparison with `sherpa-onnx-offline-audio-tagging`.
+    #[command(hide = true)]
+    TagFile {
+        #[arg(long)]
+        model: PathBuf,
+        #[arg(long)]
+        labels: PathBuf,
+        #[arg(long)]
+        ort_dll: PathBuf,
+        #[arg(long, default_value_t = 5)]
+        top_k: usize,
+        wav: PathBuf,
+    },
 }
 
 fn main() {
@@ -135,6 +153,245 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             threads,
         ),
         WorkerCommand::Fixture => serve_fixture(),
+        WorkerCommand::TagFile {
+            model,
+            labels,
+            ort_dll,
+            top_k,
+            wav,
+        } => tag_file(&model, &labels, &ort_dll, top_k, &wav),
+    }
+}
+
+fn tag_file(
+    model: &Path,
+    labels: &Path,
+    ort_dll: &Path,
+    top_k: usize,
+    wav: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let samples = read_pcm16_wav(&std::fs::read(wav)?)?;
+    let mut state = AcousticState::new(model, labels, ort_dll, None);
+    state.ensure_loaded()?;
+    let scores = state.scores(&samples)?;
+    let mut ranked: Vec<(usize, f32)> = scores.into_iter().enumerate().collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    for (index, prob) in ranked.into_iter().take(top_k) {
+        let name = state.labels.get(index).map_or("?", String::as_str);
+        println!("{index}\t{prob:.6}\t{name}");
+    }
+    Ok(())
+}
+
+/// Decodes a canonical 16 kHz mono PCM16 WAV file into samples in [-1, 1].
+fn read_pcm16_wav(bytes: &[u8]) -> Result<Vec<f32>, String> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err("not a RIFF/WAVE file".to_owned());
+    }
+    let mut pos = 12;
+    let mut format_ok = false;
+    while pos + 8 <= bytes.len() {
+        let id = &bytes[pos..pos + 4];
+        let len = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
+        let body = bytes
+            .get(pos + 8..pos + 8 + len)
+            .ok_or("truncated WAV chunk")?;
+        if id == b"fmt " && body.len() >= 16 {
+            let format = u16::from_le_bytes([body[0], body[1]]);
+            let channels = u16::from_le_bytes([body[2], body[3]]);
+            let rate = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);
+            let bits = u16::from_le_bytes([body[14], body[15]]);
+            if format != 1 || channels != 1 || rate != EXPECTED_RATE || bits != 16 {
+                return Err(format!(
+                    "need 16 kHz mono PCM16 WAV, got format {format}, {channels} ch, {rate} Hz, {bits} bit"
+                ));
+            }
+            format_ok = true;
+        } else if id == b"data" {
+            if !format_ok {
+                return Err("WAV data chunk precedes its fmt chunk".to_owned());
+            }
+            return Ok(body
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&pair| f32::from(i16::from_le_bytes(pair)) / 32768.0)
+                .collect());
+        }
+        pos += 8 + len + (len & 1);
+    }
+    Err("WAV file has no data chunk".to_owned())
+}
+
+/// sherpa-onnx's CED front end (kaldi-native-fbank `OnlineFbank` plus
+/// torchaudio's `AmplitudeToDB`): 16 kHz, 32 ms periodic-Hann frames every
+/// 10 ms with reflected edges (`snip_edges = false`), no dither, DC removal or
+/// pre-emphasis, a 512-point power spectrum, 64 triangular mel bins over
+/// 0-8000 Hz without Kaldi's log, then `10 * log10(max(x, 1e-10))` floored at
+/// 120 dB below the window's peak. Returns `[64, frames]` row-major, the
+/// model's `feats` layout.
+// Every cast below is of a frame, bin or sample index far below 2^23.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
+mod ced_features {
+    use std::sync::Arc;
+
+    use realfft::{RealFftPlanner, RealToComplex};
+
+    /// Mel bins per frame.
+    pub const NUM_BINS: usize = 64;
+    const FRAME_LENGTH: usize = 512;
+    const FRAME_SHIFT: usize = 160;
+    const SAMPLE_RATE: f32 = 16_000.0;
+    const LOW_FREQ: f32 = 0.0;
+    const HIGH_FREQ: f32 = 8_000.0;
+    const AMIN: f32 = 1e-10;
+    const TOP_DB: f32 = 120.0;
+
+    fn mel_scale(freq: f32) -> f32 {
+        1127.0 * (1.0 + freq / 700.0).ln()
+    }
+
+    /// Reusable FFT plan, window and mel filterbank.
+    pub struct Fbank {
+        fft: Arc<dyn RealToComplex<f32>>,
+        window: Vec<f32>,
+        /// Per mel bin: first FFT bin and its triangular weights.
+        banks: Vec<(usize, Vec<f32>)>,
+    }
+
+    impl Fbank {
+        pub fn new() -> Self {
+            let window = (0..FRAME_LENGTH)
+                .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / FRAME_LENGTH as f32).cos())
+                .collect();
+            let num_fft_bins = FRAME_LENGTH / 2;
+            let bin_width = SAMPLE_RATE / FRAME_LENGTH as f32;
+            let mel_low = mel_scale(LOW_FREQ);
+            let mel_delta = (mel_scale(HIGH_FREQ) - mel_low) / (NUM_BINS + 1) as f32;
+            let banks = (0..NUM_BINS)
+                .map(|bin| {
+                    let left = mel_low + bin as f32 * mel_delta;
+                    let center = left + mel_delta;
+                    let right = center + mel_delta;
+                    let mut first = None;
+                    let mut weights = Vec::new();
+                    for i in 0..num_fft_bins {
+                        let mel = mel_scale(bin_width * i as f32);
+                        if mel > left && mel < right {
+                            let weight = if mel <= center {
+                                (mel - left) / (center - left)
+                            } else {
+                                (right - mel) / (right - center)
+                            };
+                            first.get_or_insert(i);
+                            weights.push(weight);
+                        }
+                    }
+                    (first.unwrap_or(0), weights)
+                })
+                .collect();
+            Self {
+                fft: RealFftPlanner::<f32>::new().plan_fft_forward(FRAME_LENGTH),
+                window,
+                banks,
+            }
+        }
+
+        /// Number of frames Kaldi yields for `samples` with `snip_edges = false`.
+        pub fn num_frames(samples: usize) -> usize {
+            (samples + FRAME_SHIFT / 2) / FRAME_SHIFT
+        }
+
+        /// Log-mel features `[NUM_BINS, frames]` for 16 kHz samples in [-1, 1].
+        pub fn compute(&self, samples: &[f32]) -> Vec<f32> {
+            let frames = Self::num_frames(samples.len());
+            let mut out = vec![0.0_f32; NUM_BINS * frames];
+            if samples.is_empty() {
+                return out;
+            }
+            let len = samples.len() as isize;
+            let mut frame = self.fft.make_input_vec();
+            let mut spectrum = self.fft.make_output_vec();
+            let mut scratch = self.fft.make_scratch_vec();
+            let mut power = vec![0.0_f32; spectrum.len()];
+            for t in 0..frames {
+                let start =
+                    (t * FRAME_SHIFT + FRAME_SHIFT / 2) as isize - (FRAME_LENGTH / 2) as isize;
+                for (j, slot) in frame.iter_mut().enumerate() {
+                    let mut s = start + j as isize;
+                    while s < 0 || s >= len {
+                        s = if s < 0 { -s - 1 } else { 2 * len - 1 - s };
+                    }
+                    *slot = samples[s as usize] * self.window[j];
+                }
+                // The lengths are fixed by the plan, so this cannot fail.
+                let _ = self
+                    .fft
+                    .process_with_scratch(&mut frame, &mut spectrum, &mut scratch);
+                for (p, c) in power.iter_mut().zip(&spectrum) {
+                    *p = c.norm_sqr();
+                }
+                for (bin, (first, weights)) in self.banks.iter().enumerate() {
+                    let energy: f32 = weights
+                        .iter()
+                        .zip(&power[*first..])
+                        .map(|(w, p)| w * p)
+                        .sum();
+                    out[bin * frames + t] = 10.0 * energy.max(AMIN).log10();
+                }
+            }
+            let floor = out.iter().copied().fold(f32::MIN, f32::max) - TOP_DB;
+            for value in &mut out {
+                *value = value.max(floor);
+            }
+            out
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn two_second_window_yields_200_frames_of_64_bins() {
+            let fbank = Fbank::new();
+            let feats = fbank.compute(&vec![0.0; 32_000]);
+            assert_eq!(Fbank::num_frames(32_000), 200);
+            assert_eq!(feats.len(), NUM_BINS * 200);
+            assert!(feats.iter().all(|v| (v - 10.0 * AMIN.log10()).abs() < 1e-4));
+        }
+
+        #[test]
+        fn every_mel_bin_has_weights_and_a_tone_lands_in_its_band() {
+            let fbank = Fbank::new();
+            assert!(fbank.banks.iter().all(|(_, w)| !w.is_empty()));
+            let tone: Vec<f32> = (0..16_000)
+                .map(|i| (std::f32::consts::TAU * 1_000.0 * i as f32 / 16_000.0).sin() * 0.5)
+                .collect();
+            let feats = fbank.compute(&tone);
+            let frames = Fbank::num_frames(tone.len());
+            let mid = frames / 2;
+            let loudest = (0..NUM_BINS)
+                .max_by(|&a, &b| feats[a * frames + mid].total_cmp(&feats[b * frames + mid]))
+                .unwrap();
+            let mel_1k = mel_scale(1_000.0);
+            let mel_low = mel_scale(LOW_FREQ);
+            let delta = (mel_scale(HIGH_FREQ) - mel_low) / (NUM_BINS + 1) as f32;
+            let expected = ((mel_1k - mel_low) / delta - 1.0).round() as usize;
+            assert!(
+                loudest.abs_diff(expected) <= 1,
+                "loudest {loudest}, expected {expected}"
+            );
+        }
     }
 }
 
@@ -146,6 +403,7 @@ struct AcousticState {
     env: Option<Environment>,
     session: Option<Session>,
     labels: Vec<String>,
+    fbank: ced_features::Fbank,
 }
 
 impl AcousticState {
@@ -161,6 +419,7 @@ impl AcousticState {
             env: None,
             session: None,
             labels: Vec::new(),
+            fbank: ced_features::Fbank::new(),
         }
     }
 
@@ -202,7 +461,59 @@ impl AcousticState {
             .map_err(|e| format!("loading {}: {e}", self.model_path.display()))?;
         self.labels = labels;
         self.session = Some(session);
+        // Fail at load (and so in the doctor), not on the first recording: one
+        // second of silence must run and yield one score per label.
+        let scores = self
+            .scores(&vec![0.0; MIN_WINDOW_SAMPLES])
+            .inspect_err(|_| {
+                self.session = None;
+            })?;
+        if scores.len() != self.labels.len() {
+            self.session = None;
+            return Err(format!(
+                "model yields {} scores but {} lists {} labels",
+                scores.len(),
+                self.labels_path.display(),
+                self.labels.len()
+            ));
+        }
         Ok(())
+    }
+
+    /// Per-label probabilities for one window of 16 kHz samples.
+    fn scores(&mut self, samples: &[f32]) -> Result<Vec<f32>, String> {
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| "acoustic session was not loaded".to_owned())?;
+        let mut padded;
+        let samples = if samples.len() < MIN_WINDOW_SAMPLES {
+            padded = samples.to_vec();
+            padded.resize(MIN_WINDOW_SAMPLES, 0.0);
+            &padded[..]
+        } else {
+            samples
+        };
+        let frames = ced_features::Fbank::num_frames(samples.len());
+        let feats = self.fbank.compute(samples);
+        let input = Tensor::<f32>::from_array(([1usize, ced_features::NUM_BINS, frames], feats))
+            .map_err(|e| format!("creating acoustic input tensor: {e}"))?;
+        let outputs = session
+            .run(ort::inputs![input])
+            .map_err(|e| format!("running acoustic ONNX inference: {e}"))?;
+        let (_, scores) = outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| format!("extracting acoustic output tensor: {e}"))?;
+        Ok(scores
+            .iter()
+            .map(|&raw| {
+                if (0.0..=1.0).contains(&raw) {
+                    raw
+                } else {
+                    1.0 / (1.0 + (-raw).exp())
+                }
+            })
+            .collect())
     }
 
     fn unload(&mut self) {
@@ -211,10 +522,6 @@ impl AcousticState {
 
     fn tag_pcm(&mut self, samples: &[f32]) -> Result<Vec<AcousticEvent>, String> {
         self.ensure_loaded()?;
-        let session = self
-            .session
-            .as_mut()
-            .ok_or_else(|| "acoustic session was not loaded".to_owned())?;
         if samples.is_empty() {
             return Ok(Vec::new());
         }
@@ -222,33 +529,17 @@ impl AcousticState {
         let mut offset = 0usize;
         while offset < samples.len() {
             let end = (offset + WINDOW_SAMPLES).min(samples.len());
-            let mut window = vec![0.0_f32; WINDOW_SAMPLES];
-            let slice = &samples[offset..end];
-            window[..slice.len()].copy_from_slice(slice);
-
-            let input = Tensor::<f32>::from_array(([1usize, WINDOW_SAMPLES], window))
-                .map_err(|e| format!("creating acoustic input tensor: {e}"))?;
-            let outputs = session
-                .run(ort::inputs![input])
-                .map_err(|e| format!("running acoustic ONNX inference: {e}"))?;
-            let (_, scores) = outputs[0]
-                .try_extract_tensor::<f32>()
-                .map_err(|e| format!("extracting acoustic output tensor: {e}"))?;
+            let scores = self.scores(&samples[offset..end])?;
 
             let start_ms = (offset as u64).saturating_mul(1000) / u64::from(EXPECTED_RATE);
             let end_ms = (end as u64).saturating_mul(1000) / u64::from(EXPECTED_RATE);
             let mut best_by_category: BTreeMap<&'static str, f32> = BTreeMap::new();
-            for (idx, &raw_val) in scores.iter().enumerate() {
+            for (idx, &prob) in scores.iter().enumerate() {
                 let Some(raw_label) = self.labels.get(idx) else {
                     continue;
                 };
                 let Some(category) = map_triage_category(raw_label) else {
                     continue;
-                };
-                let prob = if (0.0..=1.0).contains(&raw_val) {
-                    raw_val
-                } else {
-                    1.0 / (1.0 + (-raw_val).exp())
                 };
                 if prob.is_finite() && prob >= WORKER_FLOOR_CONFIDENCE {
                     let entry = best_by_category.entry(category).or_insert(0.0);

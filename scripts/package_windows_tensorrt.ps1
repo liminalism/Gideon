@@ -92,14 +92,14 @@ param(
     [ValidateSet('bundle', 'download')]
     [string]$DiarizationRuntime = 'bundle',
 
-    # How a user's PC gets the ~50 MB acoustic-events ONNX weights (CED-Small AudioSet,
+    # How a user's PC gets the ~22 MB acoustic-events ONNX weights (CED-Small AudioSet,
     # BOTH cpu and nvidia flavors):
     #   bundle    ship them inside the package (offline installer).
     #   download  ship acoustic-runtime-lock.json instead; installer downloads & SHA-256 verifies.
     [ValidateSet('bundle', 'download')]
     [string]$AcousticRuntime = 'bundle',
 
-    # How a user's PC gets the ~2.8 GB vlm-scene GGUF + mmproj weights (Qwen2.5-VL-3B-Instruct,
+    # How a user's PC gets the ~3.3 GB vlm-scene GGUF + mmproj weights (Qwen2.5-VL-3B-Instruct,
     # BOTH cpu and nvidia flavors):
     #   bundle    ship them inside the package (offline installer).
     #   download  ship caption-runtime-lock.json instead; installer downloads & SHA-256 verifies.
@@ -605,6 +605,44 @@ $script:DiarizeSegHfUrl = "https://huggingface.co/csukuangfj/sherpa-onnx-pyannot
 $script:DiarizeSegTarUrl = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2'
 $script:DiarizeEmbUrl = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx'
 $script:FfmpegArchiveUrl = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip'
+# acoustic-events: CED-Small AudioSet int8 ONNX exported by sherpa-onnx, commit-pinned.
+$script:CedHfRev = 'afbf166bdf847d68f2adfe0c358be20d704c2289'
+$script:CedHfBase = "https://huggingface.co/k2-fsa/sherpa-onnx-ced-small-audio-tagging-2024-04-19/resolve/$($script:CedHfRev)"
+$script:CedModelSha256 = 'ccb9f661014c047e5878a140eda1d816b5579a9ac32a196f062240872e32f489'
+$script:CedLabelsCsvSha256 = 'cdd1049833c4b86127c2773ac0d14a2754b6a6d0d1798002ed5c66e699708429'
+# vlm-scene: Qwen2.5-VL-3B-Instruct GGUF + mmproj from ggml-org, commit-pinned.
+$script:QwenVlHfRev = '5037fcf163dd95d1e41d1974465f0898ed108ca2'
+$script:QwenVlHfBase = "https://huggingface.co/ggml-org/Qwen2.5-VL-3B-Instruct-GGUF/resolve/$($script:QwenVlHfRev)"
+$script:QwenVlModelName = 'Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf'
+$script:QwenVlModelSha256 = 'd02fe9b69ad8cadbbd228e387667af66612c44bed29ffc8eb1e7caf9ac486c12'
+$script:QwenVlMmprojName = 'mmproj-Qwen2.5-VL-3B-Instruct-f16.gguf'
+$script:QwenVlMmprojSha256 = 'b9160fe9d814d1fadf68395677468534778b39ac33c2e7561b7b218626e60d5e'
+# llama-server (MIT) for the vlm-scene pack: a pinned CPU build, bundled (small).
+$script:LlamaCppTag = 'b7628'
+$script:LlamaCppArchiveName = "llama-$($script:LlamaCppTag)-bin-win-cpu-x64.zip"
+$script:LlamaCppArchiveUrl = "https://github.com/ggml-org/llama.cpp/releases/download/$($script:LlamaCppTag)/$($script:LlamaCppArchiveName)"
+$script:LlamaCppArchiveSha256 = '22896e9736ec6a54465e37e737b5f9ccb65cfb6942030f3b84b62f3695a2da6f'
+
+# Downloads $Url to $Destination unless a file with the pinned SHA-256 is already
+# there; a partial or mismatched file is replaced, never trusted.
+function Get-PinnedFile {
+    param([string]$Url, [string]$Destination, [string]$Sha256, [string]$Label)
+    if (Test-Path -LiteralPath $Destination -PathType Leaf) {
+        $have = (Get-FileHash -LiteralPath $Destination -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($have -eq $Sha256) { return }
+        Write-Host "$Label in the cache does not match its pin ($have); downloading it again."
+    }
+    New-Item -ItemType Directory -Path (Split-Path -Parent $Destination) -Force | Out-Null
+    $partial = "$Destination.part"
+    Write-Host "Downloading $Label from $Url ..."
+    Invoke-Native curl.exe @('-fL', '--retry', '3', '-sS', '-o', $partial, $Url) "$Label download"
+    $got = (Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($got -ne $Sha256) {
+        Remove-Item -LiteralPath $partial -Force
+        throw "$Label SHA-256 mismatch: got $got, expected $Sha256 ($Url)"
+    }
+    Move-Item -LiteralPath $partial -Destination $Destination -Force
+}
 
 function Resolve-SherpaOnnxBinDir {
     if ($SherpaOnnxDir) {
@@ -748,12 +786,73 @@ function Resolve-MpcHcDir {
     return $targetDir
 }
 
+function Resolve-AcousticModelDir {
+    if ($AcousticModelDir) {
+        return (Resolve-RequiredDirectory $AcousticModelDir 'Acoustic event model')
+    }
+    $dir = Join-Path $SdkRoot 'models\acoustic-events'
+    Get-PinnedFile "$($script:CedHfBase)/model.int8.onnx" (Join-Path $dir 'ced_small_int8.onnx') `
+        $script:CedModelSha256 'CED-Small AudioSet int8 ONNX'
+    $labelsJson = Join-Path $dir 'labels.json'
+    if (-not (Test-Path -LiteralPath $labelsJson -PathType Leaf)) {
+        $csv = Join-Path $SdkRoot 'downloads\ced-class_labels_indices.csv'
+        Get-PinnedFile "$($script:CedHfBase)/class_labels_indices.csv" $csv `
+            $script:CedLabelsCsvSha256 'CED-Small AudioSet class labels'
+        # The worker reads a JSON array of display names in output-index order.
+        $labels = @(Import-Csv -LiteralPath $csv | Sort-Object { [int]$_.index } | ForEach-Object { $_.display_name })
+        if ($labels.Count -ne 527) { throw "Expected 527 AudioSet labels, found $($labels.Count) in $csv" }
+        $json = ConvertTo-Json -InputObject $labels -Depth 2
+        [IO.File]::WriteAllText($labelsJson, (($json -replace "`r`n", "`n") + "`n"), [Text.UTF8Encoding]::new($false))
+    }
+    return $dir
+}
+
+function Resolve-CaptionModelDir {
+    if ($CaptionModelDir) {
+        return (Resolve-RequiredDirectory $CaptionModelDir 'VLM scene model')
+    }
+    $dir = Join-Path $SdkRoot 'models\vlm-scene'
+    Get-PinnedFile "$($script:QwenVlHfBase)/$($script:QwenVlModelName)" (Join-Path $dir 'qwen2.5-vl-3b-instruct-q4_k_m.gguf') `
+        $script:QwenVlModelSha256 'Qwen2.5-VL-3B-Instruct Q4_K_M GGUF (~1.9 GB)'
+    Get-PinnedFile "$($script:QwenVlHfBase)/$($script:QwenVlMmprojName)" (Join-Path $dir 'mmproj-f16.gguf') `
+        $script:QwenVlMmprojSha256 'Qwen2.5-VL-3B-Instruct mmproj f16 GGUF (~1.3 GB)'
+    return $dir
+}
+
+function Resolve-LlamaServerDir {
+    if ($LlamaServerDir) {
+        return (Resolve-RequiredDirectory $LlamaServerDir 'llama.cpp server')
+    }
+    $targetDir = Join-Path $SdkRoot 'llama-cpp'
+    $stamp = Join-Path $targetDir '.gideon-llama-cpp-archive'
+    if ((Test-Path -LiteralPath (Join-Path $targetDir 'llama-server.exe') -PathType Leaf) -and
+        (Test-Path -LiteralPath $stamp -PathType Leaf) -and
+        ((Get-Content -Raw -LiteralPath $stamp).Trim() -eq $script:LlamaCppArchiveName)) {
+        return $targetDir
+    }
+    $archive = Join-Path $SdkRoot "downloads\$($script:LlamaCppArchiveName)"
+    Get-PinnedFile $script:LlamaCppArchiveUrl $archive $script:LlamaCppArchiveSha256 "llama.cpp $($script:LlamaCppTag) Windows CPU build"
+    if (Test-Path -LiteralPath $targetDir) { Remove-Item -LiteralPath $targetDir -Recurse -Force }
+    New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
+    Expand-Archive -LiteralPath $archive -DestinationPath $targetDir -Force
+    if (-not (Test-Path -LiteralPath (Join-Path $targetDir 'llama-server.exe') -PathType Leaf)) {
+        $nested = Get-ChildItem -LiteralPath $targetDir -Recurse -Filter 'llama-server.exe' -File | Select-Object -First 1
+        if (-not $nested) { throw "$archive did not contain llama-server.exe" }
+        Get-ChildItem -LiteralPath $nested.DirectoryName -Force | Move-Item -Destination $targetDir -Force
+    }
+    Set-Content -LiteralPath $stamp -Value $script:LlamaCppArchiveName -Encoding ASCII
+    return $targetDir
+}
+
 $sherpaBinDir = Resolve-SherpaOnnxBinDir
 $speechModelDir = Resolve-SpeechModelDir
 $visualModelDir = Resolve-VisualModelDir
 $diarizeModelDir = Resolve-DiarizationModelDir
 $ffmpegBinDir = Resolve-FfmpegBinDir
 $mpcHcStageSource = Resolve-MpcHcDir
+$resolvedAcousticModelDir = Resolve-AcousticModelDir
+$resolvedCaptionModelDir = Resolve-CaptionModelDir
+$resolvedLlamaDir = Resolve-LlamaServerDir
 
 # Rust's MSVC target links the C runtime dynamically, so every one of our .exe
 # files imports VCRUNTIME140.dll. A PC that never installed the Visual C++
@@ -812,70 +911,166 @@ Copy-RequiredFile (Join-Path $workspaceRoot 'README.md') $OutputDirectory
 
 $seenIds = @{}
 
-# --- Native CPU speech pack (both CPU and NVIDIA editions) --------------------------
-$speechPackId = 'parakeet-tdt-0.6b-v3'
-$speechPack = Join-Path $modelDirectory $speechPackId
-$speechBin = Join-Path $speechPack 'bin'
-$speechModelsDir = Join-Path $speechPack 'models'
-New-Item -ItemType Directory -Path $speechBin, $speechModelsDir -Force | Out-Null
+# --- Native CPU model packs (both CPU and NVIDIA editions) ---------------------------
+# Every native CPU pack is staged the same way from one spec: worker and runtime in
+# bin\, weights in Subdir\, a revision hashed from the weights in spec order, a
+# checksummed manifest, a NOTICE, the broker doctor on the finished pack, and, in
+# download mode, a runtime lock (written from the very bytes staged here) in place
+# of the weights that have a Url. Weights without a Url always stay in the pack.
 
-Copy-RequiredFile (Join-Path $workspaceRoot 'target\release\evidence-trt-speech-worker.exe') $speechBin
-Copy-RequiredFile (Join-Path $sherpaBinDir 'sherpa-onnx-offline.exe') $speechBin
-# Ship onnxruntime.dll directly beside sherpa-onnx-offline.exe in bin\ so Windows
-# always loads our bundled ORT before C:\Windows\System32\onnxruntime.dll.
-Get-ChildItem -LiteralPath $sherpaBinDir -Filter '*.dll' -File |
-    Copy-Item -Destination $speechBin
-Add-VCRuntimeBeside $speechBin
-
-$speechWeightFiles = @(
-    @{ Name = 'encoder.int8.onnx'; Role = 'encoder' },
-    @{ Name = 'decoder.int8.onnx'; Role = 'decoder' },
-    @{ Name = 'joiner.int8.onnx';  Role = 'joiner'  }
-)
-foreach ($f in @('encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt')) {
-    Copy-RequiredFile (Join-Path $speechModelDir $f) $speechModelsDir
-}
-$speechHashes = @('encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt') | ForEach-Object {
-    (Get-FileHash -LiteralPath (Join-Path $speechModelsDir $_) -Algorithm SHA256).Hash.ToLowerInvariant()
-}
-$speechRevHasher = [System.Security.Cryptography.SHA256]::Create()
-try {
-    $speechRevision = ([System.BitConverter]::ToString(
-        $speechRevHasher.ComputeHash([Text.Encoding]::UTF8.GetBytes(($speechHashes -join ':')))
-    )).Replace('-', '').ToLowerInvariant()
-} finally {
-    $speechRevHasher.Dispose()
+function Get-Sha256Hex {
+    param([string]$Path)
+    (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
-function Write-SpeechPackManifest {
-    $selfPath = Join-Path $speechPack 'manifest.json'
-    $artifacts = Get-ChildItem -LiteralPath $speechPack -File -Recurse |
+function Get-TextSha256Hex {
+    param([string]$Text)
+    $hasher = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        ([System.BitConverter]::ToString($hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)))).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $hasher.Dispose()
+    }
+}
+
+function Write-PackManifest {
+    param([hashtable]$Spec, [string]$Pack, [string]$Revision)
+    $selfPath = Join-Path $Pack 'manifest.json'
+    $roles = @{ "bin/$($Spec.Worker)" = 'worker' }
+    if ($Spec['BinRoles']) { foreach ($key in $Spec['BinRoles'].Keys) { $roles[$key] = $Spec['BinRoles'][$key] } }
+    foreach ($file in $Spec.Files) { $roles["$($Spec.Subdir)/$($file.Name)"] = $file.Role }
+    $artifacts = Get-ChildItem -LiteralPath $Pack -File -Recurse |
         Where-Object { $_.FullName -ne $selfPath } | Sort-Object FullName | ForEach-Object {
-        $relative = $_.FullName.Substring($speechPack.Length + 1).Replace('\', '/')
-        $role = switch ($relative) {
-            'bin/evidence-trt-speech-worker.exe' { 'worker'; break }
-            'bin/sherpa-onnx-offline.exe' { 'native_worker'; break }
-            'models/encoder.int8.onnx' { 'encoder'; break }
-            'models/decoder.int8.onnx' { 'decoder'; break }
-            'models/joiner.int8.onnx' { 'joiner'; break }
-            'models/tokens.txt' { 'tokens'; break }
-            default { 'runtime' }
-        }
+        $relative = $_.FullName.Substring($Pack.Length + 1).Replace('\', '/')
         [ordered]@{
-            role = $role
+            role = if ($roles.ContainsKey($relative)) { $roles[$relative] } else { 'runtime' }
             path = $relative
-            sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            sha256 = Get-Sha256Hex $_.FullName
         }
     }
     $manifest = [ordered]@{
         schema_version = 1
-        id = $speechPackId
-        revision = $speechRevision
-        provider = 'NVIDIA/sherpa-onnx'
-        license = 'CC-BY-4.0 / Apache-2.0'
+        id = $Spec.Id
+        revision = $Revision
+        provider = $Spec.Provider
+        license = $Spec.License
         runtime = 'native_cpu'
-        worker = 'bin/evidence-trt-speech-worker.exe'
-        worker_args = @(
+        worker = "bin/$($Spec.Worker)"
+        worker_args = @($Spec.WorkerArgs)
+        operations = @($Spec.Operations)
+        estimated_vram_bytes = [UInt64]$Spec.Bytes
+        artifacts = @($artifacts)
+    }
+    Write-GideonJson $manifest $selfPath 6
+}
+
+# Runs the packaged broker doctor on one pack as an end user's PC would: nothing but
+# Windows on PATH, so a DLL the pack lacks fails here rather than there.
+function Invoke-NativeCpuPackDoctor {
+    param([string]$Id, [string]$Label)
+    $savedPath = $env:PATH
+    $env:PATH = @(
+        (Join-Path $env:SystemRoot 'System32'),
+        $env:SystemRoot,
+        (Join-Path $env:SystemRoot 'System32\Wbem'),
+        (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0')
+    ) -join ';'
+    try {
+        Invoke-Native (Join-Path $binaryDirectory 'evidence-trt-broker.exe') @(
+            'doctor', '--models', $modelDirectory,
+            '--vram-budget', '0',
+            '--gpu', 'none',
+            '--tensorrt-version', 'none',
+            '--model', $Id
+        ) "Packaged native CPU $Label doctor"
+    }
+    finally {
+        $env:PATH = $savedPath
+    }
+}
+
+function Add-NativeCpuPack {
+    param([hashtable]$Spec)
+    $pack = Join-Path $modelDirectory $Spec.Id
+    $bin = Join-Path $pack 'bin'
+    $weights = Join-Path $pack $Spec.Subdir
+    New-Item -ItemType Directory -Path $bin, $weights -Force | Out-Null
+
+    Copy-RequiredFile (Join-Path $workspaceRoot "target\release\$($Spec.Worker)") $bin
+    foreach ($path in $Spec.Bin) { Copy-RequiredFile $path $bin }
+    if ($Spec['BinDllsFrom']) {
+        Get-ChildItem -LiteralPath $Spec['BinDllsFrom'] -Filter '*.dll' -File | Copy-Item -Destination $bin -Force
+    }
+    foreach ($path in $Spec['OptionalBin']) {
+        if (Test-Path -LiteralPath $path -PathType Leaf) { Copy-Item -LiteralPath $path -Destination $bin }
+    }
+    Add-VCRuntimeBeside $bin
+
+    foreach ($file in $Spec.Files) { Copy-RequiredFile $file.Source (Join-Path $weights $file.Name) }
+    $hashes = @($Spec.Files | ForEach-Object { Get-Sha256Hex (Join-Path $weights $_.Name) })
+    $revision = Get-TextSha256Hex (($hashes -join ':') + $Spec['RevisionSuffix'])
+    Write-PackManifest $Spec $pack $revision
+    $seenIds[$Spec.Id] = $true
+
+    [IO.File]::WriteAllText((Join-Path $licensesDirectory $Spec.NoticeFile), $Spec.Notice, [Text.UTF8Encoding]::new($false))
+    foreach ($license in $Spec['Licenses']) {
+        if (Test-Path -LiteralPath $license.Source -PathType Leaf) {
+            Copy-Item -LiteralPath $license.Source -Destination (Join-Path $licensesDirectory $license.Name)
+        }
+    }
+
+    if (-not $SkipDoctor) { Invoke-NativeCpuPackDoctor $Spec.Id $Spec.Label }
+
+    if ($Spec.Mode -eq 'download') {
+        $lockFiles = @()
+        foreach ($file in @($Spec.Files | Where-Object { $_['Url'] })) {
+            $local = Join-Path $weights $file.Name
+            $lockFiles += [ordered]@{
+                role = $file.Role
+                url = $file.Url
+                path = "models/$($Spec.Id)/$($Spec.Subdir)/$($file.Name)"
+                size = [UInt64](Get-Item -LiteralPath $local).Length
+                sha256 = Get-Sha256Hex $local
+            }
+            Remove-Item -LiteralPath $local -Force
+        }
+        Write-PackManifest $Spec $pack $revision
+        $lock = [ordered]@{
+            schema_version = 1
+            model_id = $Spec.Id
+            revision = $revision
+            pack = "models/$($Spec.Id)"
+            license = if ($Spec['LockLicense']) { $Spec['LockLicense'] } else { $Spec.License }
+            license_url = $Spec.LicenseUrl
+            files = @($lockFiles)
+        }
+        Write-GideonJson $lock (Join-Path $OutputDirectory $Spec.LockFile) 6
+    }
+}
+
+$ortProvidersShared = Join-Path $sherpaBinDir 'onnxruntime_providers_shared.dll'
+$diarizeClusterThreshold = '0.50'
+$diarizeMinDurationOn = '0.30'
+$diarizeMinDurationOff = '0.50'
+
+$nativeCpuPacks = @(
+    @{
+        Id = 'parakeet-tdt-0.6b-v3'; Label = 'speech'; Mode = $SpeechRuntime; LockFile = 'speech-runtime-lock.json'
+        Worker = 'evidence-trt-speech-worker.exe'
+        # onnxruntime.dll sits beside sherpa-onnx-offline.exe so Windows loads ours,
+        # never C:\Windows\System32\onnxruntime.dll.
+        Bin = @((Join-Path $sherpaBinDir 'sherpa-onnx-offline.exe')); BinDllsFrom = $sherpaBinDir
+        BinRoles = @{ 'bin/sherpa-onnx-offline.exe' = 'native_worker' }
+        Subdir = 'models'
+        Files = @(
+            @{ Source = (Join-Path $speechModelDir 'encoder.int8.onnx'); Name = 'encoder.int8.onnx'; Role = 'encoder'; Url = "$($script:ParakeetHfBase)/encoder.int8.onnx" },
+            @{ Source = (Join-Path $speechModelDir 'decoder.int8.onnx'); Name = 'decoder.int8.onnx'; Role = 'decoder'; Url = "$($script:ParakeetHfBase)/decoder.int8.onnx" },
+            @{ Source = (Join-Path $speechModelDir 'joiner.int8.onnx');  Name = 'joiner.int8.onnx';  Role = 'joiner';  Url = "$($script:ParakeetHfBase)/joiner.int8.onnx" },
+            @{ Source = (Join-Path $speechModelDir 'tokens.txt');        Name = 'tokens.txt';        Role = 'tokens' }
+        )
+        Provider = 'NVIDIA/sherpa-onnx'; License = 'CC-BY-4.0 / Apache-2.0'
+        LockLicense = 'CC-BY-4.0'; LicenseUrl = 'https://creativecommons.org/licenses/by/4.0/'
+        WorkerArgs = @(
             'serve',
             '--engine', 'bin/sherpa-onnx-offline.exe',
             '--encoder', 'models/encoder.int8.onnx',
@@ -884,269 +1079,52 @@ function Write-SpeechPackManifest {
             '--tokens', 'models/tokens.txt',
             '--runtime-dir', 'bin'
         )
-        operations = @('transcribe_audio')
-        estimated_vram_bytes = [UInt64]2147483648
-        artifacts = @($artifacts)
-    }
-    Write-GideonJson $manifest $selfPath 6
-}
-Write-SpeechPackManifest
-$seenIds[$speechPackId] = $true
-
-[IO.File]::WriteAllText((Join-Path $licensesDirectory 'Speech-Models-NOTICE.txt'), (
-    "Gideon uses sherpa-onnx (Apache-2.0) and NVIDIA parakeet-tdt-0.6b-v3 int8 ONNX weights (CC-BY-4.0, " +
-    "https://creativecommons.org/licenses/by/4.0/) exported by the sherpa-onnx project " +
-    "($($script:ParakeetHfBase)).`r`n"), [Text.UTF8Encoding]::new($false))
-
-if (-not $SkipDoctor) {
-    $savedPathSpeech = $env:PATH
-    $env:PATH = @(
-        (Join-Path $env:SystemRoot 'System32'),
-        $env:SystemRoot,
-        (Join-Path $env:SystemRoot 'System32\Wbem'),
-        (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0')
-    ) -join ';'
-    try {
-        Invoke-Native (Join-Path $binaryDirectory 'evidence-trt-broker.exe') @(
-            'doctor', '--models', $modelDirectory,
-            '--vram-budget', '0',
-            '--gpu', 'none',
-            '--tensorrt-version', 'none',
-            '--model', $speechPackId
-        ) 'Packaged native CPU speech doctor'
-    }
-    finally {
-        $env:PATH = $savedPathSpeech
-    }
-}
-
-if ($SpeechRuntime -eq 'download') {
-    $lockFiles = @()
-    foreach ($entry in $speechWeightFiles) {
-        $localPath = Join-Path $speechModelsDir $entry.Name
-        $item = Get-Item -LiteralPath $localPath
-        $hash = (Get-FileHash -LiteralPath $localPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        $lockFiles += [ordered]@{
-            role = $entry.Role
-            url = "$($script:ParakeetHfBase)/$($entry.Name)"
-            path = "models/$speechPackId/models/$($entry.Name)"
-            size = [UInt64]$item.Length
-            sha256 = $hash
-        }
-        Remove-Item -LiteralPath $localPath -Force
-    }
-    Write-SpeechPackManifest
-    $speechLock = [ordered]@{
-        schema_version = 1
-        model_id = $speechPackId
-        revision = $speechRevision
-        pack = "models/$speechPackId"
-        license = 'CC-BY-4.0'
-        license_url = 'https://creativecommons.org/licenses/by/4.0/'
-        files = @($lockFiles)
-    }
-    Write-GideonJson $speechLock (Join-Path $OutputDirectory 'speech-runtime-lock.json') 6
-}
-
-# --- Native CPU visual finder pack (both CPU and NVIDIA editions) -------------------
-$visualPackId = 'siglip2-base-patch16-384'
-$visualPack = Join-Path $modelDirectory $visualPackId
-$visualBin = Join-Path $visualPack 'bin'
-$visualModelSubdir = Join-Path $visualPack 'model'
-New-Item -ItemType Directory -Path $visualBin, $visualModelSubdir -Force | Out-Null
-
-Copy-RequiredFile (Join-Path $workspaceRoot 'target\release\evidence-trt-embed-worker.exe') $visualBin
-# Ship onnxruntime.dll directly beside evidence-trt-embed-worker.exe in bin\ so
-# ort::init_from loads our bundled ORT and never touches System32\onnxruntime.dll.
-Copy-RequiredFile (Join-Path $sherpaBinDir 'onnxruntime.dll') $visualBin
-$ortProvidersShared = Join-Path $sherpaBinDir 'onnxruntime_providers_shared.dll'
-if (Test-Path -LiteralPath $ortProvidersShared -PathType Leaf) {
-    Copy-Item -LiteralPath $ortProvidersShared -Destination $visualBin
-}
-Add-VCRuntimeBeside $visualBin
-
-$visualWeightFiles = @(
-    @{ Source = 'onnx\vision_model_int8.onnx'; HfPath = 'onnx/vision_model_int8.onnx'; Name = 'vision_model_int8.onnx'; Role = 'vision_encoder' },
-    @{ Source = 'onnx\text_model_int8.onnx';   HfPath = 'onnx/text_model_int8.onnx';   Name = 'text_model_int8.onnx';   Role = 'text_encoder' },
-    @{ Source = 'tokenizer.json';              HfPath = 'tokenizer.json';              Name = 'tokenizer.json';         Role = 'tokenizer' }
-)
-foreach ($entry in $visualWeightFiles) {
-    Copy-RequiredFile (Join-Path $visualModelDir $entry.Source) (Join-Path $visualModelSubdir $entry.Name)
-}
-$visualHashes = $visualWeightFiles | ForEach-Object {
-    (Get-FileHash -LiteralPath (Join-Path $visualModelSubdir $_.Name) -Algorithm SHA256).Hash.ToLowerInvariant()
-}
-$visualRevHasher = [System.Security.Cryptography.SHA256]::Create()
-try {
-    $visualRevision = ([System.BitConverter]::ToString(
-        $visualRevHasher.ComputeHash([Text.Encoding]::UTF8.GetBytes(($visualHashes -join ':')))
-    )).Replace('-', '').ToLowerInvariant()
-} finally {
-    $visualRevHasher.Dispose()
-}
-
-function Write-VisualPackManifest {
-    $selfPath = Join-Path $visualPack 'manifest.json'
-    $artifacts = Get-ChildItem -LiteralPath $visualPack -File -Recurse |
-        Where-Object { $_.FullName -ne $selfPath } | Sort-Object FullName | ForEach-Object {
-        $relative = $_.FullName.Substring($visualPack.Length + 1).Replace('\', '/')
-        $role = switch ($relative) {
-            'bin/evidence-trt-embed-worker.exe' { 'worker'; break }
-            'model/vision_model_int8.onnx' { 'vision_encoder'; break }
-            'model/text_model_int8.onnx' { 'text_encoder'; break }
-            'model/tokenizer.json' { 'tokenizer'; break }
-            default { 'runtime' }
-        }
-        [ordered]@{
-            role = $role
-            path = $relative
-            sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        }
-    }
-    $manifest = [ordered]@{
-        schema_version = 1
-        id = $visualPackId
-        revision = $visualRevision
-        provider = 'Google/onnx-community'
-        license = 'Apache-2.0'
-        runtime = 'native_cpu'
-        worker = 'bin/evidence-trt-embed-worker.exe'
-        worker_args = @(
+        Operations = @('transcribe_audio'); Bytes = 2147483648
+        NoticeFile = 'Speech-Models-NOTICE.txt'
+        Notice = "Gideon uses sherpa-onnx (Apache-2.0) and NVIDIA parakeet-tdt-0.6b-v3 int8 ONNX weights (CC-BY-4.0, " +
+            "https://creativecommons.org/licenses/by/4.0/) exported by the sherpa-onnx project " +
+            "($($script:ParakeetHfBase)).`r`n"
+    },
+    @{
+        Id = 'siglip2-base-patch16-384'; Label = 'visual finder'; Mode = $VisualRuntime; LockFile = 'visual-runtime-lock.json'
+        Worker = 'evidence-trt-embed-worker.exe'
+        Bin = @((Join-Path $sherpaBinDir 'onnxruntime.dll')); OptionalBin = @($ortProvidersShared)
+        Subdir = 'model'
+        Files = @(
+            @{ Source = (Join-Path $visualModelDir 'onnx\vision_model_int8.onnx'); Name = 'vision_model_int8.onnx'; Role = 'vision_encoder'; Url = "$($script:Siglip2HfBase)/onnx/vision_model_int8.onnx" },
+            @{ Source = (Join-Path $visualModelDir 'onnx\text_model_int8.onnx');   Name = 'text_model_int8.onnx';   Role = 'text_encoder';   Url = "$($script:Siglip2HfBase)/onnx/text_model_int8.onnx" },
+            @{ Source = (Join-Path $visualModelDir 'tokenizer.json');              Name = 'tokenizer.json';         Role = 'tokenizer';      Url = "$($script:Siglip2HfBase)/tokenizer.json" }
+        )
+        Provider = 'Google/onnx-community'; License = 'Apache-2.0'; LicenseUrl = 'https://www.apache.org/licenses/LICENSE-2.0'
+        WorkerArgs = @(
             'serve',
             '--vision', 'model/vision_model_int8.onnx',
             '--text', 'model/text_model_int8.onnx',
             '--tokenizer', 'model/tokenizer.json',
             '--ort-dll', 'bin/onnxruntime.dll'
         )
-        operations = @('embed_image', 'embed_text')
-        estimated_vram_bytes = [UInt64]1610612736
-        artifacts = @($artifacts)
-    }
-    Write-GideonJson $manifest $selfPath 6
-}
-Write-VisualPackManifest
-$seenIds[$visualPackId] = $true
-
-[IO.File]::WriteAllText((Join-Path $licensesDirectory 'Visual-Finder-NOTICE.txt'), (
-    "Gideon uses Google SigLIP 2 (siglip2-base-patch16-384) int8 ONNX weights (Apache-2.0, " +
-    "https://www.apache.org/licenses/LICENSE-2.0) exported by onnx-community " +
-    "($($script:Siglip2HfBase)) and ONNX Runtime (MIT).`r`n"), [Text.UTF8Encoding]::new($false))
-
-if (-not $SkipDoctor) {
-    $savedPathVisual = $env:PATH
-    $env:PATH = @(
-        (Join-Path $env:SystemRoot 'System32'),
-        $env:SystemRoot,
-        (Join-Path $env:SystemRoot 'System32\Wbem'),
-        (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0')
-    ) -join ';'
-    try {
-        Invoke-Native (Join-Path $binaryDirectory 'evidence-trt-broker.exe') @(
-            'doctor', '--models', $modelDirectory,
-            '--vram-budget', '0',
-            '--gpu', 'none',
-            '--tensorrt-version', 'none',
-            '--model', $visualPackId
-        ) 'Packaged native CPU visual finder doctor'
-    }
-    finally {
-        $env:PATH = $savedPathVisual
-    }
-}
-
-if ($VisualRuntime -eq 'download') {
-    $visualLockFiles = @()
-    foreach ($entry in $visualWeightFiles) {
-        $localPath = Join-Path $visualModelSubdir $entry.Name
-        $item = Get-Item -LiteralPath $localPath
-        $hash = (Get-FileHash -LiteralPath $localPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        $visualLockFiles += [ordered]@{
-            role = $entry.Role
-            url = "$($script:Siglip2HfBase)/$($entry.HfPath)"
-            path = "models/$visualPackId/model/$($entry.Name)"
-            size = [UInt64]$item.Length
-            sha256 = $hash
-        }
-        Remove-Item -LiteralPath $localPath -Force
-    }
-    Write-VisualPackManifest
-    $visualLock = [ordered]@{
-        schema_version = 1
-        model_id = $visualPackId
-        revision = $visualRevision
-        pack = "models/$visualPackId"
-        license = 'Apache-2.0'
-        license_url = 'https://www.apache.org/licenses/LICENSE-2.0'
-        files = @($visualLockFiles)
-    }
-    Write-GideonJson $visualLock (Join-Path $OutputDirectory 'visual-runtime-lock.json') 6
-}
-
-# --- Native CPU speaker diarization pack (both CPU and NVIDIA editions) -------------
-$diarizePackId = 'speaker-turns'
-$diarizePack = Join-Path $modelDirectory $diarizePackId
-$diarizeBin = Join-Path $diarizePack 'bin'
-$diarizeModelsSubdir = Join-Path $diarizePack 'models'
-New-Item -ItemType Directory -Path $diarizeBin, $diarizeModelsSubdir -Force | Out-Null
-
-Copy-RequiredFile (Join-Path $workspaceRoot 'target\release\evidence-trt-diarize-worker.exe') $diarizeBin
-Copy-RequiredFile (Join-Path $sherpaBinDir 'sherpa-onnx-offline-speaker-diarization.exe') $diarizeBin
-Copy-RequiredFile (Join-Path $sherpaBinDir 'onnxruntime.dll') $diarizeBin
-if (Test-Path -LiteralPath $ortProvidersShared -PathType Leaf) {
-    Copy-Item -LiteralPath $ortProvidersShared -Destination $diarizeBin
-}
-Add-VCRuntimeBeside $diarizeBin
-
-$diarizeClusterThreshold = '0.50'
-$diarizeMinDurationOn = '0.30'
-$diarizeMinDurationOff = '0.50'
-$diarizeWeightFiles = @(
-    @{ Name = 'segmentation.onnx'; Role = 'segmentation'; Url = $script:DiarizeSegHfUrl },
-    @{ Name = 'embedding.onnx';    Role = 'embedding';    Url = $script:DiarizeEmbUrl }
-)
-foreach ($entry in $diarizeWeightFiles) {
-    Copy-RequiredFile (Join-Path $diarizeModelDir $entry.Name) (Join-Path $diarizeModelsSubdir $entry.Name)
-}
-$diarizeHashes = $diarizeWeightFiles | ForEach-Object {
-    (Get-FileHash -LiteralPath (Join-Path $diarizeModelsSubdir $_.Name) -Algorithm SHA256).Hash.ToLowerInvariant()
-}
-$diarizeRevHasher = [System.Security.Cryptography.SHA256]::Create()
-try {
-    $revSeed = ($diarizeHashes -join ':') + ":$diarizeClusterThreshold`:$diarizeMinDurationOn`:$diarizeMinDurationOff"
-    $diarizeRevision = ([System.BitConverter]::ToString(
-        $diarizeRevHasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($revSeed))
-    )).Replace('-', '').ToLowerInvariant()
-} finally {
-    $diarizeRevHasher.Dispose()
-}
-
-function Write-DiarizePackManifest {
-    $selfPath = Join-Path $diarizePack 'manifest.json'
-    $artifacts = Get-ChildItem -LiteralPath $diarizePack -File -Recurse |
-        Where-Object { $_.FullName -ne $selfPath } | Sort-Object FullName | ForEach-Object {
-        $relative = $_.FullName.Substring($diarizePack.Length + 1).Replace('\', '/')
-        $role = switch ($relative) {
-            'bin/evidence-trt-diarize-worker.exe' { 'worker'; break }
-            'bin/sherpa-onnx-offline-speaker-diarization.exe' { 'native_worker'; break }
-            'models/segmentation.onnx' { 'segmentation'; break }
-            'models/embedding.onnx' { 'embedding'; break }
-            default { 'runtime' }
-        }
-        [ordered]@{
-            role = $role
-            path = $relative
-            sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        }
-    }
-    $manifest = [ordered]@{
-        schema_version = 1
-        id = $diarizePackId
-        revision = $diarizeRevision
-        provider = 'sherpa-onnx/pyannote+wespeaker'
-        license = 'MIT / Apache-2.0 / CC-BY-4.0'
-        runtime = 'native_cpu'
-        worker = 'bin/evidence-trt-diarize-worker.exe'
-        worker_args = @(
+        Operations = @('embed_image', 'embed_text'); Bytes = 1610612736
+        NoticeFile = 'Visual-Finder-NOTICE.txt'
+        Notice = "Gideon uses Google SigLIP 2 (siglip2-base-patch16-384) int8 ONNX weights (Apache-2.0, " +
+            "https://www.apache.org/licenses/LICENSE-2.0) exported by onnx-community " +
+            "($($script:Siglip2HfBase)) and ONNX Runtime (MIT).`r`n"
+    },
+    @{
+        Id = 'speaker-turns'; Label = 'speaker diarization'; Mode = $DiarizationRuntime; LockFile = 'diarization-runtime-lock.json'
+        Worker = 'evidence-trt-diarize-worker.exe'
+        Bin = @((Join-Path $sherpaBinDir 'sherpa-onnx-offline-speaker-diarization.exe'), (Join-Path $sherpaBinDir 'onnxruntime.dll'))
+        OptionalBin = @($ortProvidersShared)
+        BinRoles = @{ 'bin/sherpa-onnx-offline-speaker-diarization.exe' = 'native_worker' }
+        Subdir = 'models'
+        Files = @(
+            @{ Source = (Join-Path $diarizeModelDir 'segmentation.onnx'); Name = 'segmentation.onnx'; Role = 'segmentation'; Url = $script:DiarizeSegHfUrl },
+            @{ Source = (Join-Path $diarizeModelDir 'embedding.onnx');    Name = 'embedding.onnx';    Role = 'embedding';    Url = $script:DiarizeEmbUrl }
+        )
+        # The clustering settings are part of what the pack produces.
+        RevisionSuffix = ":$diarizeClusterThreshold`:$diarizeMinDurationOn`:$diarizeMinDurationOff"
+        Provider = 'sherpa-onnx/pyannote+wespeaker'; License = 'MIT / Apache-2.0 / CC-BY-4.0'
+        LicenseUrl = 'https://creativecommons.org/licenses/by/4.0/'
+        WorkerArgs = @(
             'serve',
             '--engine', 'bin/sherpa-onnx-offline-speaker-diarization.exe',
             '--segmentation', 'models/segmentation.onnx',
@@ -1156,252 +1134,66 @@ function Write-DiarizePackManifest {
             '--min-duration-on', $diarizeMinDurationOn,
             '--min-duration-off', $diarizeMinDurationOff
         )
-        operations = @('diarize_audio')
-        estimated_vram_bytes = [UInt64]1073741824
-        artifacts = @($artifacts)
+        Operations = @('diarize_audio'); Bytes = 1073741824
+        NoticeFile = 'Diarization-Models-NOTICE.txt'
+        Notice = "Gideon uses sherpa-onnx (Apache-2.0), pyannote/segmentation-3.0 ONNX (MIT), and WeSpeaker " +
+            "wespeaker_en_voxceleb_resnet34_LM ONNX (Apache-2.0 code; VoxCeleb weights CC-BY-4.0, " +
+            "https://creativecommons.org/licenses/by/4.0/).`r`n"
+    },
+    @{
+        Id = 'acoustic-events'; Label = 'acoustic event'; Mode = $AcousticRuntime; LockFile = 'acoustic-runtime-lock.json'
+        Worker = 'evidence-trt-acoustic-worker.exe'
+        Bin = @((Join-Path $sherpaBinDir 'onnxruntime.dll')); OptionalBin = @($ortProvidersShared)
+        Subdir = 'model'
+        Files = @(
+            @{ Source = (Join-Path $resolvedAcousticModelDir 'ced_small_int8.onnx'); Name = 'ced_small_int8.onnx'; Role = 'model'; Url = "$($script:CedHfBase)/model.int8.onnx" },
+            # Small, and generated from the upstream CSV: always shipped.
+            @{ Source = (Join-Path $resolvedAcousticModelDir 'labels.json');         Name = 'labels.json';         Role = 'labels' }
+        )
+        Provider = 'onnxruntime/ced-small-audioset'; License = 'Apache-2.0'
+        LicenseUrl = 'https://huggingface.co/k2-fsa/sherpa-onnx-ced-small-audio-tagging-2024-04-19'
+        WorkerArgs = @(
+            'serve',
+            '--model', 'model/ced_small_int8.onnx',
+            '--labels', 'model/labels.json',
+            '--ort-dll', 'bin/onnxruntime.dll'
+        )
+        Operations = @('tag_audio_events'); Bytes = 536870912
+        NoticeFile = 'Acoustic-Models-NOTICE.txt'
+        Notice = "Gideon uses CED-Small AudioSet ONNX (Apache-2.0) via ONNX Runtime for non-speech " +
+            "acoustic event triage (sirens, gunshots, shouting, glass breaking, alarms, crying).`r`n"
+    },
+    @{
+        Id = 'vlm-scene'; Label = 'VLM scene skim'; Mode = $CaptionRuntime; LockFile = 'caption-runtime-lock.json'
+        Worker = 'evidence-trt-caption-worker.exe'
+        # llama-server and its DLLs stay bundled; only the GGUF weights can move to Setup.
+        Bin = @((Join-Path $resolvedLlamaDir 'llama-server.exe')); BinDllsFrom = $resolvedLlamaDir
+        BinRoles = @{ 'bin/llama-server.exe' = 'server' }
+        Subdir = 'model'
+        Files = @(
+            @{ Source = (Join-Path $resolvedCaptionModelDir 'qwen2.5-vl-3b-instruct-q4_k_m.gguf'); Name = 'qwen2.5-vl-3b-instruct-q4_k_m.gguf'; Role = 'model'; Url = "$($script:QwenVlHfBase)/$($script:QwenVlModelName)" },
+            @{ Source = (Join-Path $resolvedCaptionModelDir 'mmproj-f16.gguf');                    Name = 'mmproj-f16.gguf';                    Role = 'mmproj'; Url = "$($script:QwenVlHfBase)/$($script:QwenVlMmprojName)" }
+        )
+        Provider = 'llama.cpp/qwen2.5-vl-3b-instruct'; License = 'Apache-2.0 / MIT'
+        LicenseUrl = 'https://huggingface.co/ggml-org/Qwen2.5-VL-3B-Instruct-GGUF'
+        WorkerArgs = @(
+            'serve',
+            '--server', 'bin/llama-server.exe',
+            '--model', 'model/qwen2.5-vl-3b-instruct-q4_k_m.gguf',
+            '--mmproj', 'model/mmproj-f16.gguf',
+            '--runtime-dir', 'bin',
+            '--gpu-layers', '99',
+            '--ctx-size', '2048'
+        )
+        # Measured: ~4.4 GB working set on CPU (llama.cpp repacks the weights).
+        Operations = @('caption_image'); Bytes = 4509715660
+        NoticeFile = 'VLM-Models-NOTICE.txt'
+        Notice = "Gideon uses llama.cpp (MIT) and Qwen2.5-VL-3B-Instruct quantized GGUF weights (Apache-2.0) " +
+            "for bounded visible-feature scene skim indexing.`r`n"
+        Licenses = @(@{ Source = (Join-Path $resolvedLlamaDir 'LICENSE'); Name = 'llama.cpp-MIT-LICENSE.txt' })
     }
-    Write-GideonJson $manifest $selfPath 6
-}
-Write-DiarizePackManifest
-$seenIds[$diarizePackId] = $true
-
-[IO.File]::WriteAllText((Join-Path $licensesDirectory 'Diarization-Models-NOTICE.txt'), (
-    "Gideon uses sherpa-onnx (Apache-2.0), pyannote/segmentation-3.0 ONNX (MIT), and WeSpeaker " +
-    "wespeaker_en_voxceleb_resnet34_LM ONNX (Apache-2.0 code; VoxCeleb weights CC-BY-4.0, " +
-    "https://creativecommons.org/licenses/by/4.0/).`r`n"), [Text.UTF8Encoding]::new($false))
-
-if (-not $SkipDoctor) {
-    $savedPathDiarize = $env:PATH
-    $env:PATH = @(
-        (Join-Path $env:SystemRoot 'System32'),
-        $env:SystemRoot,
-        (Join-Path $env:SystemRoot 'System32\Wbem'),
-        (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0')
-    ) -join ';'
-    try {
-        Invoke-Native (Join-Path $binaryDirectory 'evidence-trt-broker.exe') @(
-            'doctor', '--models', $modelDirectory,
-            '--vram-budget', '0',
-            '--gpu', 'none',
-            '--tensorrt-version', 'none',
-            '--model', $diarizePackId
-        ) 'Packaged native CPU speaker diarization doctor'
-    }
-    finally {
-        $env:PATH = $savedPathDiarize
-    }
-}
-
-if ($DiarizationRuntime -eq 'download') {
-    $diarizeLockFiles = @()
-    foreach ($entry in $diarizeWeightFiles) {
-        $localPath = Join-Path $diarizeModelsSubdir $entry.Name
-        $item = Get-Item -LiteralPath $localPath
-        $hash = (Get-FileHash -LiteralPath $localPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        $diarizeLockFiles += [ordered]@{
-            role = $entry.Role
-            url = $entry.Url
-            path = "models/$diarizePackId/models/$($entry.Name)"
-            size = [UInt64]$item.Length
-            sha256 = $hash
-        }
-        Remove-Item -LiteralPath $localPath -Force
-    }
-    Write-DiarizePackManifest
-    $diarizeLock = [ordered]@{
-        schema_version = 1
-        model_id = $diarizePackId
-        revision = $diarizeRevision
-        pack = "models/$diarizePackId"
-        license = 'MIT / Apache-2.0 / CC-BY-4.0'
-        license_url = 'https://creativecommons.org/licenses/by/4.0/'
-        files = @($diarizeLockFiles)
-    }
-    Write-GideonJson $diarizeLock (Join-Path $OutputDirectory 'diarization-runtime-lock.json') 6
-}
-
-# --- Native CPU non-speech acoustic event pack (optional when .sdk cache is present) ---
-$resolvedAcousticModelDir = if ($AcousticModelDir) { $AcousticModelDir } else { Join-Path $SdkRoot 'models\acoustic-events' }
-$acousticModelFile = Join-Path $resolvedAcousticModelDir 'ced_small_int8.onnx'
-$acousticLabelsFile = Join-Path $resolvedAcousticModelDir 'labels.json'
-if ((Test-Path -LiteralPath $acousticModelFile -PathType Leaf) -and (Test-Path -LiteralPath $acousticLabelsFile -PathType Leaf)) {
-    $acousticPackId = 'acoustic-events'
-    $acousticPack = Join-Path $modelDirectory $acousticPackId
-    $acousticBin = Join-Path $acousticPack 'bin'
-    $acousticModelSubdir = Join-Path $acousticPack 'model'
-    New-Item -ItemType Directory -Path $acousticBin, $acousticModelSubdir -Force | Out-Null
-
-    Copy-RequiredFile (Join-Path $workspaceRoot 'target\release\evidence-trt-acoustic-worker.exe') $acousticBin
-    Copy-RequiredFile (Join-Path $sherpaBinDir 'onnxruntime.dll') $acousticBin
-    if (Test-Path -LiteralPath $ortProvidersShared -PathType Leaf) {
-        Copy-Item -LiteralPath $ortProvidersShared -Destination $acousticBin
-    }
-    Add-VCRuntimeBeside $acousticBin
-
-    Copy-RequiredFile $acousticModelFile (Join-Path $acousticModelSubdir 'ced_small_int8.onnx')
-    Copy-RequiredFile $acousticLabelsFile (Join-Path $acousticModelSubdir 'labels.json')
-
-    $acousticModelHash = (Get-FileHash -LiteralPath (Join-Path $acousticModelSubdir 'ced_small_int8.onnx') -Algorithm SHA256).Hash.ToLowerInvariant()
-    $acousticLabelsHash = (Get-FileHash -LiteralPath (Join-Path $acousticModelSubdir 'labels.json') -Algorithm SHA256).Hash.ToLowerInvariant()
-    $acousticRevHasher = [System.Security.Cryptography.SHA256]::Create()
-    try {
-        $acousticRevision = ([System.BitConverter]::ToString(
-            $acousticRevHasher.ComputeHash([Text.Encoding]::UTF8.GetBytes("$acousticModelHash`:$acousticLabelsHash"))
-        )).Replace('-', '').ToLowerInvariant()
-    } finally {
-        $acousticRevHasher.Dispose()
-    }
-
-    function Write-AcousticPackManifest {
-        $selfPath = Join-Path $acousticPack 'manifest.json'
-        $artifacts = Get-ChildItem -LiteralPath $acousticPack -File -Recurse |
-            Where-Object { $_.FullName -ne $selfPath } | Sort-Object FullName | ForEach-Object {
-            $relative = $_.FullName.Substring($acousticPack.Length + 1).Replace('\', '/')
-            $role = switch ($relative) {
-                'bin/evidence-trt-acoustic-worker.exe' { 'worker'; break }
-                'model/ced_small_int8.onnx' { 'model'; break }
-                'model/labels.json' { 'labels'; break }
-                default { 'runtime' }
-            }
-            [ordered]@{
-                role = $role
-                path = $relative
-                sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            }
-        }
-        $manifest = [ordered]@{
-            schema_version = 1
-            id = $acousticPackId
-            revision = $acousticRevision
-            provider = 'onnxruntime/ced-small-audioset'
-            license = 'Apache-2.0'
-            runtime = 'native_cpu'
-            worker = 'bin/evidence-trt-acoustic-worker.exe'
-            worker_args = @(
-                'serve',
-                '--model', 'model/ced_small_int8.onnx',
-                '--labels', 'model/labels.json',
-                '--ort-dll', 'bin/onnxruntime.dll'
-            )
-            operations = @('tag_audio_events')
-            estimated_vram_bytes = [UInt64]536870912
-            artifacts = @($artifacts)
-        }
-        Write-GideonJson $manifest $selfPath 6
-    }
-    Write-AcousticPackManifest
-    $seenIds[$acousticPackId] = $true
-
-    [IO.File]::WriteAllText((Join-Path $licensesDirectory 'Acoustic-Models-NOTICE.txt'), (
-        "Gideon uses CED-Small AudioSet ONNX (Apache-2.0) via ONNX Runtime for non-speech " +
-        "acoustic event triage (sirens, gunshots, shouting, glass breaking, alarms, crying).`r`n"), [Text.UTF8Encoding]::new($false))
-
-    if ($AcousticRuntime -eq 'download') {
-        $prebuiltLock = Join-Path $resolvedAcousticModelDir 'acoustic-runtime-lock.json'
-        if (Test-Path -LiteralPath $prebuiltLock -PathType Leaf) {
-            Remove-Item -LiteralPath (Join-Path $acousticModelSubdir 'ced_small_int8.onnx') -Force
-            Write-AcousticPackManifest
-            Copy-Item -LiteralPath $prebuiltLock -Destination (Join-Path $OutputDirectory 'acoustic-runtime-lock.json') -Force
-        }
-    }
-} else {
-    Write-Host "Skipping acoustic-events pack (cache not found at $resolvedAcousticModelDir)."
-}
-
-# --- Bounded VLM scene skim pack (optional when .sdk cache is present) --------------
-$resolvedCaptionModelDir = if ($CaptionModelDir) { $CaptionModelDir } else { Join-Path $SdkRoot 'models\vlm-scene' }
-$resolvedLlamaDir = if ($LlamaServerDir) { $LlamaServerDir } else { Join-Path $SdkRoot 'llama-cpp' }
-$llamaServerExe = Join-Path $resolvedLlamaDir 'llama-server.exe'
-$captionGguf = Join-Path $resolvedCaptionModelDir 'qwen2.5-vl-3b-instruct-q4_k_m.gguf'
-$captionMmproj = Join-Path $resolvedCaptionModelDir 'mmproj-f16.gguf'
-if ((Test-Path -LiteralPath $llamaServerExe -PathType Leaf) -and (Test-Path -LiteralPath $captionGguf -PathType Leaf) -and (Test-Path -LiteralPath $captionMmproj -PathType Leaf)) {
-    $captionPackId = 'vlm-scene'
-    $captionPack = Join-Path $modelDirectory $captionPackId
-    $captionBin = Join-Path $captionPack 'bin'
-    $captionModelSubdir = Join-Path $captionPack 'model'
-    New-Item -ItemType Directory -Path $captionBin, $captionModelSubdir -Force | Out-Null
-
-    Copy-RequiredFile (Join-Path $workspaceRoot 'target\release\evidence-trt-caption-worker.exe') $captionBin
-    Copy-RequiredFile $llamaServerExe $captionBin
-    Get-ChildItem -LiteralPath $resolvedLlamaDir -Filter '*.dll' -File -ErrorAction SilentlyContinue | ForEach-Object {
-        Copy-Item -LiteralPath $_.FullName -Destination $captionBin -Force
-    }
-    Add-VCRuntimeBeside $captionBin
-
-    Copy-RequiredFile $captionGguf (Join-Path $captionModelSubdir 'qwen2.5-vl-3b-instruct-q4_k_m.gguf')
-    Copy-RequiredFile $captionMmproj (Join-Path $captionModelSubdir 'mmproj-f16.gguf')
-
-    $capModelHash = (Get-FileHash -LiteralPath (Join-Path $captionModelSubdir 'qwen2.5-vl-3b-instruct-q4_k_m.gguf') -Algorithm SHA256).Hash.ToLowerInvariant()
-    $capMmprojHash = (Get-FileHash -LiteralPath (Join-Path $captionModelSubdir 'mmproj-f16.gguf') -Algorithm SHA256).Hash.ToLowerInvariant()
-    $capRevHasher = [System.Security.Cryptography.SHA256]::Create()
-    try {
-        $captionRevision = ([System.BitConverter]::ToString(
-            $capRevHasher.ComputeHash([Text.Encoding]::UTF8.GetBytes("$capModelHash`:$capMmprojHash"))
-        )).Replace('-', '').ToLowerInvariant()
-    } finally {
-        $capRevHasher.Dispose()
-    }
-
-    function Write-CaptionPackManifest {
-        $selfPath = Join-Path $captionPack 'manifest.json'
-        $artifacts = Get-ChildItem -LiteralPath $captionPack -File -Recurse |
-            Where-Object { $_.FullName -ne $selfPath } | Sort-Object FullName | ForEach-Object {
-            $relative = $_.FullName.Substring($captionPack.Length + 1).Replace('\', '/')
-            $role = switch ($relative) {
-                'bin/evidence-trt-caption-worker.exe' { 'worker'; break }
-                'bin/llama-server.exe' { 'server'; break }
-                'model/qwen2.5-vl-3b-instruct-q4_k_m.gguf' { 'model'; break }
-                'model/mmproj-f16.gguf' { 'mmproj'; break }
-                default { 'runtime' }
-            }
-            [ordered]@{
-                role = $role
-                path = $relative
-                sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            }
-        }
-        $manifest = [ordered]@{
-            schema_version = 1
-            id = $captionPackId
-            revision = $captionRevision
-            provider = 'llama.cpp/qwen2.5-vl-3b-instruct'
-            license = 'Apache-2.0 / MIT'
-            runtime = 'native_cpu'
-            worker = 'bin/evidence-trt-caption-worker.exe'
-            worker_args = @(
-                'serve',
-                '--server', 'bin/llama-server.exe',
-                '--model', 'model/qwen2.5-vl-3b-instruct-q4_k_m.gguf',
-                '--mmproj', 'model/mmproj-f16.gguf',
-                '--runtime-dir', 'bin',
-                '--gpu-layers', '99',
-                '--ctx-size', '2048'
-            )
-            operations = @('caption_image')
-            estimated_vram_bytes = [UInt64]4509715660
-            artifacts = @($artifacts)
-        }
-        Write-GideonJson $manifest $selfPath 6
-    }
-    Write-CaptionPackManifest
-    $seenIds[$captionPackId] = $true
-
-    [IO.File]::WriteAllText((Join-Path $licensesDirectory 'VLM-Models-NOTICE.txt'), (
-        "Gideon uses llama.cpp (MIT) and Qwen2.5-VL-3B-Instruct quantized GGUF weights (Apache-2.0) " +
-        "for bounded visible-feature scene skim indexing.`r`n"), [Text.UTF8Encoding]::new($false))
-
-    if ($CaptionRuntime -eq 'download') {
-        $prebuiltCapLock = Join-Path $resolvedCaptionModelDir 'caption-runtime-lock.json'
-        if (Test-Path -LiteralPath $prebuiltCapLock -PathType Leaf) {
-            Remove-Item -LiteralPath (Join-Path $captionModelSubdir 'qwen2.5-vl-3b-instruct-q4_k_m.gguf') -Force
-            Remove-Item -LiteralPath (Join-Path $captionModelSubdir 'mmproj-f16.gguf') -Force
-            Write-CaptionPackManifest
-            Copy-Item -LiteralPath $prebuiltCapLock -Destination (Join-Path $OutputDirectory 'caption-runtime-lock.json') -Force
-        }
-    }
-} else {
-    Write-Host "Skipping vlm-scene pack (cache not found at $resolvedCaptionModelDir / $resolvedLlamaDir)."
-}
+)
+foreach ($spec in $nativeCpuPacks) { Add-NativeCpuPack $spec }
 
 if ($Flavor -eq 'nvidia') {
     if (-not (Test-Path -LiteralPath $legeOcrExe -PathType Leaf)) {

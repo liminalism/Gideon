@@ -437,7 +437,7 @@ impl SpeechRuntimeLock {
     pub fn validate(&self) -> std::result::Result<(), String> {
         if self.schema_version != 1 {
             return Err(format!(
-                "Speech runtime lock uses schema {}, expected 1",
+                "Model runtime lock uses schema {}, expected 1",
                 self.schema_version
             ));
         }
@@ -447,7 +447,7 @@ impl SpeechRuntimeLock {
             || self.files.is_empty()
         {
             return Err(
-                "Speech runtime lock is missing required model metadata or files".to_owned(),
+                "Model runtime lock is missing required model metadata or files".to_owned(),
             );
         }
         for file in &self.files {
@@ -464,22 +464,22 @@ impl SpeechRuntimeLock {
                 || file.size == 0
             {
                 return Err(format!(
-                    "Speech runtime lock has an invalid entry for {}",
-                    file.path
+                    "Runtime lock for `{}` has an invalid entry for {}",
+                    self.model_id, file.path
                 ));
             }
         }
         Ok(())
     }
 
-    /// Total download size across all pinned speech files, in bytes.
+    /// Total download size across all pinned files, in bytes.
     pub fn total_bytes(&self) -> u64 {
         self.files.iter().map(|file| file.size).sum()
     }
 
-    /// Returns `(missing_megabytes, diagnostic)` when any locked speech file is absent
-    /// or has the wrong byte length.
-    pub fn unmet_requirement(&self, install_root: &Path) -> Option<(u64, String)> {
+    /// Megabytes (at least 1) still to download when any locked file is absent
+    /// or has the wrong byte length; `None` when every file is in place.
+    pub fn missing_megabytes(&self, install_root: &Path) -> Option<u64> {
         let missing_bytes: u64 = self
             .files
             .iter()
@@ -489,17 +489,7 @@ impl SpeechRuntimeLock {
             })
             .map(|file| file.size)
             .sum();
-        if missing_bytes == 0 {
-            return None;
-        }
-        let megabytes = (missing_bytes / (1024 * 1024)).max(1);
-        Some((
-            megabytes,
-            format!(
-                "Speech model `{}` (~{megabytes} MB) is not downloaded yet. Run Gideon Setup to download it.",
-                self.model_id
-            ),
-        ))
+        (missing_bytes > 0).then(|| (missing_bytes / (1024 * 1024)).max(1))
     }
 }
 
@@ -636,31 +626,35 @@ pub struct IntakeProfiles {
     pub video: Option<VideoIntakeProfile>,
 }
 
-/// Resolved execution profile needed to queue additive visual finder indexing
-/// and run interactive text-to-frame visual queries.
+/// Resolved execution profile needed to queue one broker-backed model pass:
+/// the endpoint, the installed pack identity, and where job artifacts go.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VisualIntakeProfile {
+pub struct ModelIntakeProfile {
     /// Broker endpoint name.
     pub broker_endpoint: String,
-    /// Installed visual embedding model identifier (`siglip2-base-patch16-384`).
+    /// Installed model identifier.
     pub model_id: String,
-    /// Immutable visual embedding model revision.
+    /// Immutable model revision.
     pub model_revision: String,
     /// Durable parent directory for intake job artifacts.
     pub artifacts_root: PathBuf,
 }
 
-/// Operator-facing readiness state for the native visual finder (`siglip2-base-patch16-384`).
+/// Profile for additive visual finder indexing and interactive text-to-frame
+/// queries (`siglip2-base-patch16-384`).
+pub type VisualIntakeProfile = ModelIntakeProfile;
+
+/// Operator-facing readiness state for one native CPU model pack.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum VisualReadiness {
-    /// Visual embed worker and verified ONNX weights are ready.
+pub enum ModelReadiness {
+    /// Worker and verified weights are ready.
     Ready {
-        /// Installed visual model identifier.
+        /// Installed model identifier.
         model_id: String,
         /// Immutable model revision.
         revision: String,
     },
-    /// Visual pack is installed, but its locked weights are not downloaded yet.
+    /// The pack is installed, but its locked weights are not downloaded yet.
     NeedsRuntime {
         /// Model identifier pending download.
         model_id: String,
@@ -669,155 +663,38 @@ pub enum VisualReadiness {
         /// Operator-facing explanation.
         reason: String,
     },
-    /// Visual finder pack or broker is not installed.
+    /// The pack or the broker is not installed.
     NotInstalled,
 }
 
-/// Resolved execution profile needed to queue additive anonymous speaker
-/// diarization (`SPEAKER_nn` turns aligned onto transcripts).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiarizationIntakeProfile {
-    /// Broker endpoint name.
-    pub broker_endpoint: String,
-    /// Installed diarization model identifier (`speaker-turns`).
-    pub model_id: String,
-    /// Immutable diarization model revision.
-    pub model_revision: String,
-    /// Durable parent directory for intake job artifacts.
-    pub artifacts_root: PathBuf,
-}
+/// Readiness of the native visual finder (`siglip2-base-patch16-384`).
+pub type VisualReadiness = ModelReadiness;
 
-/// Operator-facing readiness state for anonymous speaker diarization (`speaker-turns`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DiarizationReadiness {
-    /// Diarization worker and verified ONNX weights are ready on CPU.
-    Ready {
-        /// Installed diarization model identifier.
-        model_id: String,
-        /// Immutable model revision.
-        revision: String,
-    },
-    /// Diarization pack is installed, but its locked weights are not downloaded yet.
-    NeedsRuntime {
-        /// Model identifier pending download.
-        model_id: String,
-        /// Missing download size in megabytes.
-        megabytes: u64,
-        /// Operator-facing explanation.
-        reason: String,
-    },
-    /// Diarization pack or broker is not installed.
-    NotInstalled,
-}
+/// Profile for additive anonymous speaker diarization (`SPEAKER_nn` turns
+/// aligned onto transcripts, `speaker-turns`).
+pub type DiarizationIntakeProfile = ModelIntakeProfile;
 
-/// Resolved execution profile needed to queue full-frame scene-text OCR over
-/// retained Tier 1 stills (reusing the installed `turbo-ocr` broker pack).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SceneOcrIntakeProfile {
-    /// Broker endpoint name.
-    pub broker_endpoint: String,
-    /// Installed OCR model identifier (`turbo-ocr`).
-    pub model_id: String,
-    /// Immutable OCR model revision.
-    pub model_revision: String,
-    /// Durable parent directory for intake job artifacts.
-    pub artifacts_root: PathBuf,
-}
+/// Readiness of anonymous speaker diarization (`speaker-turns`).
+pub type DiarizationReadiness = ModelReadiness;
 
-/// Resolved execution profile needed to queue additive non-speech acoustic event tagging.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AcousticIntakeProfile {
-    /// Broker endpoint name.
-    pub broker_endpoint: String,
-    /// Installed acoustic model identifier (`acoustic-events`).
-    pub model_id: String,
-    /// Immutable acoustic model revision.
-    pub model_revision: String,
-    /// Durable parent directory for intake job artifacts.
-    pub artifacts_root: PathBuf,
-}
+/// Profile for full-frame scene-text OCR over retained Tier 1 stills (reusing
+/// the installed `turbo-ocr` broker pack).
+pub type SceneOcrIntakeProfile = ModelIntakeProfile;
 
-/// Operator-facing readiness state for non-speech acoustic event tagging (`acoustic-events`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AcousticReadiness {
-    /// Acoustic event worker and verified ONNX weights are ready on CPU.
-    Ready {
-        /// Installed acoustic model identifier.
-        model_id: String,
-        /// Immutable model revision.
-        revision: String,
-    },
-    /// Acoustic pack is installed, but its locked weights are not downloaded yet.
-    NeedsRuntime {
-        /// Model identifier pending download.
-        model_id: String,
-        /// Missing download size in megabytes.
-        megabytes: u64,
-        /// Operator-facing explanation.
-        reason: String,
-    },
-    /// Acoustic pack or broker is not installed.
-    NotInstalled,
-}
+/// Profile for additive non-speech acoustic event tagging (`acoustic-events`).
+pub type AcousticIntakeProfile = ModelIntakeProfile;
 
-/// Resolved execution profile needed to queue additive bounded VLM scene skim captioning.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CaptionIntakeProfile {
-    /// Broker endpoint name.
-    pub broker_endpoint: String,
-    /// Installed VLM caption model identifier (`vlm-scene`).
-    pub model_id: String,
-    /// Immutable VLM caption model revision.
-    pub model_revision: String,
-    /// Durable parent directory for intake job artifacts.
-    pub artifacts_root: PathBuf,
-}
+/// Readiness of non-speech acoustic event tagging (`acoustic-events`).
+pub type AcousticReadiness = ModelReadiness;
 
-/// Operator-facing readiness state for bounded VLM scene skim captioning (`vlm-scene`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CaptionReadiness {
-    /// VLM caption worker and verified GGUF + mmproj weights are ready.
-    Ready {
-        /// Installed VLM caption model identifier.
-        model_id: String,
-        /// Immutable model revision.
-        revision: String,
-    },
-    /// VLM caption pack is installed, but its locked weights are not downloaded yet.
-    NeedsRuntime {
-        /// Model identifier pending download.
-        model_id: String,
-        /// Missing download size in megabytes.
-        megabytes: u64,
-        /// Operator-facing explanation.
-        reason: String,
-    },
-    /// VLM caption pack or broker is not installed.
-    NotInstalled,
-}
+/// Profile for additive bounded VLM scene skim captioning (`vlm-scene`).
+pub type CaptionIntakeProfile = ModelIntakeProfile;
 
-/// Operator-facing readiness state for native CPU speech transcription.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SpeechReadiness {
-    /// Speech worker and verified model weights are ready on CPU.
-    Ready {
-        /// Installed speech model identifier.
-        model_id: String,
-        /// Immutable model revision.
-        revision: String,
-    },
-    /// Speech pack is installed, but its locked model weights are not downloaded yet.
-    NeedsRuntime {
-        /// Model identifier pending download.
-        model_id: String,
-        /// Missing download size in megabytes.
-        megabytes: u64,
-        /// Operator-facing explanation.
-        reason: String,
-    },
-    /// Speech pack or broker is not installed.
-    NotInstalled,
-}
+/// Readiness of bounded VLM scene skim captioning (`vlm-scene`).
+pub type CaptionReadiness = ModelReadiness;
+
+/// Readiness of native CPU speech transcription.
+pub type SpeechReadiness = ModelReadiness;
 
 /// Operator-facing readiness state for GPU `TensorRT` OCR.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1382,11 +1259,41 @@ impl HardwareStatus {
         gpu: Option<NvidiaGpuInfo>,
     ) -> Self {
         let readiness = evaluate_readiness(&layout, data_dir, gpu.as_ref());
-        let speech_readiness = evaluate_speech_readiness(&layout);
-        let visual_readiness = evaluate_visual_readiness(&layout);
-        let diarization_readiness = evaluate_diarization_readiness(&layout);
-        let acoustic_readiness = evaluate_acoustic_readiness(&layout);
-        let caption_readiness = evaluate_caption_readiness(&layout);
+        let speech_readiness = evaluate_model_readiness(
+            &layout,
+            layout.has_speech_payload(),
+            layout.speech_model.as_ref(),
+            layout.speech_runtime_lock.as_ref(),
+            "Speech model",
+        );
+        let visual_readiness = evaluate_model_readiness(
+            &layout,
+            layout.has_visual_payload(),
+            layout.embed_model.as_ref(),
+            layout.visual_runtime_lock.as_ref(),
+            "Visual finder model",
+        );
+        let diarization_readiness = evaluate_model_readiness(
+            &layout,
+            layout.has_diarization_payload(),
+            layout.diarize_model.as_ref(),
+            layout.diarization_runtime_lock.as_ref(),
+            "Speaker diarization model",
+        );
+        let acoustic_readiness = evaluate_model_readiness(
+            &layout,
+            layout.has_acoustic_payload(),
+            layout.acoustic_model.as_ref(),
+            layout.acoustic_runtime_lock.as_ref(),
+            "Acoustic event model",
+        );
+        let caption_readiness = evaluate_model_readiness(
+            &layout,
+            layout.has_caption_payload(),
+            layout.caption_model.as_ref(),
+            layout.caption_runtime_lock.as_ref(),
+            "VLM scene caption model",
+        );
         let media_tools_ready = layout.has_media_tools();
         Self {
             data_dir: data_dir.to_path_buf(),
@@ -1552,129 +1459,29 @@ impl HardwareStatus {
     }
 }
 
-fn evaluate_visual_readiness(layout: &RuntimeLayout) -> VisualReadiness {
-    if !layout.has_visual_payload() {
-        return VisualReadiness::NotInstalled;
-    }
-    let Some((model_id, revision)) = &layout.embed_model else {
-        return VisualReadiness::NotInstalled;
+/// Readiness of one native CPU pack: installed (`has_payload` and a verified
+/// manifest identity) and, when the install carries a lock, every locked file
+/// present at its exact size. `noun` names the model in the operator message.
+fn evaluate_model_readiness(
+    layout: &RuntimeLayout,
+    has_payload: bool,
+    model: Option<&(String, String)>,
+    lock: Option<&SpeechRuntimeLock>,
+    noun: &str,
+) -> ModelReadiness {
+    let Some((model_id, revision)) = model.filter(|_| has_payload) else {
+        return ModelReadiness::NotInstalled;
     };
-    if let Some((megabytes, _)) = layout
-        .visual_runtime_lock
-        .as_ref()
-        .and_then(|lock| lock.unmet_requirement(&layout.install_root))
-    {
-        return VisualReadiness::NeedsRuntime {
+    if let Some(megabytes) = lock.and_then(|lock| lock.missing_megabytes(&layout.install_root)) {
+        return ModelReadiness::NeedsRuntime {
             model_id: model_id.clone(),
             megabytes,
             reason: format!(
-                "Visual finder model `{model_id}` (~{megabytes} MB) is not downloaded yet. Run Gideon Setup to download it."
+                "{noun} `{model_id}` (~{megabytes} MB) is not downloaded yet. Run Gideon Setup to download it."
             ),
         };
     }
-    VisualReadiness::Ready {
-        model_id: model_id.clone(),
-        revision: revision.clone(),
-    }
-}
-
-fn evaluate_diarization_readiness(layout: &RuntimeLayout) -> DiarizationReadiness {
-    if !layout.has_diarization_payload() {
-        return DiarizationReadiness::NotInstalled;
-    }
-    let Some((model_id, revision)) = &layout.diarize_model else {
-        return DiarizationReadiness::NotInstalled;
-    };
-    if let Some((megabytes, _)) = layout
-        .diarization_runtime_lock
-        .as_ref()
-        .and_then(|lock| lock.unmet_requirement(&layout.install_root))
-    {
-        return DiarizationReadiness::NeedsRuntime {
-            model_id: model_id.clone(),
-            megabytes,
-            reason: format!(
-                "Speaker diarization model `{model_id}` (~{megabytes} MB) is not downloaded yet. Run Gideon Setup to download it."
-            ),
-        };
-    }
-    DiarizationReadiness::Ready {
-        model_id: model_id.clone(),
-        revision: revision.clone(),
-    }
-}
-
-fn evaluate_acoustic_readiness(layout: &RuntimeLayout) -> AcousticReadiness {
-    if !layout.has_acoustic_payload() {
-        return AcousticReadiness::NotInstalled;
-    }
-    let Some((model_id, revision)) = &layout.acoustic_model else {
-        return AcousticReadiness::NotInstalled;
-    };
-    if let Some((megabytes, _)) = layout
-        .acoustic_runtime_lock
-        .as_ref()
-        .and_then(|lock| lock.unmet_requirement(&layout.install_root))
-    {
-        return AcousticReadiness::NeedsRuntime {
-            model_id: model_id.clone(),
-            megabytes,
-            reason: format!(
-                "Acoustic event model `{model_id}` (~{megabytes} MB) is not downloaded yet. Run Gideon Setup to download it."
-            ),
-        };
-    }
-    AcousticReadiness::Ready {
-        model_id: model_id.clone(),
-        revision: revision.clone(),
-    }
-}
-
-fn evaluate_caption_readiness(layout: &RuntimeLayout) -> CaptionReadiness {
-    if !layout.has_caption_payload() {
-        return CaptionReadiness::NotInstalled;
-    }
-    let Some((model_id, revision)) = &layout.caption_model else {
-        return CaptionReadiness::NotInstalled;
-    };
-    if let Some((megabytes, _)) = layout
-        .caption_runtime_lock
-        .as_ref()
-        .and_then(|lock| lock.unmet_requirement(&layout.install_root))
-    {
-        return CaptionReadiness::NeedsRuntime {
-            model_id: model_id.clone(),
-            megabytes,
-            reason: format!(
-                "VLM scene caption model `{model_id}` (~{megabytes} MB) is not downloaded yet. Run Gideon Setup to download it."
-            ),
-        };
-    }
-    CaptionReadiness::Ready {
-        model_id: model_id.clone(),
-        revision: revision.clone(),
-    }
-}
-
-fn evaluate_speech_readiness(layout: &RuntimeLayout) -> SpeechReadiness {
-    if !layout.has_speech_payload() {
-        return SpeechReadiness::NotInstalled;
-    }
-    let Some((model_id, revision)) = &layout.speech_model else {
-        return SpeechReadiness::NotInstalled;
-    };
-    if let Some((megabytes, reason)) = layout
-        .speech_runtime_lock
-        .as_ref()
-        .and_then(|lock| lock.unmet_requirement(&layout.install_root))
-    {
-        return SpeechReadiness::NeedsRuntime {
-            model_id: model_id.clone(),
-            megabytes,
-            reason,
-        };
-    }
-    SpeechReadiness::Ready {
+    ModelReadiness::Ready {
         model_id: model_id.clone(),
         revision: revision.clone(),
     }
@@ -1947,376 +1754,164 @@ pub fn run_ocr_doctor(
     }
 }
 
-/// Runs `evidence-trt-broker doctor --model <speech_model>` on CPU (`vram_budget = 0`)
-/// to verify the installed speech pack checksums and end-to-end 1-second decode probe.
+/// Runs `evidence-trt-broker doctor --model <id>` on CPU (`vram_budget = 0`) for
+/// one native CPU pack: pack checksums plus the worker's load probe. `noun`
+/// names the pack in log lines and errors.
+fn run_native_cpu_pack_doctor(
+    status: &HardwareStatus,
+    readiness: &ModelReadiness,
+    model: Option<&(String, String)>,
+    noun: &str,
+    mut on_log: impl FnMut(&str),
+) -> std::result::Result<(String, String), String> {
+    if let ModelReadiness::NeedsRuntime { reason, .. } = readiness {
+        return Err(reason.clone());
+    }
+    let broker_bin = status
+        .layout
+        .broker_bin
+        .clone()
+        .ok_or_else(|| "evidence-trt-broker executable is not installed".to_owned())?;
+    let models_dir = status
+        .layout
+        .models_dir
+        .clone()
+        .ok_or_else(|| "models directory is not installed".to_owned())?;
+    let (model_id, revision) = model
+        .cloned()
+        .ok_or_else(|| format!("{noun} pack is not installed"))?;
+
+    on_log(&format!("Verifying {noun} pack `{model_id}`..."));
+    let mut command = Command::new(&broker_bin);
+    command
+        .arg("doctor")
+        .arg("--models")
+        .arg(&models_dir)
+        .arg("--vram-budget")
+        .arg("0")
+        .arg("--gpu")
+        .arg("none")
+        .arg("--tensorrt-version")
+        .arg("none")
+        .arg("--model")
+        .arg(&model_id)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    hide_console_window(&mut command);
+    let output = command
+        .output()
+        .map_err(|error| format!("Could not start {}: {error}", broker_bin.display()))?;
+    for text in [
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    ] {
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            on_log(line);
+        }
+    }
+    if output.status.success() {
+        on_log(&format!("{noun} pack `{model_id}` verified and ready."));
+        Ok((model_id, revision))
+    } else {
+        let diag = String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .map_or_else(
+                || format!("evidence-trt-broker doctor exited with {}", output.status),
+                str::to_owned,
+            );
+        Err(diag)
+    }
+}
+
+/// Verifies the installed native CPU speech pack (checksums and a 1-second
+/// decode probe).
 pub fn run_speech_doctor(
     install_root: &Path,
     data_dir: &Path,
-    mut on_log: impl FnMut(&str),
+    on_log: impl FnMut(&str),
 ) -> std::result::Result<(String, String), String> {
     let status = HardwareStatus::detect_in(install_root, data_dir);
-    if let SpeechReadiness::NeedsRuntime { reason, .. } = &status.speech_readiness {
-        return Err(reason.clone());
-    }
-    let broker_bin = status
-        .layout
-        .broker_bin
-        .clone()
-        .ok_or_else(|| "evidence-trt-broker executable is not installed".to_owned())?;
-    let models_dir = status
-        .layout
-        .models_dir
-        .clone()
-        .ok_or_else(|| "models directory is not installed".to_owned())?;
-    let (model_id, revision) = status
-        .layout
-        .speech_model
-        .clone()
-        .ok_or_else(|| "speech model pack is not installed".to_owned())?;
-
-    on_log(&format!("Verifying native CPU speech pack `{model_id}`..."));
-    let mut command = Command::new(&broker_bin);
-    command
-        .arg("doctor")
-        .arg("--models")
-        .arg(&models_dir)
-        .arg("--vram-budget")
-        .arg("0")
-        .arg("--gpu")
-        .arg("none")
-        .arg("--tensorrt-version")
-        .arg("none")
-        .arg("--model")
-        .arg(&model_id)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    hide_console_window(&mut command);
-    let output = command
-        .output()
-        .map_err(|error| format!("Could not start {}: {error}", broker_bin.display()))?;
-    for text in [
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    ] {
-        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            on_log(line);
-        }
-    }
-    if output.status.success() {
-        on_log(&format!("Speech pack `{model_id}` verified and ready."));
-        Ok((model_id, revision))
-    } else {
-        let diag = String::from_utf8_lossy(&output.stderr)
-            .lines()
-            .rev()
-            .find(|line| !line.trim().is_empty())
-            .map_or_else(
-                || format!("evidence-trt-broker doctor exited with {}", output.status),
-                str::to_owned,
-            );
-        Err(diag)
-    }
+    let model = status.layout.speech_model.clone();
+    run_native_cpu_pack_doctor(
+        &status,
+        &status.speech_readiness,
+        model.as_ref(),
+        "Speech",
+        on_log,
+    )
 }
 
-/// Runs `evidence-trt-broker doctor --model <embed_model>` on CPU (`vram_budget = 0`)
-/// to verify the installed visual finder pack checksums and ONNX load probe.
+/// Verifies the installed visual finder pack (checksums and ONNX load probe).
 pub fn run_visual_doctor(
     install_root: &Path,
     data_dir: &Path,
-    mut on_log: impl FnMut(&str),
+    on_log: impl FnMut(&str),
 ) -> std::result::Result<(String, String), String> {
     let status = HardwareStatus::detect_in(install_root, data_dir);
-    if let VisualReadiness::NeedsRuntime { reason, .. } = &status.visual_readiness {
-        return Err(reason.clone());
-    }
-    let broker_bin = status
-        .layout
-        .broker_bin
-        .clone()
-        .ok_or_else(|| "evidence-trt-broker executable is not installed".to_owned())?;
-    let models_dir = status
-        .layout
-        .models_dir
-        .clone()
-        .ok_or_else(|| "models directory is not installed".to_owned())?;
-    let (model_id, revision) = status
-        .layout
-        .embed_model
-        .clone()
-        .ok_or_else(|| "visual finder model pack is not installed".to_owned())?;
-
-    on_log(&format!("Verifying visual finder pack `{model_id}`..."));
-    let mut command = Command::new(&broker_bin);
-    command
-        .arg("doctor")
-        .arg("--models")
-        .arg(&models_dir)
-        .arg("--vram-budget")
-        .arg("0")
-        .arg("--gpu")
-        .arg("none")
-        .arg("--tensorrt-version")
-        .arg("none")
-        .arg("--model")
-        .arg(&model_id)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    hide_console_window(&mut command);
-    let output = command
-        .output()
-        .map_err(|error| format!("Could not start {}: {error}", broker_bin.display()))?;
-    for text in [
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    ] {
-        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            on_log(line);
-        }
-    }
-    if output.status.success() {
-        on_log(&format!(
-            "Visual finder pack `{model_id}` verified and ready."
-        ));
-        Ok((model_id, revision))
-    } else {
-        let diag = String::from_utf8_lossy(&output.stderr)
-            .lines()
-            .rev()
-            .find(|line| !line.trim().is_empty())
-            .map_or_else(
-                || format!("evidence-trt-broker doctor exited with {}", output.status),
-                str::to_owned,
-            );
-        Err(diag)
-    }
+    let model = status.layout.embed_model.clone();
+    run_native_cpu_pack_doctor(
+        &status,
+        &status.visual_readiness,
+        model.as_ref(),
+        "Visual finder",
+        on_log,
+    )
 }
 
-/// Runs `evidence-trt-broker doctor --model <diarize_model>` on CPU (`vram_budget = 0`)
-/// to verify the installed speaker diarization pack checksums and 1-second load probe.
+/// Verifies the installed speaker diarization pack (checksums and load probe).
 pub fn run_diarization_doctor(
     install_root: &Path,
     data_dir: &Path,
-    mut on_log: impl FnMut(&str),
+    on_log: impl FnMut(&str),
 ) -> std::result::Result<(String, String), String> {
     let status = HardwareStatus::detect_in(install_root, data_dir);
-    if let DiarizationReadiness::NeedsRuntime { reason, .. } = &status.diarization_readiness {
-        return Err(reason.clone());
-    }
-    let broker_bin = status
-        .layout
-        .broker_bin
-        .clone()
-        .ok_or_else(|| "evidence-trt-broker executable is not installed".to_owned())?;
-    let models_dir = status
-        .layout
-        .models_dir
-        .clone()
-        .ok_or_else(|| "models directory is not installed".to_owned())?;
-    let (model_id, revision) = status
-        .layout
-        .diarize_model
-        .clone()
-        .ok_or_else(|| "speaker diarization model pack is not installed".to_owned())?;
-
-    on_log(&format!(
-        "Verifying native CPU speaker diarization pack `{model_id}`..."
-    ));
-    let mut command = Command::new(&broker_bin);
-    command
-        .arg("doctor")
-        .arg("--models")
-        .arg(&models_dir)
-        .arg("--vram-budget")
-        .arg("0")
-        .arg("--gpu")
-        .arg("none")
-        .arg("--tensorrt-version")
-        .arg("none")
-        .arg("--model")
-        .arg(&model_id)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    hide_console_window(&mut command);
-    let output = command
-        .output()
-        .map_err(|error| format!("Could not start {}: {error}", broker_bin.display()))?;
-    for text in [
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    ] {
-        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            on_log(line);
-        }
-    }
-    if output.status.success() {
-        on_log(&format!(
-            "Speaker diarization pack `{model_id}` verified and ready."
-        ));
-        Ok((model_id, revision))
-    } else {
-        let diag = String::from_utf8_lossy(&output.stderr)
-            .lines()
-            .rev()
-            .find(|line| !line.trim().is_empty())
-            .map_or_else(
-                || format!("evidence-trt-broker doctor exited with {}", output.status),
-                str::to_owned,
-            );
-        Err(diag)
-    }
+    let model = status.layout.diarize_model.clone();
+    run_native_cpu_pack_doctor(
+        &status,
+        &status.diarization_readiness,
+        model.as_ref(),
+        "Speaker diarization",
+        on_log,
+    )
 }
 
-/// Runs `evidence-trt-broker doctor --model <acoustic_model>` on CPU (`vram_budget = 0`)
-/// to verify the installed acoustic event pack checksums and load probe.
+/// Verifies the installed acoustic event pack (checksums and a one-second
+/// inference probe).
 pub fn run_acoustic_doctor(
     install_root: &Path,
     data_dir: &Path,
-    mut on_log: impl FnMut(&str),
+    on_log: impl FnMut(&str),
 ) -> std::result::Result<(String, String), String> {
     let status = HardwareStatus::detect_in(install_root, data_dir);
-    if let AcousticReadiness::NeedsRuntime { reason, .. } = &status.acoustic_readiness {
-        return Err(reason.clone());
-    }
-    let broker_bin = status
-        .layout
-        .broker_bin
-        .clone()
-        .ok_or_else(|| "evidence-trt-broker executable is not installed".to_owned())?;
-    let models_dir = status
-        .layout
-        .models_dir
-        .clone()
-        .ok_or_else(|| "models directory is not installed".to_owned())?;
-    let (model_id, revision) = status
-        .layout
-        .acoustic_model
-        .clone()
-        .ok_or_else(|| "acoustic event model pack is not installed".to_owned())?;
-
-    on_log(&format!(
-        "Verifying native CPU acoustic event pack `{model_id}`..."
-    ));
-    let mut command = Command::new(&broker_bin);
-    command
-        .arg("doctor")
-        .arg("--models")
-        .arg(&models_dir)
-        .arg("--vram-budget")
-        .arg("0")
-        .arg("--gpu")
-        .arg("none")
-        .arg("--tensorrt-version")
-        .arg("none")
-        .arg("--model")
-        .arg(&model_id)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    hide_console_window(&mut command);
-    let output = command
-        .output()
-        .map_err(|error| format!("Could not start {}: {error}", broker_bin.display()))?;
-    for text in [
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    ] {
-        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            on_log(line);
-        }
-    }
-    if output.status.success() {
-        on_log(&format!(
-            "Acoustic event pack `{model_id}` verified and ready."
-        ));
-        Ok((model_id, revision))
-    } else {
-        let diag = String::from_utf8_lossy(&output.stderr)
-            .lines()
-            .rev()
-            .find(|line| !line.trim().is_empty())
-            .map_or_else(
-                || format!("evidence-trt-broker doctor exited with {}", output.status),
-                str::to_owned,
-            );
-        Err(diag)
-    }
+    let model = status.layout.acoustic_model.clone();
+    run_native_cpu_pack_doctor(
+        &status,
+        &status.acoustic_readiness,
+        model.as_ref(),
+        "Acoustic event",
+        on_log,
+    )
 }
 
-/// Runs `evidence-trt-broker doctor --model <caption_model>` to verify the
-/// installed bounded VLM scene caption pack checksums and load probe.
+/// Verifies the installed bounded VLM scene caption pack (checksums and a
+/// `llama-server` load probe).
 pub fn run_caption_doctor(
     install_root: &Path,
     data_dir: &Path,
-    mut on_log: impl FnMut(&str),
+    on_log: impl FnMut(&str),
 ) -> std::result::Result<(String, String), String> {
     let status = HardwareStatus::detect_in(install_root, data_dir);
-    if let CaptionReadiness::NeedsRuntime { reason, .. } = &status.caption_readiness {
-        return Err(reason.clone());
-    }
-    let broker_bin = status
-        .layout
-        .broker_bin
-        .clone()
-        .ok_or_else(|| "evidence-trt-broker executable is not installed".to_owned())?;
-    let models_dir = status
-        .layout
-        .models_dir
-        .clone()
-        .ok_or_else(|| "models directory is not installed".to_owned())?;
-    let (model_id, revision) = status
-        .layout
-        .caption_model
-        .clone()
-        .ok_or_else(|| "VLM scene caption model pack is not installed".to_owned())?;
-
-    on_log(&format!("Verifying VLM scene caption pack `{model_id}`..."));
-    let mut command = Command::new(&broker_bin);
-    command
-        .arg("doctor")
-        .arg("--models")
-        .arg(&models_dir)
-        .arg("--vram-budget")
-        .arg("0")
-        .arg("--gpu")
-        .arg("none")
-        .arg("--tensorrt-version")
-        .arg("none")
-        .arg("--model")
-        .arg(&model_id)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    hide_console_window(&mut command);
-    let output = command
-        .output()
-        .map_err(|error| format!("Could not start {}: {error}", broker_bin.display()))?;
-    for text in [
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    ] {
-        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            on_log(line);
-        }
-    }
-    if output.status.success() {
-        on_log(&format!(
-            "VLM scene caption pack `{model_id}` verified and ready."
-        ));
-        Ok((model_id, revision))
-    } else {
-        let diag = String::from_utf8_lossy(&output.stderr)
-            .lines()
-            .rev()
-            .find(|line| !line.trim().is_empty())
-            .map_or_else(
-                || format!("evidence-trt-broker doctor exited with {}", output.status),
-                str::to_owned,
-            );
-        Err(diag)
-    }
+    let model = status.layout.caption_model.clone();
+    run_native_cpu_pack_doctor(
+        &status,
+        &status.caption_readiness,
+        model.as_ref(),
+        "VLM scene caption",
+        on_log,
+    )
 }
 
 /// On-demand supervisor for a local `evidence-trt-broker` child process.
