@@ -1173,7 +1173,8 @@ record evidence-intake-project.inference.windows-package/1 : work {
         "Rebuilding target/release without rebuilding gideon-installer.exe left the old 0.2.0 payload embedded, so running Setup reinstalled stale binaries over newer builds.",
         "Added --features dev, .gideon-dev marker discovery, isolated evidence-trt-dev broker endpoint, and scripts/install_dev.ps1 so full dev installs stay inside .dev-install away from user paths.",
         "Release inspection found MPC-HC documented as installer content but staged only on explicit request; the installer script lacked the pass-through, silently omitting it.",
-        "Git Bash puts MSYS tar ahead of Windows tar; GNU tar reads D:\\ in an archive path as a remote host, so zip extraction must use PowerShell instead."
+        "Git Bash puts MSYS tar ahead of Windows tar; GNU tar reads D:\\ in an archive path as a remote host, so zip extraction must use PowerShell instead.",
+        "For v0.4.0 the offline CPU installer smoke-installed and uninstalled cleanly at 763 MB; it carries MPC-HC plus speech, visual, speaker-turn weights, while acoustic/VLM caches were absent."
     ]
     after [ @evidence-intake-project.inference.model-migrations ]
     part_of [ @evidence-intake-project.inference.universal-tensorrt-integration ]
