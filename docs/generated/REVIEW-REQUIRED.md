@@ -7,7 +7,7 @@
 
 What should not be trusted without re-checking: records the build flagged `stale` or `at_risk`. Neither flag means a record is wrong (D-003); both mean look at it. This view is generated on every successful build, including one that exits 0 with a long queue (D-024). An empty file on an active project is more often a sign the `watches` globs are wrong than a sign the knowledge is perfect.
 
-## Stale (5)
+## Stale (6)
 
 ### Linux builds and runs the real TensorRT OCR path
 
@@ -26,6 +26,12 @@ What should not be trusted without re-checking: records the build flagged `stale
 `verified` · `@evidence-intake-project.video.sample-scene-coverage-gap/3` · observation · **stale** · [Scene-only sampling leaves long unrepresented spans in the local video sample](CURRENT-STATE.md#scene-only-sampling-leaves-long-unrepresented-spans-in-the-local-video-sample)
 
 **Cause** — `watches "adapters/video/src/scene.rs"` was matched by `4f5ec0ab`, which touched `adapters/video/src/scene.rs`.
+
+### Acoustic and VLM packs install, probe, and run end to end
+
+`verified` · `@evidence-intake-project.inference.acoustic-and-vlm-packs-runnable/1` · observation · **stale** · [Acoustic and VLM packs install, probe, and run end to end](CURRENT-STATE.md#acoustic-and-vlm-packs-install-probe-and-run-end-to-end)
+
+**Cause** — `watches "runtime/tensorrt/src/broker.rs"` was matched by `6121cae6`, which touched `runtime/tensorrt/src/broker.rs`.
 
 ### A Phonon-2 pack only works where its builder's Python environment exists, so no installer can ship it
 

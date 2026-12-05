@@ -73,6 +73,8 @@ Both runtime blockers on the installer-downloaded acoustic-events and vlm-scene 
 
 **supersedes** `@evidence-intake-project.inference.acoustic-and-vlm-packs-not-runnable/1`
 
+> **Stale** — `watches "runtime/tensorrt/src/broker.rs"` was matched by `6121cae6`, which touched `runtime/tensorrt/src/broker.rs`. See [REVIEW-REQUIRED.md](REVIEW-REQUIRED.md#acoustic-and-vlm-packs-install-probe-and-run-end-to-end).
+
 ### Brokered TensorRT OCR numbers a page's regions in detector order, not reading order
 
 `verified` · `@evidence-intake-project.inference.brokered-ocr-region-order/1` · scope `path "adapters/document/**"`
