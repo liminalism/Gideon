@@ -363,6 +363,17 @@ enum ActiveModal {
         caption_readiness: CaptionReadiness,
         scroll: ScrollState,
     },
+    /// Background discovery intake batches, per-item state, and receipts.
+    IntakeQueue {
+        batches: Vec<crate::IntakeBatchSummary>,
+        selected: usize,
+        items: Vec<crate::IntakeBatchItemRecord>,
+        items_batch_id: String,
+        receipt: Option<crate::ProductionReceipt>,
+        receipt_production: Option<String>,
+        batch_scroll: ScrollState,
+        item_scroll: ScrollState,
+    },
 }
 
 const LINK_RELATIONS: [(&str, EdgeKind); 5] = [
@@ -982,6 +993,33 @@ impl ModalHost {
         self.overlay.open_dialog((760, 560));
     }
 
+    /// Opens the background discovery intake queue: batch state, per-item
+    /// errors, pause/resume/cancel/retry, and permanent production receipts.
+    pub fn open_intake_queue(&mut self, workspace: &Workspace) {
+        let batches = workspace.intake_batches().unwrap_or_default();
+        let (items, items_batch_id) = batches.first().map_or_else(
+            || (Vec::new(), String::new()),
+            |batch| {
+                (
+                    workspace.intake_batch_items(&batch.id).unwrap_or_default(),
+                    batch.id.clone(),
+                )
+            },
+        );
+        self.active = Some(ActiveModal::IntakeQueue {
+            batches,
+            selected: 0,
+            items,
+            items_batch_id,
+            receipt: None,
+            receipt_production: None,
+            batch_scroll: ScrollState::default(),
+            item_scroll: ScrollState::default(),
+        });
+        self.error = None;
+        self.overlay.open_dialog((880, 620));
+    }
+
     /// Opens the workstation-local Reference Binder PDF drawer (powered by `exprim`).
     pub fn open_reference_binder(
         &mut self,
@@ -1210,6 +1248,7 @@ impl ModalHost {
             }) => "Release Date",
             Some(ActiveModal::CustodyPeriod { .. }) => "Custody Period",
             Some(ActiveModal::DeepAnalysis { .. }) => "Deep Analysis & Overnight Passes",
+            Some(ActiveModal::IntakeQueue { .. }) => "Discovery Intake Queue & Receipts",
             None => "",
         };
 
@@ -5283,6 +5322,344 @@ impl ModalHost {
                     let footer = hstack(rows[11], gap, &[Length::FILL, Length::Px(ui.px(96))]);
                     if theme::btn(ui, footer[1], "Close", body_style, neutral) {
                         close_now = true;
+                    }
+                }
+
+                ActiveModal::IntakeQueue {
+                    batches,
+                    selected,
+                    items,
+                    items_batch_id,
+                    receipt,
+                    receipt_production,
+                    batch_scroll,
+                    item_scroll,
+                } => {
+                    let body_rect = Rect::new(
+                        inner.x,
+                        inner.y,
+                        inner.w,
+                        (inner.h - ui.px(38)).max(ui.px(200)),
+                    );
+                    let split = hstack(
+                        body_rect,
+                        gap,
+                        &[Length::Px(ui.px(300)), Length::FILL],
+                    );
+
+                    // --- Left: batches ---
+                    let heights = vec![ui.px(46); batches.len().max(1)];
+                    let mut picked_batch = None;
+                    ui.scroll_list(batch_scroll, split[0], &heights, |ui, i, r| {
+                        if batches.is_empty() {
+                            ui.desktop_label(
+                                r,
+                                "No intake batches for this case yet.",
+                                palette::MUTED,
+                                Align::Left,
+                            );
+                            return;
+                        }
+                        let batch = &batches[i];
+                        if *selected == i {
+                            ui.painter.fill_rect(r, palette::SELECTION);
+                        } else if ui.input.hovering(r) {
+                            ui.painter.fill_rect(r, palette::HOVER);
+                        }
+                        if ui.input.take_click(r) {
+                            picked_batch = Some(i);
+                        }
+                        let card = r.inset(ui.px(3));
+                        let rows = vstack(
+                            card,
+                            ui.px(2),
+                            &[Length::Px(ui.px(18)), Length::FILL],
+                        );
+                        let head = hstack(
+                            rows[0],
+                            ui.px(4),
+                            &[Length::Px(ui.px(72)), Length::FILL, Length::Px(ui.px(22))],
+                        );
+                        let tone = match batch.state.as_str() {
+                            "completed" => BadgeTone::Ok,
+                            "failed" | "cancelled" => BadgeTone::Danger,
+                            "paused" => BadgeTone::Warn,
+                            _ => BadgeTone::Neutral,
+                        };
+                        theme::status_badge(ui, head[0], &batch.state, tone);
+                        ui.label_styled(
+                            head[1],
+                            &theme::truncate_chars(&batch.production_id, 18),
+                            mono,
+                            palette::MUTED,
+                            Align::Left,
+                        );
+                        ui.label_styled(
+                            head[2],
+                            &format!("{}/{}", batch.indexed_files + batch.queued_files
+                                + batch.cataloged_only_files + batch.failed_files,
+                                batch.total_files),
+                            mono,
+                            palette::MUTED,
+                            Align::Right,
+                        );
+                        let detail = format!(
+                            "{} indexed | {} adap. | {} cataloged | {} failed",
+                            batch.indexed_files,
+                            batch.queued_files,
+                            batch.cataloged_only_files,
+                            batch.failed_files
+                        );
+                        ui.label_styled(rows[1], &detail, mono, palette::INK, Align::Left);
+                    });
+                    if let Some(index) = picked_batch {
+                        *selected = index;
+                        *items_batch_id = batches[index].id.clone();
+                        *items = workspace
+                            .intake_batch_items(items_batch_id.as_str())
+                            .unwrap_or_default();
+                        *receipt = None;
+                        *receipt_production = None;
+                    }
+
+                    // --- Right: batch controls, items, receipt ---
+                    let receipt_height = if receipt.is_some() {
+                        ui.px(116)
+                    } else {
+                        0
+                    };
+                    let right = vstack(
+                        split[1],
+                        ui.px(6),
+                        &[
+                            Length::Px(ui.px(28)),
+                            Length::FILL,
+                            Length::Px(receipt_height),
+                        ],
+                    );
+                    let selected_batch = batches.get(*selected).cloned();
+                    let mut refresh = false;
+                    let mut toast = None;
+                    if let Some(batch) = &selected_batch {
+                        let controls = hstack(
+                            right[0],
+                            ui.px(6),
+                            &[
+                                Length::FILL,
+                                Length::Px(ui.px(66)),
+                                Length::Px(ui.px(66)),
+                                Length::Px(ui.px(66)),
+                                Length::Px(ui.px(88)),
+                                Length::Px(ui.px(74)),
+                            ],
+                        );
+                        ui.label_styled(
+                            controls[0],
+                            &theme::truncate_chars(&batch.id, 24),
+                            mono,
+                            palette::MUTED,
+                            Align::Left,
+                        );
+                        if theme::btn(ui, controls[1], "Pause", mono, neutral) {
+                            match workspace.pause_intake_batch(&batch.id) {
+                                Ok(()) => {
+                                    toast = Some("Batch paused.".to_owned());
+                                    refresh = true;
+                                }
+                                Err(err) => error_out = Some(err.to_string()),
+                            }
+                        }
+                        if theme::btn(ui, controls[2], "Resume", mono, neutral) {
+                            match workspace.resume_intake_batch(&batch.id) {
+                                Ok(()) => {
+                                    toast = Some("Batch resumed.".to_owned());
+                                    refresh = true;
+                                }
+                                Err(err) => error_out = Some(err.to_string()),
+                            }
+                        }
+                        if theme::btn(ui, controls[3], "Cancel", mono, neutral) {
+                            match workspace.cancel_intake_batch(&batch.id) {
+                                Ok(()) => {
+                                    toast = Some("Batch cancelled.".to_owned());
+                                    refresh = true;
+                                }
+                                Err(err) => error_out = Some(err.to_string()),
+                            }
+                        }
+                        if theme::btn(ui, controls[4], "Retry Failed", mono, neutral) {
+                            match workspace.retry_failed_batch_items(&batch.id) {
+                                Ok(count) => {
+                                    toast = Some(format!("{count} failed item(s) requeued."));
+                                    refresh = true;
+                                }
+                                Err(err) => error_out = Some(err.to_string()),
+                            }
+                        }
+                        if theme::btn(ui, controls[5], "Receipt", mono, primary) {
+                            match workspace.production_receipt(&batch.production_id) {
+                                Ok(found) => {
+                                    *receipt_production = Some(batch.production_id.clone());
+                                    *receipt = Some(found);
+                                }
+                                Err(err) => error_out = Some(err.to_string()),
+                            }
+                        }
+                    }
+
+                    if refresh {
+                        *batches = workspace.intake_batches().unwrap_or_default();
+                        if *selected >= batches.len() {
+                            *selected = batches.len().saturating_sub(1);
+                        }
+                        if let Some(batch) = batches.get(*selected) {
+                            *items_batch_id = batch.id.clone();
+                            *items = workspace
+                                .intake_batch_items(items_batch_id.as_str())
+                                .unwrap_or_default();
+                        }
+                    }
+                    if let Some(message) = toast {
+                        action = ModalAction::WakeWithToast(message);
+                    }
+
+                    let item_heights = vec![ui.px(38); items.len().max(1)];
+                    ui.scroll_list(item_scroll, right[1], &item_heights, |ui, i, r| {
+                        if items.is_empty() {
+                            ui.desktop_label(
+                                r,
+                                "No items recorded for this batch.",
+                                palette::MUTED,
+                                Align::Left,
+                            );
+                            return;
+                        }
+                        let item = &items[i];
+                        let card = r.inset(ui.px(2));
+                        let rows = vstack(
+                            card,
+                            ui.px(1),
+                            &[Length::Px(ui.px(17)), Length::FILL],
+                        );
+                        let head = hstack(
+                            rows[0],
+                            ui.px(4),
+                            &[Length::FILL, Length::Px(ui.px(84))],
+                        );
+                        ui.desktop_label(
+                            head[0],
+                            &theme::truncate_chars(&item.logical_name, 44),
+                            palette::INK,
+                            Align::Left,
+                        );
+                        let tone = match item.state.as_str() {
+                            "indexed" | "queued_adapter" | "cataloged_only" => BadgeTone::Ok,
+                            "failed" | "cancelled" => BadgeTone::Danger,
+                            "processing" => BadgeTone::Warn,
+                            _ => BadgeTone::Neutral,
+                        };
+                        theme::status_badge(ui, head[1], &item.state, tone);
+                        let detail = item.error.as_ref().map_or_else(
+                            || {
+                                let pages = item
+                                    .pdf_page_count
+                                    .map_or_else(|| String::new(), |pages| {
+                                        format!(" | {pages} pg")
+                                    });
+                                let source =
+                                    item.source_id.as_deref().map_or_else(
+                                        || String::new(),
+                                        |id| {
+                                            format!(
+                                                " | {}",
+                                                theme::truncate_chars(id, 18)
+                                            )
+                                        },
+                                    );
+                                format!("{}{pages}{source}", item.modality)
+                            },
+                            |error| error.clone(),
+                        );
+                        let color = if item.error.is_some() {
+                            palette::DANGER_TEXT
+                        } else {
+                            palette::MUTED
+                        };
+                        ui.label_styled(rows[1], &detail, mono, color, Align::Left);
+                    });
+
+                    if let Some(found) = receipt.as_ref() {
+                        let panel =
+                            ui.flat_panel(right[2], palette::PANEL, palette::EDGE, false);
+                        let rows = vstack(
+                            panel.inset(ui.px(5)),
+                            ui.px(1),
+                            &[
+                                Length::Px(ui.px(17)),
+                                Length::Px(ui.px(17)),
+                                Length::Px(ui.px(17)),
+                                Length::Px(ui.px(17)),
+                                Length::FILL,
+                            ],
+                        );
+                        let head = hstack(
+                            rows[0],
+                            ui.px(6),
+                            &[Length::FILL, Length::Px(ui.px(96))],
+                        );
+                        ui.desktop_label(
+                            head[0],
+                            &format!(
+                                "Production receipt: {}",
+                                theme::truncate_chars(&found.production_label, 40)
+                            ),
+                            palette::INK,
+                            Align::Left,
+                        );
+                        ui.label_styled(
+                            head[1],
+                            receipt_production.as_deref().unwrap_or(""),
+                            mono,
+                            palette::MUTED,
+                            Align::Right,
+                        );
+                        ui.label_styled(
+                            rows[1],
+                            &format!(
+                                "{} delivery(s) | {} bytes | {} PDF page(s)",
+                                found.files_received, found.total_bytes, found.pdf_pages
+                            ),
+                            mono,
+                            palette::INK,
+                            Align::Left,
+                        );
+                        ui.label_styled(
+                            rows[2],
+                            &format!(
+                                "{} searchable | {} queued | {} cataloged",
+                                found.indexed_searchable,
+                                found.processing_queued,
+                                found.cataloged_without_text
+                            ),
+                            mono,
+                            palette::MUTED,
+                            Align::Left,
+                        );
+                        ui.label_styled(
+                            rows[3],
+                            &format!(
+                                "{} failed | hashes recorded: {}",
+                                found.failed,
+                                if found.hashes_recorded { "yes" } else { "no" }
+                            ),
+                            mono,
+                            if found.failed > 0 {
+                                palette::DANGER_TEXT
+                            } else {
+                                palette::MUTED
+                            },
+                            Align::Left,
+                        );
                     }
                 }
             }

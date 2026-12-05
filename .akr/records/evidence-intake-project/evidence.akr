@@ -257,6 +257,32 @@ record evidence-intake-project.evidence.court-office-pane-split-20260830/1 : evi
     author "GitHub Uploader"
 }
 
+record evidence-intake-project.evidence.cpu-installer-acoustic-vlm-e2e/1 : evidence {
+    title "Rebuilt dist\\Gideon-Setup-x64.exe (90,482,688 B, sha256 a4177612...) with all 5…"
+    state verified
+    result pass
+    method command
+    observed_at git:a75ac8624c0599747961bb2aa5e7ae9060e0d377
+    command ".\\scripts\\build_windows_installer.ps1 -Flavor cpu -OutputDirectory dist; Gideon-Setup-x64.exe --quiet --install-dir <scratch> --data-dir <scratch> --no-shortcuts --no-register; evidence-trt-broker.exe doctor; verify_e2e.py"
+    summary """
+        Rebuilt dist\Gideon-Setup-x64.exe (90,482,688 B, sha256 a4177612...) with all 5 native CPU packs in download mode and all 5 packaging-time broker doctors passing. Quiet install without skip flags exited 0 in 241 s, fetched all 13 weight files, and passed all-258-file manifest SHA-256 verification. Broker doctor verified and probed all 5 installed packs (17 s, exit 0, 0 lingering processes). End-to-end broker inference on the installed packs returned acoustic_events siren (0..9000 ms, conf 0.825) on test 9.wav and a real Qwen2.5-VL caption on an icon JPEG in 6.2 s, with clean unload and 0 lingering llama-server processes.
+        """
+    author "dk"
+}
+
+record evidence-intake-project.evidence.cpu-installer-all-model-downloads/1 : evidence {
+    title "With every runtime in download mode the CPU installer is 90,366,976 bytes…"
+    state verified
+    result pass
+    method command
+    observed_at git:a75ac8624c0599747961bb2aa5e7ae9060e0d377
+    command ".\\scripts\\build_windows_installer.ps1 -Flavor cpu -OutputDirectory dist; Gideon-Setup-x64.exe --quiet --install-dir <scratch> --data-dir <scratch> --no-shortcuts --no-register"
+    summary """
+        With every runtime in download mode the CPU installer is 90,366,976 bytes (dist\Gideon-Setup-x64.exe, sha256 f256db9e...). Payload carries speech/visual/diarization/acoustic/caption runtime locks and none of the locked weights. A quiet install with no skip flags exited 0 in 239 s and fetched all 13 weight files, including ced_small_int8.onnx (22,626,947 B), qwen2.5-vl-3b-instruct-q4_k_m.gguf (1,929,901,056 B) and mmproj-f16.gguf (1,338,428,128 B). Broker doctor on the installed acoustic-events pack passed; on vlm-scene it failed: needs 4509715660 bytes but CPU budget is 4294967296.
+        """
+    author "dk"
+}
+
 record evidence-intake-project.evidence.daily-driver-desktop-verification-20261122/1 : evidence {
     title "cargo fmt --check, clippy (--lib --bins --all-features and --test…"
     state verified

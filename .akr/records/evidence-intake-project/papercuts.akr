@@ -12,6 +12,18 @@ record evidence-intake-project.papercut.a-broad-evidence-video-cli-migration-pat
     created_at 2026-08-21
 }
 
+record evidence-intake-project.papercut.a-broad-read-only-desktop-surface-audit/1 : papercut {
+    title "A broad read-only desktop surface audit exhausted its 24-round limit…"
+    state verified
+    statement """
+        A broad read-only desktop surface audit exhausted its 24-round limit before returning findings; resuming the same lane to conclude produced the findings.
+        """
+    observed_at git:a75ac8624c0599747961bb2aa5e7ae9060e0d377
+    about "subq"
+    author "codex"
+    created_at 2026-12-05
+}
+
 record evidence-intake-project.papercut.a-final-ripgrep-line-number-lookup-embedded-a/1 : papercut {
     title "A final ripgrep line-number lookup embedded a double-quoted regex…"
     state verified
@@ -284,6 +296,17 @@ record evidence-intake-project.papercut.knowledge-validate-returned-an-unexpecte
     about "akr"
     author "codex"
     created_at 2026-08-21
+}
+
+record evidence-intake-project.papercut.packaging-with-acousticruntime-captionruntime/1 : papercut {
+    title "Packaging with -AcousticRuntime/-CaptionRuntime download silently…"
+    state verified
+    statement """
+        Packaging with -AcousticRuntime/-CaptionRuntime download silently bundled the weights (and the VLM pack was skipped entirely) unless hand-written lock files and a hand-provisioned .sdk cache already existed; fixed by adding pinned resolvers that fetch into .sdk and write the locks from the staged bytes, like speech/visual/diarization.
+        """
+    observed_at git:a75ac8624c0599747961bb2aa5e7ae9060e0d377
+    author "antigravity"
+    created_at 2026-12-05
 }
 
 record evidence-intake-project.papercut.proposing-records-with-line-based-citations/1 : papercut {

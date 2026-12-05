@@ -24,9 +24,9 @@ use office_core::{ClientField, CustodyState, MatterField, MatterStatus, NoteKind
 
 use crate::gui::{LogDraft, SheetField, Workspace, parse_log_line};
 use crate::{
-    CaseId, ClientSheet, EnrichmentPassage, ExportAudience, NodeKind, NodeRef, PreviewDescriptor,
-    ReviewState, SearchHit, SearchPage, SearchRequest, SheetCitationState, SheetEvidence,
-    SheetMatter, VisualSearchHit,
+    CaseId, ClientSheet, DisclosureRestriction, EnrichmentPassage, ExportAudience, NodeKind,
+    NodeRef, PreviewDescriptor, ReviewState, SearchHit, SearchPage, SearchRequest,
+    SheetCitationState, SheetEvidence, SheetMatter, VisualSearchHit,
 };
 
 use super::audio_player::{AudioPlayerAction, EmbeddedAudioPlayer, format_ms};
@@ -136,6 +136,8 @@ pub enum MatterAction {
     SaveJson(ExportAudience),
     /// Wake the background intake coordinator after queueing/retrying a job.
     WakeCoordinator,
+    /// Open the background intake queue, per-item errors, and receipts.
+    OpenIntakeQueue,
     /// Load the demo docket and discovery fixtures from an empty caseload.
     SeedDemo,
 }
@@ -1402,6 +1404,8 @@ impl MatterScreen {
                     Length::FILL,
                     Length::Px(ui.px(28)),
                     Length::Px(ui.px(64)),
+                    Length::Px(ui.px(26)),
+                    Length::Px(ui.px(26)),
                     Length::Px(ui.px(28)),
                 ],
             );
@@ -1470,13 +1474,109 @@ impl MatterScreen {
 
             draw_index_coverage(ui, lstack[4], coverage.as_ref());
 
+            // Per-source and per-production disclosure restrictions. The
+            // effective value is the stricter of the two, so a production-wide
+            // protective order can never be undone from one source.
+            if let Some((source_id, production_id, source_res, production_res)) =
+                self.selected_source_id.as_deref().and_then(|source_id| {
+                    let production_id = workspace.source_production_id(source_id).ok()?;
+                    let source_res = workspace
+                        .source_disclosure_restriction(source_id)
+                        .unwrap_or_default();
+                    let production_res = workspace
+                        .production_disclosure_restriction(&production_id)
+                        .unwrap_or_default();
+                    Some((
+                        source_id.to_owned(),
+                        production_id,
+                        source_res,
+                        production_res,
+                    ))
+                })
+            {
+                let effective = source_res.stricter(production_res);
+                let srow = hstack(lstack[5], ui.px(4), &[Length::Px(ui.px(42)), Length::FILL]);
+                ui.label_styled(srow[0], "Source", mono, palette::MUTED, Align::Left);
+                if theme::btn(
+                    ui,
+                    srow[1],
+                    source_res.label(),
+                    body,
+                    if source_res.is_restricted() {
+                        primary
+                    } else {
+                        neutral
+                    },
+                ) {
+                    match workspace.set_source_disclosure_restriction(
+                        &source_id,
+                        next_disclosure(source_res),
+                    ) {
+                        Ok(()) => {
+                            action = MatterAction::Toast(format!(
+                                "Source disclosure set to {}.",
+                                next_disclosure(source_res).label()
+                            ));
+                        }
+                        Err(err) => action = MatterAction::Toast(err.to_string()),
+                    }
+                }
+                let prow = hstack(
+                    lstack[6],
+                    ui.px(4),
+                    &[
+                        Length::Px(ui.px(42)),
+                        Length::FILL,
+                        Length::Px(ui.px(78)),
+                    ],
+                );
+                ui.label_styled(prow[0], "Prod", mono, palette::MUTED, Align::Left);
+                if theme::btn(
+                    ui,
+                    prow[1],
+                    production_res.label(),
+                    body,
+                    if production_res.is_restricted() {
+                        primary
+                    } else {
+                        neutral
+                    },
+                ) {
+                    match workspace.set_production_disclosure_restriction(
+                        &production_id,
+                        next_disclosure(production_res),
+                    ) {
+                        Ok(()) => {
+                            action = MatterAction::Toast(format!(
+                                "Production disclosure set to {}.",
+                                next_disclosure(production_res).label()
+                            ));
+                        }
+                        Err(err) => action = MatterAction::Toast(err.to_string()),
+                    }
+                }
+                let (badge, tone) = match effective {
+                    DisclosureRestriction::Unrestricted => ("Eff: Open", BadgeTone::Neutral),
+                    DisclosureRestriction::RedactBeforeClientCopy => {
+                        ("Eff: Redact", BadgeTone::Warn)
+                    }
+                    DisclosureRestriction::CounselOnlyProtectiveOrder => {
+                        ("Eff: Counsel", BadgeTone::Danger)
+                    }
+                };
+                theme::status_badge(ui, prow[2], badge, tone);
+            }
+
             let bottom_row =
-                hstack(lstack[5], ui.px(6), &[Length::Flex(1.0), Length::Flex(1.0)]);
+                hstack(lstack[7], ui.px(6), &[Length::Flex(1.0), Length::Flex(1.0), Length::Flex(1.0)]);
             if theme::btn(ui, bottom_row[0], "Enrichment Sweep", body, neutral) {
                 action = MatterAction::OpenSweep(self.selected_source_id.clone());
             }
             if theme::btn(ui, bottom_row[1], "Deep Analysis...", body, neutral) {
                 action = MatterAction::OpenDeepAnalysis;
+            }
+            if theme::btn(ui, bottom_row[2], "Intake Queue...", body, neutral) {
+                action = MatterAction::OpenIntakeQueue;
             }
         }
 
@@ -4228,6 +4328,15 @@ fn draw_excerpt(ui: &mut Ui<'_>, area: Rect, excerpt: &str, style: TextStyle) {
             );
         }
     }
+}
+
+/// Cycles a disclosure restriction least -> most -> least restrictive.
+fn next_disclosure(current: DisclosureRestriction) -> DisclosureRestriction {
+    let position = DisclosureRestriction::ALL
+        .iter()
+        .position(|candidate| *candidate == current)
+        .unwrap_or(0);
+    DisclosureRestriction::ALL[(position + 1) % DisclosureRestriction::ALL.len()]
 }
 
 /// Decodes a retained keyframe JPEG/PNG into a `PreparedImage` scaled to fit

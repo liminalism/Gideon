@@ -34,6 +34,45 @@ record evidence-intake-project.audio.phonon-2-pack-needs-python/1 : observation 
     author "dk"
 }
 
+record evidence-intake-project.inference.acoustic-and-vlm-packs-not-runnable/1 : observation {
+    title "Acoustic and VLM packs install but cannot run yet"
+    state superseded
+    statement """
+        Two installer-downloaded packs do not yet work at run time. (1) vlm-scene is a native_cpu pack whose manifest estimates 4,509,715,660 bytes, above the broker's DEFAULT_CPU_RAM_BUDGET of 4 GiB, and nothing passes --cpu-ram-budget, so the broker refuses to load it (doctor and app alike). The estimate is honest: llama-server b7628 CPU with the Q4_K_M model, f16 mmproj and ctx 2048 measured 4,521 MB working set / 3,929 MB private, because CPU_REPACK duplicates the weights. Raising the budget, not lowering the estimate, is the fix. (2) The CED-Small ONNX (sherpa-onnx export) takes input feats [batch, 64, time], 64-bin log-mel features, but evidence-trt-acoustic-worker feeds raw PCM [1, 32000]; its probe passes because it only loads the session, so inference will fail on first use. The worker needs CED's feature front end, or should drive sherpa-onnx-offline-audio-tagging.exe, which the sherpa-onnx bundle already has.
+        """
+    observed_at git:a75ac8624c0599747961bb2aa5e7ae9060e0d377
+    method command
+    watches [
+        "runtime/tensorrt/src/broker.rs",
+        "runtime/tensorrt/src/bin/evidence-trt-acoustic-worker.rs",
+        "scripts/package_windows_tensorrt.ps1"
+    ]
+    confidence high
+    author "dk"
+}
+
+record evidence-intake-project.inference.acoustic-and-vlm-packs-runnable/1 : observation {
+    title "Acoustic and VLM packs install, probe, and run end to end"
+    state verified
+    statement """
+        Both runtime blockers on the installer-downloaded acoustic-events and vlm-scene packs are fixed and verified on a fresh quiet install of dist/Gideon-Setup-x64.exe. (1) Broker::discover now raises the default CPU RAM budget above the 4 GiB floor to the largest installed NativeCpu pack's estimated_vram_bytes unless --cpu-ram-budget is passed explicitly, so vlm-scene (~4.2 GiB) loads and evicts cleanly; ProcessWorker::drop also closes stdin and waits up to 5 s before killing so llama-server exits cleanly without orphans. (2) evidence-trt-acoustic-worker now computes CED's 64-bin Kaldi log-mel features (32 ms periodic-Hann, 10 ms hop, 0-8000 Hz, AmplitudeToDB 120 dB) via realfft and probes 1 s of silence at load time, matching sherpa-onnx-offline-audio-tagging within ~0.006 probability on sample WAVs and returning siren (conf 0.825) through the installed broker.
+        """
+    observed_at git:a75ac8624c0599747961bb2aa5e7ae9060e0d377
+    method command
+    watches [
+        "runtime/tensorrt/src/broker.rs",
+        "runtime/tensorrt/src/worker.rs",
+        "runtime/tensorrt/src/bin/evidence-trt-broker.rs",
+        "runtime/tensorrt/src/bin/evidence-trt-acoustic-worker.rs",
+        "scripts/package_windows_tensorrt.ps1",
+        "scripts/build_windows_installer.ps1",
+        "src/runtime_setup.rs"
+    ]
+    confidence high
+    supersedes [ @evidence-intake-project.inference.acoustic-and-vlm-packs-not-runnable/1 ]
+    author "dk"
+}
+
 record evidence-intake-project.inference.brokered-ocr-region-order/1 : observation {
     title "Brokered TensorRT OCR numbers a page's regions in detector order, not reading order"
     state verified

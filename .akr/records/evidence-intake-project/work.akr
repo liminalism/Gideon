@@ -1012,7 +1012,10 @@ record evidence-intake-project.inference.gui-intake-orchestration/3 : work {
         "Pre-commit read of the additive observation passes: a PTS-shifted soundtrack now keeps the shared locator format, and the acoustic scanned check matches a whole quoted source id.",
         "Stills with no text or an abstained caption stayed pending forever because pending meant has-an-observation; examined stills are now recorded per pass in still_passes.",
         "Re-dropping a failed zero-segment source previously opened an orphan production and failed on UNIQUE(case_id, sha256); drop intake now reuses the existing source and re-queues processing.",
-        "Re-dropping an active or already-imported source now skips cleanly and reuses its production rather than failing the drop batch."
+        "Re-dropping an active or already-imported source now skips cleanly and reuses its production rather than failing the drop batch.",
+        "A desktop surfacing review found batch controls and production receipts in GUI APIs but no liminal call sites; a queue view needs per-item diagnostics.",
+        "Desktop intake controls, receipts and restriction editing now surface existing operations; restore requires an empty non-overlapping destination to avoid overwriting or deleting existing data.",
+        "Restore destination regression tests passed; opening the restored workspace remains a manual step and background control settings are session-only."
     ]
     acceptance {
         check brokered-document {

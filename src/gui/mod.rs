@@ -20,6 +20,7 @@ use office_core::{
     ProposedChecklistItem, ProposedClient, ProposedClientContact, ProposedCourt, ProposedDeadline,
     ProposedJudgment, ProposedMatter, ProposedNote, ResolutionResult, Sex, UpcomingDeadlines,
 };
+use rusqlite::params;
 use serde::Serialize;
 
 use crate::{
@@ -27,19 +28,20 @@ use crate::{
     AuthoredElementMapping, AuthoredEntity, AuthoredLink, AuthoredProposition, CaptionCandidateRow,
     CaptionReadiness, CaseDigest, CaseId, CaseStanding, ClientSheet, CollationEntry,
     CollationIndex, ContentForm, ContentInterpretation, CourtDocket, CrossCaseEntityMatch,
-    DemoFixture, DiarizationReadiness, DiarizeCandidateRow, DiscoveryDropPlan, DiscoveryItem,
-    DocketRow, DropIntakeOutcome, EdgeKind, ElementAssessment, ElementRow, EnrichmentField,
-    EnrichmentPassage, EnrichmentSession, EnrichmentSource, EnrichmentValue, EntityCandidate,
-    EntityKind, ExportAudience, IntakeArtifact, IntakeJob, InterpretationBatch,
+    DemoFixture, DiarizationReadiness, DiarizeCandidateRow, DisclosureRestriction,
+    DiscoveryDropPlan, DiscoveryItem, DocketRow, DropIntakeOutcome, EdgeKind, ElementAssessment,
+    ElementRow, EnrichmentField, EnrichmentPassage, EnrichmentSession, EnrichmentSource,
+    EnrichmentValue, EntityCandidate, EntityKind, ExportAudience, IntakeArtifact,
+    IntakeBatchItemRecord, IntakeBatchSummary, IntakeJob, InterpretationBatch,
     InterpretationTarget, IssueWorkspace, KeyframeHit, Materiality, NewIntakeJob, NodeKind,
     NodeRef, NormalizedBatch, OcrReadiness, OfficeDesk, OpenedProduction, Overview, PendingInput,
-    PerceptionBasis, PreviewDescriptor, ProductionArrivalSummary, ProposedAdvocacyItem,
-    ProposedAnnotation, ProposedBrief, ProposedCase, ProposedCharge, ProposedContentGroup,
-    ProposedElementMapping, ProposedEntity, ProposedInterpretation, ProposedLink,
-    ProposedOccurrence, ProposedProduction, ProposedProposition, ProposedSourceProfile,
-    PropositionPacket, ReviewDecision, ReviewEvent, ReviewQueueItem, ReviewState, ReviewTarget,
-    IndexCoverage, SceneOcrCandidateRow, SearchHit, SearchPage, SearchRequest,
-    SourceAlignmentSummary, SourceLocation, SourceProfile, Store,
+    PerceptionBasis, PreviewDescriptor, ProductionArrivalSummary,
+    ProposedAdvocacyItem, ProposedAnnotation, ProposedBrief, ProposedCase, ProposedCharge,
+    ProposedContentGroup, ProposedElementMapping, ProposedEntity, ProposedInterpretation,
+    ProposedLink, ProposedOccurrence, ProposedProduction, ProposedProposition,
+    ProposedSourceProfile, PropositionPacket, ReviewDecision, ReviewEvent, ReviewQueueItem,
+    ReviewState, ReviewTarget, IndexCoverage, SceneOcrCandidateRow, SearchHit, SearchPage,
+    SearchRequest, SourceAlignmentSummary, SourceLocation, SourceProfile, Store,
     SuggestionKind, SyncCandidateRow, TemporalStance, TimeEntry, TimelineEntry,
     VisualIndexCandidate, VisualReadiness, VisualSearchHit, WitnessStatement, WorkProductVersion,
     enqueue_audio_diarize_job, enqueue_audio_events_job, enqueue_source_processing,
@@ -4047,9 +4049,19 @@ impl Workspace {
     }
 
     /// Lists persistent bulk intake batches for the active case.
-    pub fn intake_batches(&self) -> GuiResult<Vec<crate::IntakeBatchSummary>> {
+    pub fn intake_batches(&self) -> GuiResult<Vec<IntakeBatchSummary>> {
         let case_id = self.active_case_id()?;
         Ok(self.store.intake_batches(case_id)?)
+    }
+
+    /// Returns one intake batch by identifier.
+    pub fn intake_batch(&self, batch_id: &str) -> GuiResult<IntakeBatchSummary> {
+        Ok(self.store.intake_batch(batch_id)?)
+    }
+
+    /// Returns every item of one intake batch, including per-item errors.
+    pub fn intake_batch_items(&self, batch_id: &str) -> GuiResult<Vec<IntakeBatchItemRecord>> {
+        Ok(self.store.intake_batch_items(batch_id)?)
     }
 
     /// Returns the permanent production receipt for one production in the active case.
@@ -4081,6 +4093,72 @@ impl Workspace {
         Ok(self.store.retry_failed_batch_items(batch_id)?)
     }
 
+    /// Returns the production that holds one source in the active case.
+    pub fn source_production_id(&self, source_id: &str) -> GuiResult<String> {
+        let case_id = self.active_case_id()?.clone();
+        Ok(self.store.source_identity(&case_id, source_id)?.0)
+    }
+
+    /// Reads the restriction recorded directly on one source.
+    pub fn source_disclosure_restriction(
+        &self,
+        source_id: &str,
+    ) -> GuiResult<DisclosureRestriction> {
+        let case_id = self.active_case_id()?;
+        let value: String = self
+            .store
+            .connection
+            .query_row(
+                "SELECT disclosure_restriction FROM sources WHERE id = ?1 AND case_id = ?2",
+                params![source_id, case_id.0],
+                |row| row.get(0),
+            )
+            .map_err(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    GuiError::new(format!("source `{source_id}` not found"))
+                }
+                other => GuiError::new(other.to_string()),
+            })?;
+        Ok(DisclosureRestriction::from_db(&value).unwrap_or_default())
+    }
+
+    /// Reads the restriction recorded directly on one production.
+    pub fn production_disclosure_restriction(
+        &self,
+        production_id: &str,
+    ) -> GuiResult<DisclosureRestriction> {
+        let case_id = self.active_case_id()?;
+        let value: String = self
+            .store
+            .connection
+            .query_row(
+                "SELECT COALESCE(disclosure_restriction, 'unrestricted')
+                 FROM productions WHERE id = ?1 AND case_id = ?2",
+                params![production_id, case_id.0],
+                |row| row.get(0),
+            )
+            .map_err(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    GuiError::new(format!("production `{production_id}` not found"))
+                }
+                other => GuiError::new(other.to_string()),
+            })?;
+        Ok(DisclosureRestriction::from_db(&value).unwrap_or_default())
+    }
+
+    /// Returns the effective restriction for a source: the stricter of the
+    /// source's own flag and its production's flag.
+    pub fn effective_source_disclosure(
+        &self,
+        source_id: &str,
+    ) -> GuiResult<DisclosureRestriction> {
+        let case_id = self.active_case_id()?.clone();
+        let (production_id, _, _, _, _) = self.store.source_identity(&case_id, source_id)?;
+        let source = self.source_disclosure_restriction(source_id)?;
+        let production = self.production_disclosure_restriction(&production_id)?;
+        Ok(source.stricter(production))
+    }
+
     /// Creates a coordinated portable `.zip` backup of this workspace's databases
     /// and managed originals vault.
     pub fn create_backup_archive(
@@ -4103,6 +4181,26 @@ impl Workspace {
             artifacts_root.is_dir().then_some(artifacts_root.as_path()),
             archive_path,
             options,
+        )?)
+    }
+
+    /// Restores a portable backup archive into a fresh data directory and
+    /// vault root, returning what was actually placed on disk.
+    ///
+    /// The caller owns destination safety: this backend verifies every archive
+    /// entry against the manifest and removes partially extracted files on
+    /// failure, but it does not decide whether overwriting a destination is
+    /// acceptable.
+    pub fn restore_backup_archive(
+        &self,
+        archive_path: &Path,
+        target_data_dir: &Path,
+        target_vault_root: &Path,
+    ) -> GuiResult<crate::backup::RestoreReport> {
+        Ok(crate::backup::restore_backup_archive(
+            archive_path,
+            target_data_dir,
+            target_vault_root,
         )?)
     }
 

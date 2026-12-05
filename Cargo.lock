@@ -1345,6 +1345,7 @@ dependencies = [
  "image",
  "interprocess",
  "ort",
+ "realfft",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -1657,7 +1658,7 @@ dependencies = [
 
 [[package]]
 name = "gideon"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "clap",
  "evidence-adapter-protocol",
@@ -1683,7 +1684,7 @@ dependencies = [
 
 [[package]]
 name = "gideon-installer"
-version = "0.3.5"
+version = "0.4.1"
 dependencies = [
  "flate2",
  "gideon",

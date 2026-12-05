@@ -69,16 +69,24 @@ enum ToolsCommand {
     MentionTriage,
     ImportChargePack,
     HardwareSetup,
+    IntakeQueue,
+    ToggleCoordinator,
+    CycleConcurrency,
+    BackupWorkspace,
+    RestoreWorkspace,
     SeedDemo,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum PickerRequest {
     DiscoveryFiles,
     DiscoveryFolder,
     ReferenceBinderFolder,
     ChargePackJson,
     SaveJson(ExportAudience),
+    BackupArchive,
+    RestoreArchive,
+    RestoreDestination(PathBuf),
 }
 
 enum PickerResult {
@@ -86,6 +94,9 @@ enum PickerResult {
     ReferenceBinderFolder(PathBuf),
     ChargePackJson(PathBuf),
     SaveJsonPath(ExportAudience, PathBuf),
+    BackupArchivePath(PathBuf),
+    RestoreArchivePath(PathBuf),
+    RestoreDestination { archive: PathBuf, folder: PathBuf },
 }
 
 enum OcrCompileEvent {
@@ -311,8 +322,78 @@ impl GideonDesktop {
                         }
                     }
                 }
+                PickerResult::BackupArchivePath(path) => {
+                    match self.workspace.create_backup_archive(
+                        &path,
+                        &crate::backup::BackupOptions::default(),
+                    ) {
+                        Ok(manifest) => {
+                            self.toast = format!(
+                                "Backup written to {} ({} original(s), {} artifact(s)).",
+                                path.display(),
+                                manifest.managed_originals.len(),
+                                manifest.artifacts.len()
+                            );
+                        }
+                        Err(err) => self.toast = format!("Backup failed: {err}"),
+                    }
+                }
+                PickerResult::RestoreArchivePath(archive) => {
+                    let _ = self
+                        .picker_tx
+                        .send(PickerRequest::RestoreDestination(archive));
+                }
+                PickerResult::RestoreDestination { archive, folder } => {
+                    self.restore_workspace_archive(&archive, &folder);
+                }
                 PickerResult::DiscoveryPaths(_) => {}
             }
+        }
+    }
+
+    /// Restores an archive into a brand-new location.
+    ///
+    /// The destination is deliberately strict: it must be an empty directory
+    /// (or not exist yet) and its vault must be empty as well. The backend
+    /// tracks what it extracts and removes it on failure; allowing a populated
+    /// destination would let that cleanup delete files Gideon did not create.
+    /// It also must not overlap the workspace or vault currently open in this
+    /// process, so a restore can never disturb live work.
+    fn restore_workspace_archive(&mut self, archive: &Path, folder: &Path) {
+        let current_data_dir = self.workspace.database().and_then(|path| {
+            path.parent().map(|parent| {
+                if parent.as_os_str().is_empty() {
+                    PathBuf::from(".")
+                } else {
+                    parent.to_path_buf()
+                }
+            })
+        });
+        let active_vault = crate::storage_vault::default_vault_root();
+        let vault = folder.join("gideon-files");
+        if let Err(message) = check_restore_destination(
+            folder,
+            &vault,
+            current_data_dir.as_deref(),
+            &active_vault,
+        ) {
+            self.toast = format!("Restore refused: {message}");
+            return;
+        }
+        match self
+            .workspace
+            .restore_backup_archive(archive, folder, &vault)
+        {
+            Ok(report) => {
+                self.toast = format!(
+                    "Restored {} ({} original(s), {} relinked). Open {} to use it.",
+                    report.restored_evidence_db.display(),
+                    report.restored_originals_count,
+                    report.relinked_managed_locations,
+                    folder.display()
+                );
+            }
+            Err(err) => self.toast = format!("Restore failed: {err}"),
         }
     }
 
@@ -409,6 +490,53 @@ impl GideonDesktop {
                     self.ocr_compile_running,
                     self.ocr_compile_logs.clone(),
                 );
+            }
+            ToolsCommand::IntakeQueue => {
+                self.modals.open_intake_queue(&self.workspace);
+            }
+            ToolsCommand::ToggleCoordinator => {
+                if let Some(coordinator) = &self.coordinator {
+                    if coordinator.is_paused() {
+                        coordinator.resume();
+                        "Intake coordinator resumed.".clone_into(&mut self.toast);
+                    } else {
+                        coordinator.pause();
+                        "Intake coordinator paused (item in flight may finish)."
+                            .clone_into(&mut self.toast);
+                    }
+                } else {
+                    "No background intake coordinator for this workspace."
+                        .clone_into(&mut self.toast);
+                }
+            }
+            ToolsCommand::CycleConcurrency => {
+                if let Some(coordinator) = &self.coordinator {
+                    let next = match coordinator.concurrency() {
+                        crate::CoordinatorConcurrency::Low => {
+                            crate::CoordinatorConcurrency::Balanced
+                        }
+                        crate::CoordinatorConcurrency::Balanced => {
+                            crate::CoordinatorConcurrency::Fast
+                        }
+                        crate::CoordinatorConcurrency::Fast => {
+                            crate::CoordinatorConcurrency::Low
+                        }
+                    };
+                    coordinator.set_concurrency(next);
+                    self.toast = format!(
+                        "Intake concurrency: {next:?} ({} worker(s)).",
+                        next.worker_count()
+                    );
+                } else {
+                    "No background intake coordinator for this workspace."
+                        .clone_into(&mut self.toast);
+                }
+            }
+            ToolsCommand::BackupWorkspace => {
+                let _ = self.picker_tx.send(PickerRequest::BackupArchive);
+            }
+            ToolsCommand::RestoreWorkspace => {
+                let _ = self.picker_tx.send(PickerRequest::RestoreArchive);
             }
             ToolsCommand::SeedDemo => {
                 let _ = self.workspace.seed_office();
@@ -588,13 +716,18 @@ impl GideonDesktop {
     }
 }
 
-const TOOLS_ITEMS: [&str; 11] = [
+const TOOLS_ITEMS: [&str; 16] = [
     "Import Media Files...",
     "Import Media Folder...",
     "Reference Binder (Local PDFs)...",
     "@Mentions Triage...",
     "Import Charge Template Pack (JSON)...",
     "Setup & Hardware...",
+    "Discovery Intake Queue...",
+    "Pause/Resume Intake Coordinator",
+    "Cycle Intake Concurrency",
+    "Back Up Workspace...",
+    "Restore Workspace...",
     "Load Demo Caseload",
     "New Client",
     "New Matter",
@@ -985,6 +1118,9 @@ impl Screen for GideonDesktop {
                             coordinator.wake();
                         }
                     }
+                    MatterAction::OpenIntakeQueue => {
+                        self.modals.open_intake_queue(&self.workspace);
+                    }
                     MatterAction::SeedDemo => {
                         self.run_tools_command(ToolsCommand::SeedDemo);
                     }
@@ -1020,10 +1156,15 @@ impl Screen for GideonDesktop {
                 3 => self.run_tools_command(ToolsCommand::MentionTriage),
                 4 => self.run_tools_command(ToolsCommand::ImportChargePack),
                 5 => self.run_tools_command(ToolsCommand::HardwareSetup),
-                6 => self.run_tools_command(ToolsCommand::SeedDemo),
-                7 => self.run_tools_command(ToolsCommand::NewClient),
-                8 => self.run_tools_command(ToolsCommand::NewMatter),
-                9 => self.run_tools_command(ToolsCommand::NewSetting),
+                6 => self.run_tools_command(ToolsCommand::IntakeQueue),
+                7 => self.run_tools_command(ToolsCommand::ToggleCoordinator),
+                8 => self.run_tools_command(ToolsCommand::CycleConcurrency),
+                9 => self.run_tools_command(ToolsCommand::BackupWorkspace),
+                10 => self.run_tools_command(ToolsCommand::RestoreWorkspace),
+                11 => self.run_tools_command(ToolsCommand::SeedDemo),
+                12 => self.run_tools_command(ToolsCommand::NewClient),
+                13 => self.run_tools_command(ToolsCommand::NewMatter),
+                14 => self.run_tools_command(ToolsCommand::NewSetting),
                 _ => self.run_tools_command(ToolsCommand::SwitchUser),
             }
         }
@@ -1129,6 +1270,100 @@ impl Screen for GideonDesktop {
     }
 }
 
+/// Rejects a restore destination unless it is fresh and disjoint from the
+/// workspace and vault currently open in this process.
+fn check_restore_destination(
+    folder: &Path,
+    vault: &Path,
+    active_data_dir: Option<&Path>,
+    active_vault: &Path,
+) -> std::result::Result<(), String> {
+    if let Some(active_data_dir) = active_data_dir
+        && paths_overlap(folder, active_data_dir)
+    {
+        return Err(
+            "choose a fresh folder outside the workspace currently open in Gideon.".to_owned(),
+        );
+    }
+    if paths_overlap(vault, active_vault) {
+        return Err(
+            "choose a folder whose `gideon-files` vault is not the vault currently in use."
+                .to_owned(),
+        );
+    }
+    // Check the vault before its parent folder: a populated vault also makes
+    // the folder non-empty, and the vault-specific message is the actionable
+    // one. Both are still rejected, so the safety guarantee is unchanged.
+    if !directory_is_fresh(vault).map_err(|error| {
+        format!("cannot inspect {}: {error}", vault.display())
+    })? {
+        return Err(format!(
+            "{} is not empty; choose a folder with a fresh vault.",
+            vault.display()
+        ));
+    }
+    if !directory_is_fresh(folder).map_err(|error| {
+        format!("cannot inspect {}: {error}", folder.display())
+    })? {
+        return Err(format!(
+            "{} is not empty; choose a new or empty folder.",
+            folder.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `path` is absent or an existing empty directory.
+fn directory_is_fresh(path: &Path) -> std::io::Result<bool> {
+    match std::fs::read_dir(path) {
+        Ok(mut entries) => Ok(entries.next().is_none()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether two paths are equal or one contains the other, comparing
+/// canonicalized components so relative paths and symlinks cannot hide an
+/// overlap.
+fn paths_overlap(left: &Path, right: &Path) -> bool {
+    let left = normalize_path(left);
+    let right = normalize_path(right);
+    path_starts_with(&left, &right) || path_starts_with(&right, &left)
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return canonical;
+    }
+    if let Some(parent) = path.parent()
+        && let Ok(canonical_parent) = std::fs::canonicalize(parent)
+        && let Some(name) = path.file_name()
+    {
+        return canonical_parent.join(name);
+    }
+    path.to_path_buf()
+}
+
+fn path_starts_with(path: &Path, base: &Path) -> bool {
+    let mut path = path.components();
+    for base_component in base.components() {
+        match path.next() {
+            Some(component) if components_equal(component.as_os_str(), base_component.as_os_str()) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn components_equal(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> bool {
+    if cfg!(windows) {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    } else {
+        left == right
+    }
+}
+
 fn file_dialog_worker(
     rx: &Receiver<PickerRequest>,
     tx: &Sender<PickerResult>,
@@ -1173,6 +1408,21 @@ fn file_dialog_worker(
                     .save_file()
                     .map(|path| PickerResult::SaveJsonPath(audience, path))
             }
+            PickerRequest::BackupArchive => rfd::FileDialog::new()
+                .set_title("Save Gideon Workspace Backup")
+                .add_filter("Gideon Backup", &["zip"])
+                .set_file_name("gideon-backup.zip")
+                .save_file()
+                .map(PickerResult::BackupArchivePath),
+            PickerRequest::RestoreArchive => rfd::FileDialog::new()
+                .set_title("Choose Gideon Backup to Restore")
+                .add_filter("Gideon Backup", &["zip"])
+                .pick_file()
+                .map(PickerResult::RestoreArchivePath),
+            PickerRequest::RestoreDestination(archive) => rfd::FileDialog::new()
+                .set_title("Choose a New Folder for the Restored Workspace")
+                .pick_folder()
+                .map(|folder| PickerResult::RestoreDestination { archive, folder }),
         };
         if let Some(res) = result {
             let _ = tx.send(res);
@@ -1235,5 +1485,84 @@ pub fn run(database: &Path) {
     let app = App::new(screen, theme::desktop_fonts()).theme(theme::desktop_theme());
     if let Err(error) = app.run(config) {
         eprintln!("Gideon Desktop error: {error}");
+    }
+}
+
+#[cfg(test)]
+mod restore_destination_tests {
+    use super::check_restore_destination;
+    use std::fs;
+    use std::path::Path;
+
+    fn check(
+        folder: &Path,
+        active_data_dir: Option<&Path>,
+        active_vault: &Path,
+    ) -> Result<(), String> {
+        check_restore_destination(
+            folder,
+            &folder.join("gideon-files"),
+            active_data_dir,
+            active_vault,
+        )
+    }
+
+    #[test]
+    fn accepts_missing_and_empty_destinations() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let active_vault = root.path().join("active-vault");
+
+        let missing = root.path().join("missing");
+        assert!(check(&missing, None, &active_vault).is_ok());
+
+        let empty = root.path().join("empty");
+        fs::create_dir(&empty).expect("create destination");
+        assert!(check(&empty, None, &active_vault).is_ok());
+    }
+
+    #[test]
+    fn rejects_preexisting_files_cleanup_could_delete() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let destination = root.path().join("destination");
+        fs::create_dir(&destination).expect("create destination");
+        let office = destination.join("office.sqlite");
+        fs::write(&office, b"keep me").expect("write office database");
+        let active_vault = root.path().join("active-vault");
+
+        let error = check(&destination, None, &active_vault).expect_err("must refuse");
+        assert!(error.contains("not empty"), "{error}");
+        assert_eq!(fs::read(&office).expect("read office database"), b"keep me");
+    }
+
+    #[test]
+    fn rejects_nonempty_vault() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let destination = root.path().join("destination");
+        let vault = destination.join("gideon-files");
+        fs::create_dir_all(&vault).expect("create vault");
+        fs::write(vault.join("kept"), b"keep me").expect("write vault file");
+        let active_vault = root.path().join("active-vault");
+
+        let error = check(&destination, None, &active_vault).expect_err("must refuse");
+        assert!(error.contains("vault"), "{error}");
+        assert!(vault.join("kept").exists());
+    }
+
+    #[test]
+    fn rejects_overlap_with_active_workspace_and_vault() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let active_data = root.path().join("active");
+        fs::create_dir_all(&active_data).expect("create active workspace");
+        let other_vault = root.path().join("other-vault");
+
+        assert!(check(&active_data, Some(&active_data), &other_vault).is_err());
+        assert!(check(root.path(), Some(&active_data), &other_vault).is_err());
+        assert!(
+            check(&active_data.join("child"), Some(&active_data), &other_vault).is_err()
+        );
+
+        let destination = root.path().join("destination");
+        let active_vault = destination.join("gideon-files");
+        assert!(check(&destination, None, &active_vault).is_err());
     }
 }

@@ -1,6 +1,6 @@
 # Gideon
 
-**Gideon** (`v0.3.5`) is an open-source, local-first case and evidence workspace for public defenders.
+**Gideon** (`v0.4.1`) is an open-source, local-first case and evidence workspace for public defenders.
 It keeps case files, discovery, and the office calendar on your own computer.
 It never sends case data over a network.
 

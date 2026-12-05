@@ -5,7 +5,7 @@ build {
     tool "akr 0.8.2"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:98d7e1d1bcc73b49fcd8e7170907f12e82c80302689664efc908308eb0057ef3"
+    source_graph "sha256:7eb1f7fbb7302418b50347e8bb89464b4a205bf14fbd6bdeef9e5635c0f09a3b"
 }
 
 source ".akr/project.akr" {
@@ -29,8 +29,8 @@ source ".akr/records/evidence-intake-project/decisions.akr" {
 }
 
 source ".akr/records/evidence-intake-project/evidence.akr" {
-    hash "sha256:41933254b5646522cb8655d4fbd2c791a208ac54ed8620cdd3626779ac43ee32"
-    records 125
+    hash "sha256:96578b3ce6f4065f336994556863df85a920bceae7501b375c211b9cffec57a4"
+    records 127
 }
 
 source ".akr/records/evidence-intake-project/milestones.akr" {
@@ -39,13 +39,13 @@ source ".akr/records/evidence-intake-project/milestones.akr" {
 }
 
 source ".akr/records/evidence-intake-project/observations.akr" {
-    hash "sha256:707b32ad3d31bce4f18fce7af2124714b64e44fc98c848cc02d43bd357903096"
-    records 29
+    hash "sha256:5c5439ba0b89c9c57211cad6db8392b7fccca2648e94944049ad12313a47c39b"
+    records 31
 }
 
 source ".akr/records/evidence-intake-project/papercuts.akr" {
-    hash "sha256:a966aa22c9572bfc4183100eb05119c6757e5235947576631d9790e236d3e4b6"
-    records 60
+    hash "sha256:fa069fdec92ca4cbc1281ed88aed87d0d35c0a9cd9f20d32027760fdd4e4e02c"
+    records 62
 }
 
 source ".akr/records/evidence-intake-project/questions.akr" {
@@ -54,7 +54,7 @@ source ".akr/records/evidence-intake-project/questions.akr" {
 }
 
 source ".akr/records/evidence-intake-project/work.akr" {
-    hash "sha256:827d0a916e63ecf632c2c883f6ca57180a85ed4bcd740bb421b74a93b063516e"
+    hash "sha256:e5f85312ae23605ed8babd9ccf042045381658e6c8a38c34696ce81b3b42e5f5"
     records 65
 }
 
@@ -976,6 +976,16 @@ seal @evidence-intake-project.evidence.court-office-pane-split-20260830/1 {
     hash "sha256:4ace87596d0a4779315e71d0b3ed1114ef012d70b35c64aaa74e9238a59c3ed1"
 }
 
+seal @evidence-intake-project.evidence.cpu-installer-acoustic-vlm-e2e/1 {
+    state verified
+    hash "sha256:27995a5778dad36a5cae1740c2893808929e1b5313ca93db6640bcff1a3f23a3"
+}
+
+seal @evidence-intake-project.evidence.cpu-installer-all-model-downloads/1 {
+    state verified
+    hash "sha256:b34fe1822155778907a1808c742bba001b1a21da5d64f921bf20198f499c7ad6"
+}
+
 seal @evidence-intake-project.evidence.daily-driver-desktop-verification-20261122/1 {
     state verified
     hash "sha256:73a2d09bdfc3bf94a4a4bf88a26639eea2b8fab23d9fa3e923648e48518cf66c"
@@ -1406,6 +1416,16 @@ seal @evidence-intake-project.gui.winsafe-shell/1 {
     hash "sha256:7d0d02a983af1311b37b7ed24cbf03cd17aaf72a6e59a39f157d51db2d2de8bb"
 }
 
+seal @evidence-intake-project.inference.acoustic-and-vlm-packs-not-runnable/1 {
+    state superseded
+    hash "sha256:c53457dfa7475cffcc0c571d8484717ca3b474996ed53aa2b9d40d45f4d8d3f6"
+}
+
+seal @evidence-intake-project.inference.acoustic-and-vlm-packs-runnable/1 {
+    state verified
+    hash "sha256:91faccd2b40614efa12196736a61e09af6733be7d00acd49f5ce4665f1e647ea"
+}
+
 seal @evidence-intake-project.inference.brokered-ocr-region-order/1 {
     state verified
     hash "sha256:c18e1ed7f079f0eded2f4260b257f469131f38e932ca2a0e7351eabf148820aa"
@@ -1458,7 +1478,7 @@ seal @evidence-intake-project.inference.gui-intake-orchestration/2 {
 
 seal @evidence-intake-project.inference.gui-intake-orchestration/3 {
     state active
-    hash "sha256:41831d4c2380850955257c0c470b17de8a13936b0bfc7cb062b4863101e80d91"
+    hash "sha256:1f236a1503a8157226790bf6e026626f36d1aeaacf2f65121d06788810c47feb"
 }
 
 seal @evidence-intake-project.inference.installer-fetches-tensorrt-runtime/1 {
@@ -1601,6 +1621,11 @@ seal @evidence-intake-project.papercut.a-broad-evidence-video-cli-migration-patc
     hash "sha256:85ff648f1e5d0e963cda8eb4d60f566fcb9e4ccd62b7c8c083913eea66477dd4"
 }
 
+seal @evidence-intake-project.papercut.a-broad-read-only-desktop-surface-audit/1 {
+    state verified
+    hash "sha256:bef5c7ad574767e4608f940ae26767fd6d98eb36803c172e7926d75b4f2d1505"
+}
+
 seal @evidence-intake-project.papercut.a-final-ripgrep-line-number-lookup-embedded-a/1 {
     state verified
     hash "sha256:0bde539c2d60df66609bceacafcdcdfdf0e10c94ffd239b4d30dbb747ca64ac7"
@@ -1719,6 +1744,11 @@ seal @evidence-intake-project.papercut.knowledge-revise-on-a-proposed-decision-i
 seal @evidence-intake-project.papercut.knowledge-validate-returned-an-unexpected/1 {
     state verified
     hash "sha256:1ac53822766a5d6fba8c7d1c21c45ce8b84e1bb2d29d1235928bf1b9ce79c1d1"
+}
+
+seal @evidence-intake-project.papercut.packaging-with-acousticruntime-captionruntime/1 {
+    state verified
+    hash "sha256:1fc4a580b48a25a2bd0ed4951ff836c78b242faa4a38da06ae246478d2b3d585"
 }
 
 seal @evidence-intake-project.papercut.proposing-records-with-line-based-citations/1 {
