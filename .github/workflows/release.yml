@@ -30,6 +30,7 @@ jobs:
             -SpeechRuntime download `
             -VisualRuntime download `
             -DiarizationRuntime download `
+            -IncludeVideoPlayer `
             -OutputDirectory dist\release-windows
 
       - name: Build Windows portable zip

@@ -1171,7 +1171,8 @@ record evidence-intake-project.inference.windows-package/1 : work {
         "Header deadlines do not cover stalled response bodies. Share the Windows HTTPS configuration and expose verified module progress alongside the overall installation progress.",
         "A clean release Setup run fetched and loaded all three CPU model packs. The live wheel member test confirmed the shared HTTPS configuration also preserves NVIDIA range retrieval.",
         "Rebuilding target/release without rebuilding gideon-installer.exe left the old 0.2.0 payload embedded, so running Setup reinstalled stale binaries over newer builds.",
-        "Added --features dev, .gideon-dev marker discovery, isolated evidence-trt-dev broker endpoint, and scripts/install_dev.ps1 so full dev installs stay inside .dev-install away from user paths."
+        "Added --features dev, .gideon-dev marker discovery, isolated evidence-trt-dev broker endpoint, and scripts/install_dev.ps1 so full dev installs stay inside .dev-install away from user paths.",
+        "Release inspection found MPC-HC documented as installer content but staged only on explicit request; the installer script lacked the pass-through, silently omitting it."
     ]
     after [ @evidence-intake-project.inference.model-migrations ]
     part_of [ @evidence-intake-project.inference.universal-tensorrt-integration ]

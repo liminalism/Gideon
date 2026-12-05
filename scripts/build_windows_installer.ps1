@@ -58,6 +58,8 @@ param(
     [string]$CaptionModelDir,
     [string]$LlamaServerDir,
     [string]$FfmpegDir,
+    [string]$MpcHcDir,
+    [switch]$IncludeVideoPlayer,
 
     # bundle only: TensorRT's engine builders to ship, one per GPU generation.
     # The default covers every GeForce and RTX workstation generation from
@@ -107,10 +109,11 @@ if (-not $PayloadDirectory) {
     }
     foreach ($name in 'TurboOcrPayload', 'SdkRoot', 'TensorRTDir', 'CudaDir', 'OpenCVDir', 'OpenCVBin',
         'VCRuntimeDir', 'CudaArchitectures', 'SherpaOnnxDir', 'SpeechModelDir', 'VisualModelDir',
-        'DiarizationModelDir', 'AcousticModelDir', 'CaptionModelDir', 'LlamaServerDir', 'FfmpegDir') {
+        'DiarizationModelDir', 'AcousticModelDir', 'CaptionModelDir', 'LlamaServerDir', 'FfmpegDir', 'MpcHcDir') {
         $value = Get-Variable -Name $name -ValueOnly
         if ($value) { $stageArgs[$name] = $value }
     }
+    if ($IncludeVideoPlayer) { $stageArgs.IncludeVideoPlayer = $true }
     $stageArgs.TensorRTRuntime = $TensorRTRuntime
     $stageArgs.SpeechRuntime = $SpeechRuntime
     $stageArgs.VisualRuntime = $VisualRuntime
@@ -150,6 +153,7 @@ $required = @(
 if ($SpeechRuntime -eq 'download') { $required += 'speech-runtime-lock.json' }
 if ($VisualRuntime -eq 'download') { $required += 'visual-runtime-lock.json' }
 if ($DiarizationRuntime -eq 'download') { $required += 'diarization-runtime-lock.json' }
+if ($IncludeVideoPlayer) { $required += 'bin\mpc-hc\mpc-hc64.exe' }
 if ($Flavor -eq 'nvidia') {
     $required += @(
         'bin\evidence-trt-lege-ocr-bridge.exe',
