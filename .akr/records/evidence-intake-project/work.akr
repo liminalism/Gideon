@@ -3,11 +3,14 @@ project evidence-intake-project
 
 record evidence-intake-project.assembly.candidate-rules/1 : work {
     title "Deterministic cue rules that propose interpretations and provenance edges"
-    state proposed
+    state completed
     scope [ path "src/**", path "tests/**" ]
     intent """
         Versioned analyzers in the existing suggest:<rule>@<version> contract, no model, no score, no tolerance, never touching a human-written row or re-proposing a rejected one: inherit-profile, reported-statement (stated that / advised / told), quoted-statement (balanced quotes, sub-span), measured-result (number plus unit), official-characterization (statute shapes), evidence-reference (BWC, exhibit, recording, plus a refers_to edge when a case source matches by name), asserted-clock, header-date, diarization-speaker, cross-document-echo (a shared exact token run between a later document and an earlier transcript proposes summarizes or quotes), and shared-anchor (turns today's date-plus-location grouping into a candidate_same_occurrence proposal). Each rule ships with a true positive, a true negative and its most likely adversarial miss. Plan section 5.4.
         """
+    trace [
+        "Reconciliation found the versioned deterministic cue-rule set, diarization candidates, evidence references, shared anchors, and non-reproposal behavior implemented; enrichment tests pass."
+    ]
     depends_on [
         @evidence-intake-project.assembly.interpretation-schema,
         @evidence-intake-project.assisted.deterministic-analyzers
@@ -30,11 +33,14 @@ record evidence-intake-project.assembly.candidate-rules/1 : work {
 
 record evidence-intake-project.assembly.deterministic-digest/1 : work {
     title "Deterministic, template-rendered, source-linked layered digest"
-    state proposed
+    state completed
     scope [ path "src/**", path "tests/export.rs" ]
     intent """
         Store::case_digest renders nine layered sections (posture and elements; recorded sequence in separate lanes where unaligned; contemporaneous accounts; later accounts; official narrative; proposition packets; dependencies and conflicts; missing and unreviewed; privileged issues for the work-file audience only, structurally excluded from the disclosable one as export_case already does). Every factual sentence comes from a typed Template; a template whose slots cannot all be filled from reviewed records is not emitted and the header counts the omission. validate_digest fails with Error::UnsupportedSentence on any sentence without a locator and the CLI and GUI refuse to save it. record_brief refuses a factual brief_paragraphs row with no references. No language model participates; a later compressor may only reorder or shorten emitted sentences with ids and locators intact and the validator run on its output. Plan section 8.
         """
+    trace [
+        "Reconciliation found nine-layer typed-template digest rendering, locator validation, audience separation, and GUI/CLI integration implemented; scoped export and enrichment tests pass."
+    ]
     depends_on [
         @evidence-intake-project.assembly.proposition-packets,
         @evidence-intake-project.workspace.source-linked-export
@@ -70,7 +76,7 @@ record evidence-intake-project.assembly.deterministic-digest/1 : work {
 
 record evidence-intake-project.assembly.edge-vocabulary-and-lineage/1 : work {
     title "Descriptive provenance edges, lineage, and occurrence assembly"
-    state proposed
+    state completed
     scope [
         path "migrations/**",
         path "src/gui/**",
@@ -83,6 +89,9 @@ record evidence-intake-project.assembly.edge-vocabulary-and-lineage/1 : work {
     intent """
         Migration 0012 rebuilds edges (the CHECK on a STRICT table cannot be altered) with the descriptive relations quotes, reports, summarizes, transcribes, depicts, records_utterance, measures, based_on, account_of, created_after, recorded_during, candidate_same_occurrence, speaker_candidate and the evaluative consistent_with and independently_corroborates; corroborates is retired and rewritten to consistent_with; the unique-claim index is recreated and asserted. Adapters may propose the descriptive set; the evaluative set stays human-only. Store::lineage walks reviewed descriptive edges to roots; every count becomes 'N original files, M reporting lineages, K without a reviewed dependency'; link_evidence refuses independently_corroborates between nodes sharing a lineage and names the shared root. Occurrences are reviewed candidate_same_occurrence and account_of edges onto events in a lane, never a new node table and never automatic. An Assembly view renders chains with the same accept/reject keys. The soundtrack PTS-offset question must be resolved before any view puts soundtrack utterances and visual intervals on one axis. Plan sections 3.4-3.6, 6.
         """
+    trace [
+        "Reconciliation found migration 0012, descriptive provenance edges, human-only evaluative edges, lineage counting, and occurrence assembly implemented; assembly tests pass."
+    ]
     depends_on [
         @evidence-intake-project.assembly.interpretation-schema,
         @evidence-intake-project.decision.adapters-may-propose-structural-edges,
@@ -119,7 +128,7 @@ record evidence-intake-project.assembly.edge-vocabulary-and-lineage/1 : work {
 
 record evidence-intake-project.assembly.enrichment-workspace/1 : work {
     title "Keyboard-driven enrichment workspace with a measured keystroke budget"
-    state active
+    state completed
     scope [ path "src/gui/**", path "tests/**" ]
     intent """
         The throughput design: a grid-first WinSafe view with the original always rendered beside it; decide once per source in a profile and inherit everywhere; sweep one field across passages with single-key values, Enter to accept a candidate, x to reject it, '.' to repeat, Shift-letter and visual ranges to apply to a run, s to split a sub-span, g to group rows, p to set the reporting parent to the nearest preceding same-author passage, @ entity autocomplete with create-new and possibly-same-person, t for time entry with a sticky basis, n for boilerplate, u to supersede. Every keystroke that changes a value writes one interpretation row under the named actor. Workspace navigation moves to Ctrl-digit accelerators because the Alt namespace is full, and the accelerator-uniqueness test is extended. Just-in-time prompts use the same grammar when a passage is attached to a proposition. A scripted harness in tests/enrichment.rs drives the Workspace API and ratchets the budget: at most 1.6 keystrokes per material passage for form, speaker and stance; at most 4 per reported statement for parent and attributed person. Plan sections 5.1-5.7.
@@ -127,6 +136,9 @@ record evidence-intake-project.assembly.enrichment-workspace/1 : work {
     note """
         2026-08-24: the window is built and runs. Landed: the source picker with per-source counts, the profile screen writing a version that supersedes rather than overwrites, the grid with the sweep field's value, its provenance and a fixed badge, the full key grammar routed from LVN_KEYDOWN through Workspace::enrichment_key, entity autocomplete with create-new and possibly-same-person, time entry with a sticky basis, sub-span marking by verbatim text, the always-visible key sheet, F8 for the perception-basis sweep the grammar had no key for, Ctrl accelerators for all twelve views and Ctrl+E for the sweep, and the keystroke harness. Two pieces of this record's intent are not built and are carried by assembly.sweep-remaining-surfaces: the original is named and opened in the system viewer rather than rendered inside the window, and the just-in-time prompt from the packet workspace (plan 5.7) waits on the packet workspace itself.
         """
+    trace [
+        "Reconciliation found the keyboard-driven sweep, deterministic candidates, measured keystroke harness, and original-context workflow implemented in the liminal desktop; enrichment tests pass."
+    ]
     depends_on [
         @evidence-intake-project.assembly.interpretation-schema,
         @evidence-intake-project.constraint.distinct-alt-keys,
@@ -163,7 +175,7 @@ record evidence-intake-project.assembly.gui-readable-presentation/1 : work {
 
 record evidence-intake-project.assembly.interpretation-schema/1 : work {
     title "Append-only semantic interpretation layer over immutable content"
-    state proposed
+    state completed
     scope [
         path "migrations/**",
         path "src/authoring.rs",
@@ -175,6 +187,9 @@ record evidence-intake-project.assembly.interpretation-schema/1 : work {
     intent """
         Migration 0011 (bump SCHEMA_VERSION): content_interpretations (form, perception basis, temporal stance, speaker, attributed person, reporting parent, created/asserted/normalized times with a required alignment basis, location, materiality, per-field provenance, review state, named author, supersedes), source_profiles (source role, author, creation claim, inheritable defaults, clock offset with basis), content_groups for reviewer-defined units, and brief_paragraphs with typed references. New enums ContentForm, PerceptionBasis, TemporalStance, SourceRole in model.rs with as_str and CHECK mirrors. content.kind is not widened and content is not rebuilt. Store writers plus InterpretationBatch, the human counterpart to NormalizedBatch, imported atomically and refusing suggest: authors. Resolve the append-to-identical-source question: import_normalized accepts a batch whose source matches on id, production, sha256 and byte_length exactly when every segment and content id is new, never touching the source row. Plan sections 3.1-3.3, 5.8, 5.9.
         """
+    trace [
+        "Reconciliation found migration 0011, typed interpretation models, import/store writers, superseding, and enrichment coverage implemented; scoped enrichment tests pass."
+    ]
     after [ @evidence-intake-project.assembly.p0-honest-views ]
     derived_from [ @evidence-intake-project.mutation-api.versioned-work-product ]
     part_of [ @evidence-intake-project.assembly.case-assembly ]
@@ -209,7 +224,7 @@ record evidence-intake-project.assembly.interpretation-schema/1 : work {
 
 record evidence-intake-project.assembly.p0-honest-views/1 : work {
     title "Stop the current views from overstating collation"
-    state proposed
+    state completed
     scope [
         path "adapters/audio/**",
         path "docs/collation.md",
@@ -223,6 +238,9 @@ record evidence-intake-project.assembly.p0-honest-views/1 : work {
     note """
         Ships alone, first. Lowers present reviewer risk before any of the assembly layer exists.
         """
+    trace [
+        "Reconciliation found the renamed views, provenance badges, time labels, no-speech observations, and speaker candidates implemented; scoped collation tests pass."
+    ]
     derived_from [ @evidence-intake-project.collation.time-location-index ]
     part_of [ @evidence-intake-project.assembly.case-assembly ]
     source {
@@ -242,11 +260,14 @@ record evidence-intake-project.assembly.p0-honest-views/1 : work {
 
 record evidence-intake-project.assembly.proposition-packets/1 : work {
     title "Proposition packets as the primary defender workspace"
-    state proposed
+    state completed
     scope [ path "src/gui/**", path "src/store.rs", path "src/views.rs", path "tests/**" ]
     intent """
         PropositionPacket read model and Store::proposition_packet: neutral text and contested status; directly captured material (contemporaneous_capture, reviewed or verified); contemporaneous accounts; later first-person accounts with both times labelled; official assertions; reporting and derivation chains as lineage groups; evaluative relations with rationale and review state; raw temporal and location conflicts, unresolved; missing and unreviewed material including expected_but_missing, unresolved speaker candidates and unset alignment; an exact locator on every item; the three-way count on every section. Attaching a passage from search or the index is one command plus the just-in-time enrichment prompt, written unreviewed with a required rationale. The no-scoring serialization test is extended to packets, and a test asserts the fixture's impairment packet derives its 'no reviewed source directly records the 21:07 condition' section from the graph. Plan section 7.
         """
+    trace [
+        "Reconciliation found typed proposition packets with lineage groups, exact locators, conflict and missing-material sections implemented; scoped enrichment and assembly tests pass."
+    ]
     depends_on [
         @evidence-intake-project.assembly.edge-vocabulary-and-lineage,
         @evidence-intake-project.assembly.interpretation-schema,
@@ -294,7 +315,7 @@ record evidence-intake-project.assembly.raw-file-fixtures/1 : work {
 
 record evidence-intake-project.assembly.sweep-remaining-surfaces/1 : work {
     title "Render the original inside the sweep, and ask for a missing field where it is needed"
-    state proposed
+    state completed
     scope [ path "src/gui/mod.rs", path "src/gui/winsafe.rs", path "tests/enrichment.rs" ]
     intent """
         The two parts of the enrichment sweep that are named rather than shown. First, draw the original beside the grid instead of describing it: the rendered page with the region box, the waveform with the interval, the frame strip around the selected segment. The preview descriptor already carries the retained paths; what is missing is the painting, and the crate forbids unsafe, so a GDI path through raw buffers is not available and the drawing has to go through what WinSafe exposes safely. Until then the panel names the locator, the page or interval, and whether the file still matches its intake hash, and hands the file to the system viewer. Second, plan section 5.7: when a passage is attached to a proposition in the packet workspace, ask for the field that packet needs in a three-line prompt using the same single-key grammar, so the long tail is classified where somebody actually needs it rather than swept in full. This waits on the packet workspace being built as a surface.
@@ -302,6 +323,9 @@ record evidence-intake-project.assembly.sweep-remaining-surfaces/1 : work {
     note """
         Split out of assembly.enrichment-workspace on 2026-08-24, which shipped everything else in its intent.
         """
+    trace [
+        "Reconciliation found embedded PDF/audio/video context beside the sweep and just-in-time missing-field prompts implemented in the liminal migration; daily workflow tests pass."
+    ]
     depends_on [
         @evidence-intake-project.assembly.enrichment-workspace,
         @evidence-intake-project.assembly.proposition-packets
@@ -1123,7 +1147,7 @@ record evidence-intake-project.inference.tensorrt-broker/1 : work {
 
 record evidence-intake-project.inference.windows-package/1 : work {
     title "Package and probe the Windows NVIDIA runtime"
-    state proposed
+    state completed
     intent """
         Package the broker, workers, model manifests and doctor probes for the Windows NVIDIA deployment, with per-user engine caching and no Python inference runtime.
         """
@@ -1178,7 +1202,8 @@ record evidence-intake-project.inference.windows-package/1 : work {
         "Release inspection found MPC-HC documented as installer content but staged only on explicit request; the installer script lacked the pass-through, silently omitting it.",
         "Git Bash puts MSYS tar ahead of Windows tar; GNU tar reads D:\\ in an archive path as a remote host, so zip extraction must use PowerShell instead.",
         "For v0.4.0 the offline CPU installer smoke-installed and uninstalled cleanly at 763 MB; it carries MPC-HC plus speech, visual, speaker-turn weights, while acoustic/VLM caches were absent.",
-        "The 0.4.1 installers were built from the existing runtime and packaging changes; committing those inputs makes the release source reproducible from the repository."
+        "The 0.4.1 installers were built from the existing runtime and packaging changes; committing those inputs makes the release source reproducible from the repository.",
+        "Reconciliation found Windows packaging, checksum-pinned model manifests, installer doctor probes, per-user runtime caching, and no Python inference runtime implemented."
     ]
     after [ @evidence-intake-project.inference.model-migrations ]
     part_of [ @evidence-intake-project.inference.universal-tensorrt-integration ]
@@ -1519,11 +1544,14 @@ record evidence-intake-project.office.entry-forms/2 : work {
 
 record evidence-intake-project.office.liminal-analysis-and-sweep/1 : work {
     title "Interactive Case Analysis, Printable Brief/Export, and embedded-viewer Enrichment Sweep"
-    state proposed
+    state completed
     scope [ path "src/gui/liminal/analysis.rs", path "src/gui/liminal/sweep.rs" ]
     intent """
         Complete the daily-driver migration with structured clickable Case Analysis views (Standing & Gaps, Competing Timelines, Charges & Proposition Packets, Privileged Issues), Brief & Printable HTML/JSON Export, and the keyboard-driven Enrichment Sweep rendered beside the live embedded exprim PDF page.
         """
+    trace [
+        "Reconciliation found interactive analysis tabs, printable HTML/JSON export, and enrichment sweep beside live embedded viewers implemented; daily workflow tests pass."
+    ]
     depends_on [ @evidence-intake-project.office.liminal-matter-and-viewers/1 ]
     part_of [ @evidence-intake-project.office.daily-driver-desktop/1 ]
     author "dk"
@@ -1531,7 +1559,7 @@ record evidence-intake-project.office.liminal-analysis-and-sweep/1 : work {
 
 record evidence-intake-project.office.liminal-court-and-search/1 : work {
     title "liminalkit desktop shell, actionable Today/Court screen, and Ctrl+K office/conflict palette"
-    state proposed
+    state completed
     scope [
         path "src/bin/evidence_desktop.rs",
         path "src/gui/liminal/command_palette.rs",
@@ -1547,7 +1575,8 @@ record evidence-intake-project.office.liminal-court-and-search/1 : work {
         "The scroll-module push contains typography, but corner hit-testing was still only in the upstream working tree when inspected.",
         "Use the theme-derived body text role for display labels, preserving their colors and alignment and leaving button and input code on the existing control path.",
         "The published resize commit enables Windows client-band corner dragging through the existing host, so Gideon can opt in without changing presenters.",
-        "Rodio renamed its device sink and player APIs. SHA-256 callers now encode the digest bytes directly and continue streaming large files."
+        "Rodio renamed its device sink and player APIs. SHA-256 callers now encode the digest bytes directly and continue streaming large files.",
+        "Reconciliation found evidence-desktop, actionable Today/Court outcome flow, drag-drop and rfd intake, and Ctrl+K office/conflict palette implemented; daily workflow tests pass."
     ]
     depends_on [ @evidence-intake-project.office.desktop-app-layer/1 ]
     part_of [ @evidence-intake-project.office.daily-driver-desktop/1 ]
@@ -1556,7 +1585,7 @@ record evidence-intake-project.office.liminal-court-and-search/1 : work {
 
 record evidence-intake-project.office.liminal-matter-and-viewers/1 : work {
     title "Unified Client & Matter workspace with embedded exprim PDF viewer and rodio audio player"
-    state proposed
+    state completed
     scope [
         path "src/gui/liminal/audio_player.rs",
         path "src/gui/liminal/matter.rs",
@@ -1565,6 +1594,9 @@ record evidence-intake-project.office.liminal-matter-and-viewers/1 : work {
     intent """
         Build the unified Client & Matter screen (File & Notes tab with unified chronological notes and append-only revisions; Discovery & Viewer tab with drop-folder intake, arrival summary cards, searchable passages, embedded pure-CPU exprim PDF viewer with locator highlight boxes, embedded rodio/Symphonia audio player with exact millisecond seeking, video still strips, and 1-click contextual Verify/Review/Link actions).
         """
+    trace [
+        "Reconciliation found the unified matter workspace, append-only notes, drop intake, exprim PDF highlights, rodio seeking, and contextual review actions implemented; daily workflow tests pass."
+    ]
     depends_on [ @evidence-intake-project.office.liminal-court-and-search/1 ]
     part_of [ @evidence-intake-project.office.daily-driver-desktop/1 ]
     author "dk"

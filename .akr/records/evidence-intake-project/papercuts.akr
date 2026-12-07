@@ -70,11 +70,26 @@ record evidence-intake-project.papercut.a-recursive-api-scan-used-the-common-uni
 
 record evidence-intake-project.papercut.adding-the-evidence-gui-binary-made-the-readme/1 : papercut {
     title "Adding the evidence-gui binary made the README's existing 'cargo run --…"
+    state superseded
+    statement """
+        Adding the evidence-gui binary made the README's existing 'cargo run -- ...' commands ambiguous; the smoke-test seed failed until the package declared evidence as default-run.
+        """
+    observed_at git:a346f4cfdef94e0f0874cb937583c0e064468c0b
+    author "codex"
+    created_at 2026-08-09
+}
+
+record evidence-intake-project.papercut.adding-the-evidence-gui-binary-made-the-readme/2 : papercut {
+    title "Adding the evidence-gui binary made the README's existing 'cargo run --…"
     state verified
     statement """
         Adding the evidence-gui binary made the README's existing 'cargo run -- ...' commands ambiguous; the smoke-test seed failed until the package declared evidence as default-run.
         """
     observed_at git:a346f4cfdef94e0f0874cb937583c0e064468c0b
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.adding-the-evidence-gui-binary-made-the-readme/1
+    ]
     author "codex"
     created_at 2026-08-09
 }
@@ -105,7 +120,7 @@ record evidence-intake-project.papercut.after-knowledge-source-add-succeeded-the
 
 record evidence-intake-project.papercut.akr-check-strict-already-reports-18-pre/1 : papercut {
     title "akr check --strict already reports 18 pre-existing diagnostics…"
-    state verified
+    state superseded
     statement """
         akr check --strict already reports 18 pre-existing diagnostics (AKR-R022 evidence predating milestone content changes, AKR-E011, G004/G024), so ledger work on the Phonon-2 decision had to run --lenient; the fixes belong to the milestone owners, not to this change.
         """
@@ -114,7 +129,32 @@ record evidence-intake-project.papercut.akr-check-strict-already-reports-18-pre/
     created_at 2026-10-22
 }
 
+record evidence-intake-project.papercut.akr-check-strict-already-reports-18-pre/2 : papercut {
+    title "akr check --strict already reports 18 pre-existing diagnostics…"
+    state verified
+    statement """
+        akr check --strict already reports 18 pre-existing diagnostics (AKR-R022 evidence predating milestone content changes, AKR-E011, G004/G024), so ledger work on the Phonon-2 decision had to run --lenient; the fixes belong to the milestone owners, not to this change.
+        """
+    observed_at git:1b10efb1d09a487bb6149cb6659ef8ddba77b52b
+    closed_at 2026-12-06
+    supersedes [ @evidence-intake-project.papercut.akr-check-strict-already-reports-18-pre/1 ]
+    author "claude"
+    created_at 2026-10-22
+}
+
 record evidence-intake-project.papercut.akr-g024-flags-evidence-commands-like-cargo/1 : papercut {
+    title "AKR-G024 flags evidence commands like 'cargo test --test office_bridge'…"
+    state superseded
+    statement """
+        AKR-G024 flags evidence commands like 'cargo test --test office_bridge' as naming nothing in tracked source although tests/office_bridge.rs exists and ran (9 passed): the heuristic appears to search file contents for the token, not file names, so every --test <file> gate reads as a dead filter under --strict. Same false positive on four older video evidence records.
+        """
+    observed_at git:c6841418c05d01c28fdc555fa465e2926584d7ef
+    about "akr"
+    author "claude"
+    created_at 2026-10-22
+}
+
+record evidence-intake-project.papercut.akr-g024-flags-evidence-commands-like-cargo/2 : papercut {
     title "AKR-G024 flags evidence commands like 'cargo test --test office_bridge'…"
     state verified
     statement """
@@ -122,6 +162,10 @@ record evidence-intake-project.papercut.akr-g024-flags-evidence-commands-like-ca
         """
     observed_at git:c6841418c05d01c28fdc555fa465e2926584d7ef
     about "akr"
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.akr-g024-flags-evidence-commands-like-cargo/1
+    ]
     author "claude"
     created_at 2026-10-22
 }
@@ -139,7 +183,7 @@ record evidence-intake-project.papercut.akr-mcp-timed-out-after-65s-on-the-first
 
 record evidence-intake-project.papercut.akr-propose-from-help-says-a-file-holding-the/1 : papercut {
     title "'akr propose --from' help says a file holding the record body but does…"
-    state verified
+    state superseded
     statement """
         'akr propose --from' help says a file holding the record body but does not show the required parseable wrapper; passing plain prose failed with AKR-C031 instead of identifying the expected body grammar.
         """
@@ -148,9 +192,24 @@ record evidence-intake-project.papercut.akr-propose-from-help-says-a-file-holdin
     created_at 2026-08-09
 }
 
+record evidence-intake-project.papercut.akr-propose-from-help-says-a-file-holding-the/2 : papercut {
+    title "'akr propose --from' help says a file holding the record body but does…"
+    state verified
+    statement """
+        'akr propose --from' help says a file holding the record body but does not show the required parseable wrapper; passing plain prose failed with AKR-C031 instead of identifying the expected body grammar.
+        """
+    observed_at git:a346f4cfdef94e0f0874cb937583c0e064468c0b
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.akr-propose-from-help-says-a-file-holding-the/1
+    ]
+    author "codex"
+    created_at 2026-08-09
+}
+
 record evidence-intake-project.papercut.akr-propose-from-rejected-a-decision-s-multi/1 : papercut {
     title "akr propose --from rejected a decision's multi-path scope: scope { path…"
-    state verified
+    state superseded
     statement """
         akr propose --from rejected a decision's multi-path scope: scope { path ... } is not a block, repeating path is a duplicate slot, and only scope all parsed. The keyframe-finder decision is therefore scoped all rather than the adapter/store/views/ingest/migrations/search globs.
         """
@@ -159,13 +218,43 @@ record evidence-intake-project.papercut.akr-propose-from-rejected-a-decision-s-m
     created_at 2026-08-19
 }
 
+record evidence-intake-project.papercut.akr-propose-from-rejected-a-decision-s-multi/2 : papercut {
+    title "akr propose --from rejected a decision's multi-path scope: scope { path…"
+    state verified
+    statement """
+        akr propose --from rejected a decision's multi-path scope: scope { path ... } is not a block, repeating path is a duplicate slot, and only scope all parsed. The keyframe-finder decision is therefore scoped all rather than the adapter/store/views/ingest/migrations/search globs.
+        """
+    observed_at git:d8d36305c5ca25e9839d6551538a1f39b24c0193
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.akr-propose-from-rejected-a-decision-s-multi/1
+    ]
+    author "grok"
+    created_at 2026-08-19
+}
+
 record evidence-intake-project.papercut.capturing-the-winsafe-gui-for-evidence-took/1 : papercut {
+    title "Capturing the WinSafe GUI for evidence took three tries: PowerShell is…"
+    state superseded
+    statement """
+        Capturing the WinSafe GUI for evidence took three tries: PowerShell is DPI-unaware by default, so GetWindowRect and PrintWindow returned a downscaled, cropped view of a 150%-DPI window and the lower half of the layout appeared to be missing controls that were actually there. SetProcessDpiAwarenessContext(-4) at the top of the capture script fixes it. Also, GetWindowText across a process boundary returns empty for Edit controls, so a screenshot is the only way to read what the detail pane says. Worth a small scripts/screenshot.ps1 so the next GUI session does not rediscover both.
+        """
+    observed_at git:15f84a997f9c9c108341d58335ed1f04853861f2
+    author "claude"
+    created_at 2026-08-30
+}
+
+record evidence-intake-project.papercut.capturing-the-winsafe-gui-for-evidence-took/2 : papercut {
     title "Capturing the WinSafe GUI for evidence took three tries: PowerShell is…"
     state verified
     statement """
         Capturing the WinSafe GUI for evidence took three tries: PowerShell is DPI-unaware by default, so GetWindowRect and PrintWindow returned a downscaled, cropped view of a 150%-DPI window and the lower half of the layout appeared to be missing controls that were actually there. SetProcessDpiAwarenessContext(-4) at the top of the capture script fixes it. Also, GetWindowText across a process boundary returns empty for Edit controls, so a screenshot is the only way to read what the detail pane says. Worth a small scripts/screenshot.ps1 so the next GUI session does not rediscover both.
         """
     observed_at git:15f84a997f9c9c108341d58335ed1f04853861f2
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.capturing-the-winsafe-gui-for-evidence-took/1
+    ]
     author "claude"
     created_at 2026-08-30
 }
@@ -195,11 +284,26 @@ record evidence-intake-project.papercut.correcting-an-invalid-scratch-backed-evi
 
 record evidence-intake-project.papercut.driving-the-winsafe-gui-for-verification-via/1 : papercut {
     title "Driving the WinSafe GUI for verification via PowerShell SendKeys…"
+    state superseded
+    statement """
+        Driving the WinSafe GUI for verification via PowerShell SendKeys misfired: SetForegroundWindow from a background process is ignored by the Windows foreground lock, so keystrokes went to whatever app the user had focused. Any future GUI-driving script must verify GetForegroundWindow equals the target window before EVERY key send and abort otherwise; better, verify through headless Workspace tests and leave live-GUI passes to a human.
+        """
+    observed_at git:15f84a997f9c9c108341d58335ed1f04853861f2
+    author "claude"
+    created_at 2026-08-30
+}
+
+record evidence-intake-project.papercut.driving-the-winsafe-gui-for-verification-via/2 : papercut {
+    title "Driving the WinSafe GUI for verification via PowerShell SendKeys…"
     state verified
     statement """
         Driving the WinSafe GUI for verification via PowerShell SendKeys misfired: SetForegroundWindow from a background process is ignored by the Windows foreground lock, so keystrokes went to whatever app the user had focused. Any future GUI-driving script must verify GetForegroundWindow equals the target window before EVERY key send and abort otherwise; better, verify through headless Workspace tests and leave live-GUI passes to a human.
         """
     observed_at git:15f84a997f9c9c108341d58335ed1f04853861f2
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.driving-the-winsafe-gui-for-verification-via/1
+    ]
     author "claude"
     created_at 2026-08-30
 }
@@ -229,12 +333,28 @@ record evidence-intake-project.papercut.git-filter-repo-to-drop-damion-1-2-jpg-r
 
 record evidence-intake-project.papercut.i-passed-scope-terms-as-path-src-gui-winsafe-rs/1 : papercut {
     title "I passed scope terms as \"path src/gui/winsafe.rs\" to knowledge.propose,…"
+    state superseded
+    statement """
+        I passed scope terms as "path src/gui/winsafe.rs" to knowledge.propose, copying the `path "..."` form the generated views render, and it was accepted silently — producing scope `path "path src/gui/winsafe.rs"`, a glob that can never match a file, so the records would never have gone stale when winsafe.rs changed. Nothing validates that a scope glob is well-formed or warns that it currently matches zero paths. A warning when a path term matches nothing in the worktree would have caught this at propose time instead of three records later.
+        """
+    observed_at git:f807e4656fc87aeaa071e01145cf3ebae831b03c
+    about "akr"
+    author "claude"
+    created_at 2026-08-10
+}
+
+record evidence-intake-project.papercut.i-passed-scope-terms-as-path-src-gui-winsafe-rs/2 : papercut {
+    title "I passed scope terms as \"path src/gui/winsafe.rs\" to knowledge.propose,…"
     state verified
     statement """
         I passed scope terms as "path src/gui/winsafe.rs" to knowledge.propose, copying the `path "..."` form the generated views render, and it was accepted silently — producing scope `path "path src/gui/winsafe.rs"`, a glob that can never match a file, so the records would never have gone stale when winsafe.rs changed. Nothing validates that a scope glob is well-formed or warns that it currently matches zero paths. A warning when a path term matches nothing in the worktree would have caught this at propose time instead of three records later.
         """
     observed_at git:f807e4656fc87aeaa071e01145cf3ebae831b03c
     about "akr"
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.i-passed-scope-terms-as-path-src-gui-winsafe-rs/1
+    ]
     author "claude"
     created_at 2026-08-10
 }
@@ -252,12 +372,26 @@ record evidence-intake-project.papercut.invoking-build-windows-installer-ps1-thr
 
 record evidence-intake-project.papercut.knowledge-explain-crashed-with-akr-x099/1 : papercut {
     title "knowledge.explain crashed with AKR-X099 (internal) for both `decision`…"
+    state superseded
+    statement """
+        knowledge.explain crashed with AKR-X099 (internal) for both `decision` and `constraint` after knowledge.propose rejected my slots with AKR-T002. The propose error names the bad slot but not the valid ones, and explain -- the documented way to find them -- is exactly what fails, so I had to read .akr/records/*.akr by hand to learn that a decision uses `decision` plus `claim` blocks and has no `rationale` or `note` slot. Suggest AKR-T002 list the kind's valid slots inline.
+        """
+    observed_at git:a346f4cfdef94e0f0874cb937583c0e064468c0b
+    about "akr"
+    author "claude"
+    created_at 2026-08-10
+}
+
+record evidence-intake-project.papercut.knowledge-explain-crashed-with-akr-x099/2 : papercut {
+    title "knowledge.explain crashed with AKR-X099 (internal) for both `decision`…"
     state verified
     statement """
         knowledge.explain crashed with AKR-X099 (internal) for both `decision` and `constraint` after knowledge.propose rejected my slots with AKR-T002. The propose error names the bad slot but not the valid ones, and explain -- the documented way to find them -- is exactly what fails, so I had to read .akr/records/*.akr by hand to learn that a decision uses `decision` plus `claim` blocks and has no `rationale` or `note` slot. Suggest AKR-T002 list the kind's valid slots inline.
         """
     observed_at git:a346f4cfdef94e0f0874cb937583c0e064468c0b
     about "akr"
+    closed_at 2026-12-06
+    supersedes [ @evidence-intake-project.papercut.knowledge-explain-crashed-with-akr-x099/1 ]
     author "claude"
     created_at 2026-08-10
 }
@@ -300,11 +434,26 @@ record evidence-intake-project.papercut.knowledge-validate-returned-an-unexpecte
 
 record evidence-intake-project.papercut.packaging-with-acousticruntime-captionruntime/1 : papercut {
     title "Packaging with -AcousticRuntime/-CaptionRuntime download silently…"
+    state superseded
+    statement """
+        Packaging with -AcousticRuntime/-CaptionRuntime download silently bundled the weights (and the VLM pack was skipped entirely) unless hand-written lock files and a hand-provisioned .sdk cache already existed; fixed by adding pinned resolvers that fetch into .sdk and write the locks from the staged bytes, like speech/visual/diarization.
+        """
+    observed_at git:a75ac8624c0599747961bb2aa5e7ae9060e0d377
+    author "antigravity"
+    created_at 2026-12-05
+}
+
+record evidence-intake-project.papercut.packaging-with-acousticruntime-captionruntime/2 : papercut {
+    title "Packaging with -AcousticRuntime/-CaptionRuntime download silently…"
     state verified
     statement """
         Packaging with -AcousticRuntime/-CaptionRuntime download silently bundled the weights (and the VLM pack was skipped entirely) unless hand-written lock files and a hand-provisioned .sdk cache already existed; fixed by adding pinned resolvers that fetch into .sdk and write the locks from the staged bytes, like speech/visual/diarization.
         """
     observed_at git:a75ac8624c0599747961bb2aa5e7ae9060e0d377
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.packaging-with-acousticruntime-captionruntime/1
+    ]
     author "antigravity"
     created_at 2026-12-05
 }
@@ -323,11 +472,26 @@ record evidence-intake-project.papercut.proposing-records-with-line-based-citati
 
 record evidence-intake-project.papercut.python-image-inspection-was-unavailable-because/1 : papercut {
     title "Python image inspection was unavailable because Pillow is not…"
+    state superseded
+    statement """
+        Python image inspection was unavailable because Pillow is not installed; used other image tooling for the icon conversion.
+        """
+    observed_at git:c4f76444f2ae279c3438a5c091efdaf54cf277f0
+    author "codex"
+    created_at 2026-12-04
+}
+
+record evidence-intake-project.papercut.python-image-inspection-was-unavailable-because/2 : papercut {
+    title "Python image inspection was unavailable because Pillow is not…"
     state verified
     statement """
         Python image inspection was unavailable because Pillow is not installed; used other image tooling for the icon conversion.
         """
     observed_at git:c4f76444f2ae279c3438a5c091efdaf54cf277f0
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.python-image-inspection-was-unavailable-because/1
+    ]
     author "codex"
     created_at 2026-12-04
 }
@@ -346,11 +510,26 @@ record evidence-intake-project.papercut.ran-knowledge-context-goal-on-a-project-
 
 record evidence-intake-project.papercut.rebuilding-target-release-binaries-does-not/1 : papercut {
     title "Rebuilding target/release binaries does not update…"
+    state superseded
+    statement """
+        Rebuilding target/release binaries does not update gideon-installer.exe; running the stale installer rewrote package-manifest.json and shortcuts while extracting old 0.2.0 binaries. Use scripts/install_dev.ps1 for local full installs.
+        """
+    observed_at git:a73f185f4ea23032fd5283bb45f48e0cd5873100
+    author "antigravity"
+    created_at 2026-12-01
+}
+
+record evidence-intake-project.papercut.rebuilding-target-release-binaries-does-not/2 : papercut {
+    title "Rebuilding target/release binaries does not update…"
     state verified
     statement """
         Rebuilding target/release binaries does not update gideon-installer.exe; running the stale installer rewrote package-manifest.json and shortcuts while extracting old 0.2.0 binaries. Use scripts/install_dev.ps1 for local full installs.
         """
     observed_at git:a73f185f4ea23032fd5283bb45f48e0cd5873100
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.rebuilding-target-release-binaries-does-not/1
+    ]
     author "antigravity"
     created_at 2026-12-01
 }
@@ -414,7 +593,7 @@ record evidence-intake-project.papercut.the-advertised-codegraph-instructions-na
 
 record evidence-intake-project.papercut.the-agents-protocol-names-commands-as-knowledge/1 : papercut {
     title "The AGENTS protocol names commands as knowledge.context, but this…"
-    state verified
+    state superseded
     statement """
         The AGENTS protocol names commands as knowledge.context, but this PowerShell environment only exposes the akr executable; the first required context call failed until translated to 'akr context'.
         """
@@ -423,13 +602,43 @@ record evidence-intake-project.papercut.the-agents-protocol-names-commands-as-kn
     created_at 2026-08-09
 }
 
+record evidence-intake-project.papercut.the-agents-protocol-names-commands-as-knowledge/2 : papercut {
+    title "The AGENTS protocol names commands as knowledge.context, but this…"
+    state verified
+    statement """
+        The AGENTS protocol names commands as knowledge.context, but this PowerShell environment only exposes the akr executable; the first required context call failed until translated to 'akr context'.
+        """
+    observed_at git:a346f4cfdef94e0f0874cb937583c0e064468c0b
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.the-agents-protocol-names-commands-as-knowledge/1
+    ]
+    author "codex"
+    created_at 2026-08-09
+}
+
 record evidence-intake-project.papercut.the-curated-vehicle-stop-fixture-s-body-camera/1 : papercut {
+    title "The curated vehicle-stop fixture's body-camera, reports and CAD source…"
+    state superseded
+    statement """
+        The curated vehicle-stop fixture's body-camera, reports and CAD source rows still relied on the schema defaults `source_kind=other` and `temporal_relation=unknown`, so the new collation view faithfully surfaced a body-camera as `other`. The fixture now supplies the same source classification fields real adapters already provide.
+        """
+    observed_at git:0a17a5d442e4980045b2c220208df090f77a937f
+    author "codex"
+    created_at 2026-08-20
+}
+
+record evidence-intake-project.papercut.the-curated-vehicle-stop-fixture-s-body-camera/2 : papercut {
     title "The curated vehicle-stop fixture's body-camera, reports and CAD source…"
     state verified
     statement """
         The curated vehicle-stop fixture's body-camera, reports and CAD source rows still relied on the schema defaults `source_kind=other` and `temporal_relation=unknown`, so the new collation view faithfully surfaced a body-camera as `other`. The fixture now supplies the same source classification fields real adapters already provide.
         """
     observed_at git:0a17a5d442e4980045b2c220208df090f77a937f
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.the-curated-vehicle-stop-fixture-s-body-camera/1
+    ]
     author "codex"
     created_at 2026-08-20
 }
@@ -448,11 +657,26 @@ record evidence-intake-project.papercut.the-dependency-check-failed-while-sccach
 
 record evidence-intake-project.papercut.the-evidence-video-package-test-suite-cannot/1 : papercut {
     title "The evidence-video package test suite cannot run…"
+    state superseded
+    statement """
+        The evidence-video package test suite cannot run live_embedding_cli_contract in the current interpreter because torch is absent; this is the legacy Python backend being replaced, while all other audio/video tests passed.
+        """
+    observed_at git:ea1c4c898764e8060ca697df5e19cb552d340843
+    author "codex"
+    created_at 2026-08-21
+}
+
+record evidence-intake-project.papercut.the-evidence-video-package-test-suite-cannot/2 : papercut {
+    title "The evidence-video package test suite cannot run…"
     state verified
     statement """
         The evidence-video package test suite cannot run live_embedding_cli_contract in the current interpreter because torch is absent; this is the legacy Python backend being replaced, while all other audio/video tests passed.
         """
     observed_at git:ea1c4c898764e8060ca697df5e19cb552d340843
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.the-evidence-video-package-test-suite-cannot/1
+    ]
     author "codex"
     created_at 2026-08-21
 }
@@ -471,7 +695,7 @@ record evidence-intake-project.papercut.the-first-desktop-context-request-return
 
 record evidence-intake-project.papercut.the-first-gui-smoke-screenshot-used/1 : papercut {
     title "The first GUI smoke screenshot used CopyFromScreen on the WinSafe…"
-    state verified
+    state superseded
     statement """
         The first GUI smoke screenshot used CopyFromScreen on the WinSafe window bounds, but another terminal occluded those bounds and the saved image showed the covering window; foreground the target or use PrintWindow for reliable native UI capture.
         """
@@ -480,9 +704,22 @@ record evidence-intake-project.papercut.the-first-gui-smoke-screenshot-used/1 : 
     created_at 2026-08-09
 }
 
+record evidence-intake-project.papercut.the-first-gui-smoke-screenshot-used/2 : papercut {
+    title "The first GUI smoke screenshot used CopyFromScreen on the WinSafe…"
+    state verified
+    statement """
+        The first GUI smoke screenshot used CopyFromScreen on the WinSafe window bounds, but another terminal occluded those bounds and the saved image showed the covering window; foreground the target or use PrintWindow for reliable native UI capture.
+        """
+    observed_at git:a346f4cfdef94e0f0874cb937583c0e064468c0b
+    closed_at 2026-12-06
+    supersedes [ @evidence-intake-project.papercut.the-first-gui-smoke-screenshot-used/1 ]
+    author "codex"
+    created_at 2026-08-09
+}
+
 record evidence-intake-project.papercut.the-first-strict-clippy-pass-on-the-new-broker/1 : papercut {
     title "The first strict Clippy pass on the new broker found…"
-    state verified
+    state superseded
     statement """
         The first strict Clippy pass on the new broker found documentation-markdown, exhaustive Debug, needless ownership and let-else style violations; the implementation needed a mechanical lint cleanup before the gate.
         """
@@ -491,9 +728,24 @@ record evidence-intake-project.papercut.the-first-strict-clippy-pass-on-the-new-
     created_at 2026-08-21
 }
 
+record evidence-intake-project.papercut.the-first-strict-clippy-pass-on-the-new-broker/2 : papercut {
+    title "The first strict Clippy pass on the new broker found…"
+    state verified
+    statement """
+        The first strict Clippy pass on the new broker found documentation-markdown, exhaustive Debug, needless ownership and let-else style violations; the implementation needed a mechanical lint cleanup before the gate.
+        """
+    observed_at git:ea1c4c898764e8060ca697df5e19cb552d340843
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.the-first-strict-clippy-pass-on-the-new-broker/1
+    ]
+    author "codex"
+    created_at 2026-08-21
+}
+
 record evidence-intake-project.papercut.the-first-supervised-worker-integration-test/1 : papercut {
     title "The first supervised-worker integration test failed without printing…"
-    state verified
+    state superseded
     statement """
         The first supervised-worker integration test failed without printing the broker response, and its fixture also tripped cast_precision_loss; the assertion needed diagnostic output and a fixed test vector before the protocol failure could be localized.
         """
@@ -502,9 +754,24 @@ record evidence-intake-project.papercut.the-first-supervised-worker-integration-
     created_at 2026-08-21
 }
 
+record evidence-intake-project.papercut.the-first-supervised-worker-integration-test/2 : papercut {
+    title "The first supervised-worker integration test failed without printing…"
+    state verified
+    statement """
+        The first supervised-worker integration test failed without printing the broker response, and its fixture also tripped cast_precision_loss; the assertion needed diagnostic output and a fixed test vector before the protocol failure could be localized.
+        """
+    observed_at git:ea1c4c898764e8060ca697df5e19cb552d340843
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.the-first-supervised-worker-integration-test/1
+    ]
+    author "codex"
+    created_at 2026-08-21
+}
+
 record evidence-intake-project.papercut.the-interprocess-local-socket-stream-exposes/1 : papercut {
     title "The interprocess local-socket stream exposes try_clone through a…"
-    state verified
+    state superseded
     statement """
         The interprocess local-socket stream exposes try_clone through a non-prelude TryClone trait, so the first broker compile failed until the explicit import was added.
         """
@@ -513,7 +780,34 @@ record evidence-intake-project.papercut.the-interprocess-local-socket-stream-exp
     created_at 2026-08-21
 }
 
+record evidence-intake-project.papercut.the-interprocess-local-socket-stream-exposes/2 : papercut {
+    title "The interprocess local-socket stream exposes try_clone through a…"
+    state verified
+    statement """
+        The interprocess local-socket stream exposes try_clone through a non-prelude TryClone trait, so the first broker compile failed until the explicit import was added.
+        """
+    observed_at git:ea1c4c898764e8060ca697df5e19cb552d340843
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.the-interprocess-local-socket-stream-exposes/1
+    ]
+    author "codex"
+    created_at 2026-08-21
+}
+
 record evidence-intake-project.papercut.the-lean-linux-turboocr-tensorrt-build-found/1 : papercut {
+    title "The lean Linux TurboOCR TensorRT build found CUDA 13.3 libraries but…"
+    state superseded
+    statement """
+        The lean Linux TurboOCR TensorRT build found CUDA 13.3 libraries but CMake could not identify a CUDA compiler or default architecture; the native probe build needed an explicit compiler/toolkit diagnosis.
+        """
+    observed_at git:ea1c4c898764e8060ca697df5e19cb552d340843
+    about "TurboOCR build"
+    author "codex"
+    created_at 2026-08-21
+}
+
+record evidence-intake-project.papercut.the-lean-linux-turboocr-tensorrt-build-found/2 : papercut {
     title "The lean Linux TurboOCR TensorRT build found CUDA 13.3 libraries but…"
     state verified
     statement """
@@ -521,6 +815,10 @@ record evidence-intake-project.papercut.the-lean-linux-turboocr-tensorrt-build-f
         """
     observed_at git:ea1c4c898764e8060ca697df5e19cb552d340843
     about "TurboOCR build"
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.the-lean-linux-turboocr-tensorrt-build-found/1
+    ]
     author "codex"
     created_at 2026-08-21
 }
@@ -539,7 +837,7 @@ record evidence-intake-project.papercut.the-mcp-papercut-call-was-rejected-by-th
 
 record evidence-intake-project.papercut.the-nine-akr-r022-errors-on-collation-document/1 : papercut {
     title "The nine AKR-R022 errors on collation.document-integration-pass and…"
-    state verified
+    state superseded
     statement """
         The nine AKR-R022 errors on collation.document-integration-pass and office.court-office-foundation were not stale work: the history rewrite behind 1b10efb (remap AKR commit pins after dropping Damion from history) remapped every evidence observed_at to a commit older than the milestone's defining commit, so current evidence read as predating its record. Re-ran each acceptance check and recorded fresh evidence at HEAD.
         """
@@ -548,9 +846,24 @@ record evidence-intake-project.papercut.the-nine-akr-r022-errors-on-collation-do
     created_at 2026-10-22
 }
 
+record evidence-intake-project.papercut.the-nine-akr-r022-errors-on-collation-document/2 : papercut {
+    title "The nine AKR-R022 errors on collation.document-integration-pass and…"
+    state verified
+    statement """
+        The nine AKR-R022 errors on collation.document-integration-pass and office.court-office-foundation were not stale work: the history rewrite behind 1b10efb (remap AKR commit pins after dropping Damion from history) remapped every evidence observed_at to a commit older than the milestone's defining commit, so current evidence read as predating its record. Re-ran each acceptance check and recorded fresh evidence at HEAD.
+        """
+    observed_at git:79831cba7da47284b0ecbdaf4e795bb77b667285
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.the-nine-akr-r022-errors-on-collation-document/1
+    ]
+    author "claude"
+    created_at 2026-10-22
+}
+
 record evidence-intake-project.papercut.the-python-executable-on-path-resolved-to-an/1 : papercut {
     title "The Python executable on PATH resolved to an unusable WindowsApps…"
-    state verified
+    state superseded
     statement """
         The Python executable on PATH resolved to an unusable WindowsApps alias, and the Windows command-line limit blocked a full-file PowerShell command. Scoped patch hunks worked.
         """
@@ -560,9 +873,25 @@ record evidence-intake-project.papercut.the-python-executable-on-path-resolved-t
     created_at 2026-11-26
 }
 
+record evidence-intake-project.papercut.the-python-executable-on-path-resolved-to-an/2 : papercut {
+    title "The Python executable on PATH resolved to an unusable WindowsApps…"
+    state verified
+    statement """
+        The Python executable on PATH resolved to an unusable WindowsApps alias, and the Windows command-line limit blocked a full-file PowerShell command. Scoped patch hunks worked.
+        """
+    observed_at git:78ecf8dca03f57d84a8011fddffe1424f1c0ca59
+    about "Windows shell"
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.the-python-executable-on-path-resolved-to-an/1
+    ]
+    author "codex"
+    created_at 2026-11-26
+}
+
 record evidence-intake-project.papercut.the-readme-s-demo-view-commands-fail-against/1 : papercut {
     title "The README's demo `view` commands fail against the default empty…"
-    state verified
+    state superseded
     statement """
         The README's demo `view` commands fail against the default empty database unless the preceding seed step and database choice are carried forward, which made a collation smoke test initially look broken. The GUI acceptance command also needed `--features gui-winsafe`; default library tests do not exercise the feature-gated rail geometry or mnemonic checks.
         """
@@ -571,7 +900,34 @@ record evidence-intake-project.papercut.the-readme-s-demo-view-commands-fail-aga
     created_at 2026-08-20
 }
 
+record evidence-intake-project.papercut.the-readme-s-demo-view-commands-fail-against/2 : papercut {
+    title "The README's demo `view` commands fail against the default empty…"
+    state verified
+    statement """
+        The README's demo `view` commands fail against the default empty database unless the preceding seed step and database choice are carried forward, which made a collation smoke test initially look broken. The GUI acceptance command also needed `--features gui-winsafe`; default library tests do not exercise the feature-gated rail geometry or mnemonic checks.
+        """
+    observed_at git:0a17a5d442e4980045b2c220208df090f77a937f
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.the-readme-s-demo-view-commands-fail-against/1
+    ]
+    author "gpt-5.6-codex"
+    created_at 2026-08-20
+}
+
 record evidence-intake-project.papercut.this-local-repo-has-no-git-remote-a-push-of-the/1 : papercut {
+    title "This local repo has no git remote. A push of the README required a…"
+    state superseded
+    statement """
+        This local repo has no git remote. A push of the README required a separate clone of github.com/liminalism/EvidenceIntake so the private .akr tree was not sent. A named public remote, or a documented export recipe, would make that boundary obvious.
+        """
+    observed_at git:6cd9b2e4951e18410070550d995b42a2585ea632
+    about "git"
+    author "grok-4.6"
+    created_at 2026-09-12
+}
+
+record evidence-intake-project.papercut.this-local-repo-has-no-git-remote-a-push-of-the/2 : papercut {
     title "This local repo has no git remote. A push of the README required a…"
     state verified
     statement """
@@ -579,6 +935,10 @@ record evidence-intake-project.papercut.this-local-repo-has-no-git-remote-a-push
         """
     observed_at git:6cd9b2e4951e18410070550d995b42a2585ea632
     about "git"
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.this-local-repo-has-no-git-remote-a-push-of-the/1
+    ]
     author "grok-4.6"
     created_at 2026-09-12
 }
@@ -680,7 +1040,7 @@ record evidence-intake-project.papercut.while-starting-architecture-planning-kno
 
 record evidence-intake-project.papercut.windows-11-ships-an-old-c-windows-system32/1 : papercut {
     title "Windows 11 ships an old C:\\Windows\\System32\\onnxruntime.dll (v1.17.1)…"
-    state verified
+    state superseded
     statement """
         Windows 11 ships an old C:\Windows\System32\onnxruntime.dll (v1.17.1) that takes precedence over PATH, so sherpa-onnx-offline.exe failed with API version [28] mismatch until onnxruntime.dll was placed beside the executable in bin/ rather than runtime/.
         """
@@ -689,9 +1049,24 @@ record evidence-intake-project.papercut.windows-11-ships-an-old-c-windows-system
     created_at 2026-11-25
 }
 
+record evidence-intake-project.papercut.windows-11-ships-an-old-c-windows-system32/2 : papercut {
+    title "Windows 11 ships an old C:\\Windows\\System32\\onnxruntime.dll (v1.17.1)…"
+    state verified
+    statement """
+        Windows 11 ships an old C:\Windows\System32\onnxruntime.dll (v1.17.1) that takes precedence over PATH, so sherpa-onnx-offline.exe failed with API version [28] mismatch until onnxruntime.dll was placed beside the executable in bin/ rather than runtime/.
+        """
+    observed_at git:3f84c39d3ac500ec2732d87d78ccdd295cbf692c
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.windows-11-ships-an-old-c-windows-system32/1
+    ]
+    author "antigravity"
+    created_at 2026-11-25
+}
+
 record evidence-intake-project.papercut.windows-checkout-with-core-autocrlf-true-wrote/1 : papercut {
     title "Windows checkout with core.autocrlf=true wrote CRLF endings into…"
-    state verified
+    state superseded
     statement """
         Windows checkout with core.autocrlf=true wrote CRLF endings into .akr/*.akr, triggering 4,200+ AKR-P003 parse errors until *.akr text eol=lf was added to .gitattributes and formatted with akr fmt.
         """
@@ -700,13 +1075,41 @@ record evidence-intake-project.papercut.windows-checkout-with-core-autocrlf-true
     created_at 2026-12-01
 }
 
+record evidence-intake-project.papercut.windows-checkout-with-core-autocrlf-true-wrote/2 : papercut {
+    title "Windows checkout with core.autocrlf=true wrote CRLF endings into…"
+    state verified
+    statement """
+        Windows checkout with core.autocrlf=true wrote CRLF endings into .akr/*.akr, triggering 4,200+ AKR-P003 parse errors until *.akr text eol=lf was added to .gitattributes and formatted with akr fmt.
+        """
+    observed_at git:a73f185f4ea23032fd5283bb45f48e0cd5873100
+    closed_at 2026-12-06
+    supersedes [
+        @evidence-intake-project.papercut.windows-checkout-with-core-autocrlf-true-wrote/1
+    ]
+    author "antigravity"
+    created_at 2026-12-01
+}
+
 record evidence-intake-project.papercut.workspace-strict-clippy-surfaced-the-new/1 : papercut {
+    title "Workspace strict Clippy surfaced the new document crate's missing…"
+    state superseded
+    statement """
+        Workspace strict Clippy surfaced the new document crate's missing doc_markdown allowance, which the existing adapter crates already carry; the package lint table needed alignment.
+        """
+    observed_at git:ea1c4c898764e8060ca697df5e19cb552d340843
+    author "codex"
+    created_at 2026-08-21
+}
+
+record evidence-intake-project.papercut.workspace-strict-clippy-surfaced-the-new/2 : papercut {
     title "Workspace strict Clippy surfaced the new document crate's missing…"
     state verified
     statement """
         Workspace strict Clippy surfaced the new document crate's missing doc_markdown allowance, which the existing adapter crates already carry; the package lint table needed alignment.
         """
     observed_at git:ea1c4c898764e8060ca697df5e19cb552d340843
+    closed_at 2026-12-06
+    supersedes [ @evidence-intake-project.papercut.workspace-strict-clippy-surfaced-the-new/1 ]
     author "codex"
     created_at 2026-08-21
 }

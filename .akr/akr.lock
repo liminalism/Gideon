@@ -5,8 +5,7 @@ build {
     tool "akr 0.8.2"
     grammar "0.1"
     vocabulary "0.3"
-    commit git:6121cae6a64d2c9061aad1152429bee013605750
-    source_graph "sha256:a93a2c9ab6c19bbdca9a40f5ea43d6ac3f935b3dab51fce4be11582c6951285d"
+    source_graph "sha256:eb6190ff9aac6d5d4814c23a21fcd2b405341029cac0718fe28a53fdfa33046b"
 }
 
 source ".akr/project.akr" {
@@ -45,8 +44,8 @@ source ".akr/records/evidence-intake-project/observations.akr" {
 }
 
 source ".akr/records/evidence-intake-project/papercuts.akr" {
-    hash "sha256:fa069fdec92ca4cbc1281ed88aed87d0d35c0a9cd9f20d32027760fdd4e4e02c"
-    records 62
+    hash "sha256:cfe34f8341b3e446603e936e455103d25fb06ba56595a38ed96ec31090ff4e58"
+    records 89
 }
 
 source ".akr/records/evidence-intake-project/questions.akr" {
@@ -55,14 +54,14 @@ source ".akr/records/evidence-intake-project/questions.akr" {
 }
 
 source ".akr/records/evidence-intake-project/work.akr" {
-    hash "sha256:68ee880df2a9cdfd17aad1facea25943a797ff25d9697d3ac255b52d9a6a7bac"
+    hash "sha256:47d5ab7542572740cda1b5a40d6fe9c1462fdc0cf7b258130f24ada5516731cc"
     records 65
 }
 
 resolution @evidence-intake-project.assembly.candidate-rules/1 {
     slot depends_on
     to @evidence-intake-project.assembly.interpretation-schema/1
-    hash "sha256:47c0ba68cacc80db33236daaaace44c41e46bb123ab205edbd7457bc1fcfc56b"
+    hash "sha256:a84cdec5587d5b6bbfb4d3b75a1c3bf90704874d82735de7eca96a82f16c8f23"
 }
 
 resolution @evidence-intake-project.assembly.candidate-rules/1 {
@@ -92,7 +91,7 @@ resolution @evidence-intake-project.assembly.case-assembly/1 {
 resolution @evidence-intake-project.assembly.deterministic-digest/1 {
     slot depends_on
     to @evidence-intake-project.assembly.proposition-packets/1
-    hash "sha256:f53f539b00f250df6f4435ab96cb0551e5a52c69fdc9522fca8aa5137f77565a"
+    hash "sha256:b820169ba706c0be7571b0edeed747807fe147700cf1ae2864dc63348fe0e4bd"
 }
 
 resolution @evidence-intake-project.assembly.deterministic-digest/1 {
@@ -110,7 +109,7 @@ resolution @evidence-intake-project.assembly.deterministic-digest/1 {
 resolution @evidence-intake-project.assembly.edge-vocabulary-and-lineage/1 {
     slot depends_on
     to @evidence-intake-project.assembly.interpretation-schema/1
-    hash "sha256:47c0ba68cacc80db33236daaaace44c41e46bb123ab205edbd7457bc1fcfc56b"
+    hash "sha256:a84cdec5587d5b6bbfb4d3b75a1c3bf90704874d82735de7eca96a82f16c8f23"
 }
 
 resolution @evidence-intake-project.assembly.edge-vocabulary-and-lineage/1 {
@@ -134,7 +133,7 @@ resolution @evidence-intake-project.assembly.edge-vocabulary-and-lineage/1 {
 resolution @evidence-intake-project.assembly.enrichment-workspace/1 {
     slot depends_on
     to @evidence-intake-project.assembly.interpretation-schema/1
-    hash "sha256:47c0ba68cacc80db33236daaaace44c41e46bb123ab205edbd7457bc1fcfc56b"
+    hash "sha256:a84cdec5587d5b6bbfb4d3b75a1c3bf90704874d82735de7eca96a82f16c8f23"
 }
 
 resolution @evidence-intake-project.assembly.enrichment-workspace/1 {
@@ -158,7 +157,7 @@ resolution @evidence-intake-project.assembly.enrichment-workspace/1 {
 resolution @evidence-intake-project.assembly.interpretation-schema/1 {
     slot after
     to @evidence-intake-project.assembly.p0-honest-views/1
-    hash "sha256:3fd334519deef5c665fb2212fe9f1609092be3e3a326865ce3dd56d0cdd74c82"
+    hash "sha256:083f6ee995f5e50df91fb8a51e4672194f8c01be410945012a78f93d9dd028b4"
 }
 
 resolution @evidence-intake-project.assembly.interpretation-schema/1 {
@@ -194,13 +193,13 @@ resolution @evidence-intake-project.assembly.p0-honest-views/1 {
 resolution @evidence-intake-project.assembly.proposition-packets/1 {
     slot depends_on
     to @evidence-intake-project.assembly.edge-vocabulary-and-lineage/1
-    hash "sha256:67b28911ccbec4cca7e466baaa8b19b6452dc31fdd3a9ea4968a33d10a169843"
+    hash "sha256:1ff8fcbcb44ad8fa3c91582f89ea0ab175d9a9596ddd934a853f50022445b346"
 }
 
 resolution @evidence-intake-project.assembly.proposition-packets/1 {
     slot depends_on
     to @evidence-intake-project.assembly.interpretation-schema/1
-    hash "sha256:47c0ba68cacc80db33236daaaace44c41e46bb123ab205edbd7457bc1fcfc56b"
+    hash "sha256:a84cdec5587d5b6bbfb4d3b75a1c3bf90704874d82735de7eca96a82f16c8f23"
 }
 
 resolution @evidence-intake-project.assembly.proposition-packets/1 {
@@ -218,7 +217,7 @@ resolution @evidence-intake-project.assembly.proposition-packets/1 {
 resolution @evidence-intake-project.assembly.raw-file-fixtures/1 {
     slot after
     to @evidence-intake-project.assembly.p0-honest-views/1
-    hash "sha256:3fd334519deef5c665fb2212fe9f1609092be3e3a326865ce3dd56d0cdd74c82"
+    hash "sha256:083f6ee995f5e50df91fb8a51e4672194f8c01be410945012a78f93d9dd028b4"
 }
 
 resolution @evidence-intake-project.assembly.raw-file-fixtures/1 {
@@ -230,13 +229,13 @@ resolution @evidence-intake-project.assembly.raw-file-fixtures/1 {
 resolution @evidence-intake-project.assembly.sweep-remaining-surfaces/1 {
     slot depends_on
     to @evidence-intake-project.assembly.enrichment-workspace/1
-    hash "sha256:0afeafa60331827895b2db07c27ff881ff7466d9c9b6ca4e15a8650f69975388"
+    hash "sha256:06b1990c3137235b7c976f212b339fc0717974e9943bf9a9ced48236e643a70c"
 }
 
 resolution @evidence-intake-project.assembly.sweep-remaining-surfaces/1 {
     slot depends_on
     to @evidence-intake-project.assembly.proposition-packets/1
-    hash "sha256:f53f539b00f250df6f4435ab96cb0551e5a52c69fdc9522fca8aa5137f77565a"
+    hash "sha256:b820169ba706c0be7571b0edeed747807fe147700cf1ae2864dc63348fe0e4bd"
 }
 
 resolution @evidence-intake-project.assembly.sweep-remaining-surfaces/1 {
@@ -308,7 +307,7 @@ resolution @evidence-intake-project.decision.client-sheet-shape/1 {
 resolution @evidence-intake-project.decision.gideon-builds-turboocr-against-recorded-sdks/1 {
     slot derived_from
     to @evidence-intake-project.inference.windows-package/1
-    hash "sha256:4cbcca76a6065ca9d122c0d8933eb3a8d4af98636a8fdc04e2d887ddaef0a532"
+    hash "sha256:76f44c856cacdb0eb922e25f943ebe7cba000cdc83180fde4396e740305e2d18"
 }
 
 resolution @evidence-intake-project.inference.document-adapter/1 {
@@ -338,7 +337,7 @@ resolution @evidence-intake-project.inference.gui-intake-orchestration/3 {
 resolution @evidence-intake-project.inference.installer-fetches-tensorrt-runtime/1 {
     slot after
     to @evidence-intake-project.inference.windows-package/1
-    hash "sha256:4cbcca76a6065ca9d122c0d8933eb3a8d4af98636a8fdc04e2d887ddaef0a532"
+    hash "sha256:76f44c856cacdb0eb922e25f943ebe7cba000cdc83180fde4396e740305e2d18"
 }
 
 resolution @evidence-intake-project.inference.installer-fetches-tensorrt-runtime/1 {
@@ -767,9 +766,24 @@ resolution @evidence-intake-project.video.soundtrack-pts-offset-question/1 {
     hash "sha256:c500dcad142fd85864f1a697db9cd458bad1adde9a02f32c8af21ab6022ff134"
 }
 
+seal @evidence-intake-project.assembly.candidate-rules/1 {
+    state completed
+    hash "sha256:8828208e49bc9c2cbda8ad10c4e574b8f20fc8af8199e27568998639736329ec"
+}
+
+seal @evidence-intake-project.assembly.deterministic-digest/1 {
+    state completed
+    hash "sha256:85573970938e26fc2f65f50ce515ec76726537f4742dce5c13550b9636758a80"
+}
+
+seal @evidence-intake-project.assembly.edge-vocabulary-and-lineage/1 {
+    state completed
+    hash "sha256:1ff8fcbcb44ad8fa3c91582f89ea0ab175d9a9596ddd934a853f50022445b346"
+}
+
 seal @evidence-intake-project.assembly.enrichment-workspace/1 {
-    state active
-    hash "sha256:0afeafa60331827895b2db07c27ff881ff7466d9c9b6ca4e15a8650f69975388"
+    state completed
+    hash "sha256:06b1990c3137235b7c976f212b339fc0717974e9943bf9a9ced48236e643a70c"
 }
 
 seal @evidence-intake-project.assembly.gui-readable-presentation/1 {
@@ -780,6 +794,26 @@ seal @evidence-intake-project.assembly.gui-readable-presentation/1 {
 seal @evidence-intake-project.assembly.gui-readable-presentation-quality/1 {
     state verified
     hash "sha256:ea0c38a9d37a73a3ced43a8e86e32408f6c1cc4d606009968b4bfea7c6ef3185"
+}
+
+seal @evidence-intake-project.assembly.interpretation-schema/1 {
+    state completed
+    hash "sha256:a84cdec5587d5b6bbfb4d3b75a1c3bf90704874d82735de7eca96a82f16c8f23"
+}
+
+seal @evidence-intake-project.assembly.p0-honest-views/1 {
+    state completed
+    hash "sha256:083f6ee995f5e50df91fb8a51e4672194f8c01be410945012a78f93d9dd028b4"
+}
+
+seal @evidence-intake-project.assembly.proposition-packets/1 {
+    state completed
+    hash "sha256:b820169ba706c0be7571b0edeed747807fe147700cf1ae2864dc63348fe0e4bd"
+}
+
+seal @evidence-intake-project.assembly.sweep-remaining-surfaces/1 {
+    state completed
+    hash "sha256:42aac2e0ba873aff880fcc3ad85f28c3f16ed1d7f49052447536b6e1df55ae84"
 }
 
 seal @evidence-intake-project.assessment.mapping-boundary-follows-software-output/1 {
@@ -1507,6 +1541,11 @@ seal @evidence-intake-project.inference.universal-tensorrt-integration/1 {
     hash "sha256:eb413d9a200f242c30ddc3727d71ffc5eba961975b6875585f314bb53cdd4569"
 }
 
+seal @evidence-intake-project.inference.windows-package/1 {
+    state completed
+    hash "sha256:76f44c856cacdb0eb922e25f943ebe7cba000cdc83180fde4396e740305e2d18"
+}
+
 seal @evidence-intake-project.ingest.append-to-identical-source-question/1 {
     state open
     hash "sha256:3c5e640b9e4b6c0136440f82176c82926b32269947bf5b0aecd4549615b2ae58"
@@ -1587,6 +1626,21 @@ seal @evidence-intake-project.office.entry-forms/2 {
     hash "sha256:7fd50a7a127cb5fcd0a11a6200e6b2bd0ca8366b6ee61572b28ec2c550bee5ca"
 }
 
+seal @evidence-intake-project.office.liminal-analysis-and-sweep/1 {
+    state completed
+    hash "sha256:920c7ec9ee92399eceb7630c3847891409a39979d2fad1d2a7669a2adcdb1fd9"
+}
+
+seal @evidence-intake-project.office.liminal-court-and-search/1 {
+    state completed
+    hash "sha256:d095592781236417cd2ac5c9fefc303d47a37bdcce60034f8a26b67a153f6bc0"
+}
+
+seal @evidence-intake-project.office.liminal-matter-and-viewers/1 {
+    state completed
+    hash "sha256:b601f04fa965d9d8e41c4baea470cd693d08235b822e38823598cacb99fb1204"
+}
+
 seal @evidence-intake-project.office.linux-install-check/1 {
     state verified
     hash "sha256:7016380662149dd26da5d8c90c959ff8c897d91b8c4be1721d6cc36afc200d7d"
@@ -1648,8 +1702,13 @@ seal @evidence-intake-project.papercut.a-recursive-api-scan-used-the-common-unix
 }
 
 seal @evidence-intake-project.papercut.adding-the-evidence-gui-binary-made-the-readme/1 {
+    state superseded
+    hash "sha256:7df0eb8b913a90db517514d1bcea05573a2b14f0aba548801d9137b864130705"
+}
+
+seal @evidence-intake-project.papercut.adding-the-evidence-gui-binary-made-the-readme/2 {
     state verified
-    hash "sha256:bda9dfb1f99d03c559ec681d05016f2edfe8865096381458e5f0629a680a8f10"
+    hash "sha256:3f307076b23535e09b8bf183c2e277ba6c802d31341c768b54c93ec617eb8f8e"
 }
 
 seal @evidence-intake-project.papercut.after-a-diagnostic-linux-build-in-a-validated/1 {
@@ -1663,13 +1722,23 @@ seal @evidence-intake-project.papercut.after-knowledge-source-add-succeeded-the/
 }
 
 seal @evidence-intake-project.papercut.akr-check-strict-already-reports-18-pre/1 {
+    state superseded
+    hash "sha256:84f469600249d79056641dfb29b1f81990ddfaff2bc91739a5f7c18f47c3264f"
+}
+
+seal @evidence-intake-project.papercut.akr-check-strict-already-reports-18-pre/2 {
     state verified
-    hash "sha256:0873cda6ae7bf3c01d4f0066aa0d120ac216baec6e8f7f466d1965c1cd7f47cb"
+    hash "sha256:6e9871f0b76dc1d4988fb3d5fc9d83d1358178b327b4590ef71e7f7028454c13"
 }
 
 seal @evidence-intake-project.papercut.akr-g024-flags-evidence-commands-like-cargo/1 {
+    state superseded
+    hash "sha256:d73fa1e64666596e0d587b692d71d1f7fcd5c7782a8cae8b345ed3c0b207fc36"
+}
+
+seal @evidence-intake-project.papercut.akr-g024-flags-evidence-commands-like-cargo/2 {
     state verified
-    hash "sha256:6dfbc55ff8022c279d00af6438f65300644a574a8edd0c8fa38770e031db554a"
+    hash "sha256:5a3ea20bb2e00b33bf79821e2f955a1582178dcade57ec40ebd188370d44d17b"
 }
 
 seal @evidence-intake-project.papercut.akr-mcp-timed-out-after-65s-on-the-first/1 {
@@ -1678,18 +1747,33 @@ seal @evidence-intake-project.papercut.akr-mcp-timed-out-after-65s-on-the-first/
 }
 
 seal @evidence-intake-project.papercut.akr-propose-from-help-says-a-file-holding-the/1 {
+    state superseded
+    hash "sha256:e96700e59413e707c1753eaf7faaba175058a3b1da07e3afee20d7792dfb7870"
+}
+
+seal @evidence-intake-project.papercut.akr-propose-from-help-says-a-file-holding-the/2 {
     state verified
-    hash "sha256:e8a38b8a472e047803a500d881ca2b6baafd749bb5019c6c455461ac3440cf50"
+    hash "sha256:ccc6d7d44b7214c8e2cf5a4f355ba485d886daa803ceaca08e543dca47ccf3b0"
 }
 
 seal @evidence-intake-project.papercut.akr-propose-from-rejected-a-decision-s-multi/1 {
+    state superseded
+    hash "sha256:5b30e70960931aca628e13006a18d4fa12ff9578c93c65014721fbee2bc75c05"
+}
+
+seal @evidence-intake-project.papercut.akr-propose-from-rejected-a-decision-s-multi/2 {
     state verified
-    hash "sha256:b18c0c9a4cc29dd62b382171a42c246aef6d22dbd1708e294aa8e667e82fcda2"
+    hash "sha256:67f3bdab399635dc991c087fe62b833feb61ad495f08bdda22c833cb7c757157"
 }
 
 seal @evidence-intake-project.papercut.capturing-the-winsafe-gui-for-evidence-took/1 {
+    state superseded
+    hash "sha256:15ee5aff9b24f764487a7be4260f108e3e4ef6d8188fbaa1a795fa077e6e999b"
+}
+
+seal @evidence-intake-project.papercut.capturing-the-winsafe-gui-for-evidence-took/2 {
     state verified
-    hash "sha256:55ae946af1c5f7e243271f271096ad1871669406dd13712f24e253001c0ee37b"
+    hash "sha256:a549a41cce3bc0ed6d79fb251b4fbe14530702e7b8f7bd1f9a1f2163303f4105"
 }
 
 seal @evidence-intake-project.papercut.codegraph-explore-hung-16-minutes-on-a-12-file/1 {
@@ -1703,8 +1787,13 @@ seal @evidence-intake-project.papercut.correcting-an-invalid-scratch-backed-evid
 }
 
 seal @evidence-intake-project.papercut.driving-the-winsafe-gui-for-verification-via/1 {
+    state superseded
+    hash "sha256:52ddab893d08dc495e0196d3594d250c4569546d68f83bfb0f8c56f4defc7812"
+}
+
+seal @evidence-intake-project.papercut.driving-the-winsafe-gui-for-verification-via/2 {
     state verified
-    hash "sha256:43fdfcd5ed89c28fb069dd56909181297e50336b002ee5302eaf889f9bd6d5eb"
+    hash "sha256:079214e57bc8b9984cd34783fa6c35bbc8b728d0e92e9f25a4567439608299c7"
 }
 
 seal @evidence-intake-project.papercut.external-ocr-repository-instructions-lived-at/1 {
@@ -1718,8 +1807,13 @@ seal @evidence-intake-project.papercut.git-filter-repo-to-drop-damion-1-2-jpg-re
 }
 
 seal @evidence-intake-project.papercut.i-passed-scope-terms-as-path-src-gui-winsafe-rs/1 {
+    state superseded
+    hash "sha256:4bb4979c3275fb6dd1dd0fae6345ba7e4bc2b8b7b2641d3fb709f4c32e8cabc4"
+}
+
+seal @evidence-intake-project.papercut.i-passed-scope-terms-as-path-src-gui-winsafe-rs/2 {
     state verified
-    hash "sha256:c36fa646c0bab3ed79c9341200171504f66213dc99336c637651846c1f1c339d"
+    hash "sha256:98d681367b28eb034f89420c406fd3db50ce4c7cc700016b87b21bbc05a71b1f"
 }
 
 seal @evidence-intake-project.papercut.invoking-build-windows-installer-ps1-through/1 {
@@ -1728,8 +1822,13 @@ seal @evidence-intake-project.papercut.invoking-build-windows-installer-ps1-thro
 }
 
 seal @evidence-intake-project.papercut.knowledge-explain-crashed-with-akr-x099/1 {
+    state superseded
+    hash "sha256:cc6361a02af828e28862328d276c235c5ccdc455b44b387f6b8cc8ef056b2bea"
+}
+
+seal @evidence-intake-project.papercut.knowledge-explain-crashed-with-akr-x099/2 {
     state verified
-    hash "sha256:4871ca8b82dd894b343b50b9c59c98d82e28baa81da64ac1525d99cf08058c4c"
+    hash "sha256:ce08d87ef09002f9a478f758c56164189776a7e1170ef588fb480795b56d8cf2"
 }
 
 seal @evidence-intake-project.papercut.knowledge-propose-returns-lock-stale-true-on/1 {
@@ -1748,8 +1847,13 @@ seal @evidence-intake-project.papercut.knowledge-validate-returned-an-unexpected
 }
 
 seal @evidence-intake-project.papercut.packaging-with-acousticruntime-captionruntime/1 {
+    state superseded
+    hash "sha256:a909ed735b403a54d7f7c6b137a6b2659684d5374007d4ffc43f0ef22ed60142"
+}
+
+seal @evidence-intake-project.papercut.packaging-with-acousticruntime-captionruntime/2 {
     state verified
-    hash "sha256:1fc4a580b48a25a2bd0ed4951ff836c78b242faa4a38da06ae246478d2b3d585"
+    hash "sha256:46c3acfa90aaa34f68bdb725fe699910c460425e27c0ec17b731c67373cffd6e"
 }
 
 seal @evidence-intake-project.papercut.proposing-records-with-line-based-citations/1 {
@@ -1758,8 +1862,13 @@ seal @evidence-intake-project.papercut.proposing-records-with-line-based-citatio
 }
 
 seal @evidence-intake-project.papercut.python-image-inspection-was-unavailable-because/1 {
+    state superseded
+    hash "sha256:2aee474d7cfbbd2e0ee439ba216110d3a8a6423bf1238e4adc9b74369493a43b"
+}
+
+seal @evidence-intake-project.papercut.python-image-inspection-was-unavailable-because/2 {
     state verified
-    hash "sha256:f8eab55b65bff164dc0877a4bcfc3c78a705d3b2469e4685eeecadef790540f0"
+    hash "sha256:6ce82d5c69ee365056accdca7e37074adf642578f1b11c00f49294012b894dde"
 }
 
 seal @evidence-intake-project.papercut.ran-knowledge-context-goal-on-a-project-whose/1 {
@@ -1768,8 +1877,13 @@ seal @evidence-intake-project.papercut.ran-knowledge-context-goal-on-a-project-w
 }
 
 seal @evidence-intake-project.papercut.rebuilding-target-release-binaries-does-not/1 {
+    state superseded
+    hash "sha256:a95027f7c3a88ff87b4fd0c0f9652e17dbef9b15ee3aa4b5cd810bb9cb638882"
+}
+
+seal @evidence-intake-project.papercut.rebuilding-target-release-binaries-does-not/2 {
     state verified
-    hash "sha256:96c91f30b1ea3fdeb846399ce5444d54ee7c81b5009a5805984cc614e8e3cab0"
+    hash "sha256:b200d4c9bc2a2d28e9f1c0a069ee456699c03c0b66c46a2c5a5f2042666a4001"
 }
 
 seal @evidence-intake-project.papercut.rerunning-the-two-minute-video-describe-command/1 {
@@ -1798,13 +1912,23 @@ seal @evidence-intake-project.papercut.the-advertised-codegraph-instructions-nam
 }
 
 seal @evidence-intake-project.papercut.the-agents-protocol-names-commands-as-knowledge/1 {
+    state superseded
+    hash "sha256:1d1f120443f2a67d106122ab444286b724ac1497264f44241ad5dcf7a471465a"
+}
+
+seal @evidence-intake-project.papercut.the-agents-protocol-names-commands-as-knowledge/2 {
     state verified
-    hash "sha256:6dec39407826b02cf09ed3335b859b602acca9b67a44acd7ee35600c43131637"
+    hash "sha256:0ea0e4425659e7595bb207053c76c933571fb873d50518d8b37c379a8e13d2f9"
 }
 
 seal @evidence-intake-project.papercut.the-curated-vehicle-stop-fixture-s-body-camera/1 {
+    state superseded
+    hash "sha256:1291f1a0e0f84d9569e4d00e77ab4dcf76047f4c419f68c1867962aed2f1cc9d"
+}
+
+seal @evidence-intake-project.papercut.the-curated-vehicle-stop-fixture-s-body-camera/2 {
     state verified
-    hash "sha256:47ebccbf9f0b8d3620fd8718f599cd16c86774ab4540e860558104cf717bd23d"
+    hash "sha256:c4521fe9b5472b892ecaa841a0075ffdf0c2b422a93889dfefadb404b5f6e82a"
 }
 
 seal @evidence-intake-project.papercut.the-dependency-check-failed-while-sccache-wrote/1 {
@@ -1813,8 +1937,13 @@ seal @evidence-intake-project.papercut.the-dependency-check-failed-while-sccache
 }
 
 seal @evidence-intake-project.papercut.the-evidence-video-package-test-suite-cannot/1 {
+    state superseded
+    hash "sha256:94040aa884697cf1f69148077e730dc7e72eff041fdccc0dab3bc7a9557ef50e"
+}
+
+seal @evidence-intake-project.papercut.the-evidence-video-package-test-suite-cannot/2 {
     state verified
-    hash "sha256:55b44a8ad6a70200b779b2ce95e880c91f4088298b99ce3a6a8ebecc594fa7b4"
+    hash "sha256:81a736b8d1e42598ec9c1a87f5f9af7baf6a8ead6f4a0070c622f8a0fa8371f9"
 }
 
 seal @evidence-intake-project.papercut.the-first-desktop-context-request-returned-a/1 {
@@ -1823,28 +1952,53 @@ seal @evidence-intake-project.papercut.the-first-desktop-context-request-returne
 }
 
 seal @evidence-intake-project.papercut.the-first-gui-smoke-screenshot-used/1 {
+    state superseded
+    hash "sha256:68cc2a16d7c918cb274ff0a795f84f6996759053e44d878309017213a1e5fec6"
+}
+
+seal @evidence-intake-project.papercut.the-first-gui-smoke-screenshot-used/2 {
     state verified
-    hash "sha256:25c90795f983e939b9bb697a796b6b8db99fcc5a2ecf34dd5e6cb3757a21eb2a"
+    hash "sha256:4218b274d8f8f9fbd5989e716812ab94d2ca37bdbe9c2a2ee6c9aa97aac18e4d"
 }
 
 seal @evidence-intake-project.papercut.the-first-strict-clippy-pass-on-the-new-broker/1 {
+    state superseded
+    hash "sha256:f88c44ff6f141cbfe13369729cd6a81d20609e3837552ad6d3687e1961dd8bae"
+}
+
+seal @evidence-intake-project.papercut.the-first-strict-clippy-pass-on-the-new-broker/2 {
     state verified
-    hash "sha256:f14e3db8429912f8d50ed8fcfe928b4acaf88f19c89903036faded7bcdfdb01c"
+    hash "sha256:4e24263a226dc6fe1d5b3b1393fff63ad44c8a923d5acc899d851d61a17220ba"
 }
 
 seal @evidence-intake-project.papercut.the-first-supervised-worker-integration-test/1 {
+    state superseded
+    hash "sha256:292b061c94b989fce89b8a84489dd951aa4d255b757aebbd511c5bbc79053817"
+}
+
+seal @evidence-intake-project.papercut.the-first-supervised-worker-integration-test/2 {
     state verified
-    hash "sha256:211968886b235e0d3feb898088ae5f755ad9a868d56cac0246c8cc08e419d706"
+    hash "sha256:6424b46b094199718016cdcc68819bdc7d0659eae3e56fdb81e8fef4d8fcbadf"
 }
 
 seal @evidence-intake-project.papercut.the-interprocess-local-socket-stream-exposes/1 {
+    state superseded
+    hash "sha256:89bc163754bf5b75ef9e3d6bb7154be9107386263e3d6291ddb4984a8485a8a6"
+}
+
+seal @evidence-intake-project.papercut.the-interprocess-local-socket-stream-exposes/2 {
     state verified
-    hash "sha256:d32b7c674b30ddce546f2247eb701151e87eef162101f15302aed8a05c1ef174"
+    hash "sha256:16ae4f8416f11da3d64ccb7eddb8c7ee38a536cd534fc7afbbb227375af10923"
 }
 
 seal @evidence-intake-project.papercut.the-lean-linux-turboocr-tensorrt-build-found/1 {
+    state superseded
+    hash "sha256:e6a6425f69d48b71a31cecf76dd429690af08ae2575d2168eb9f880eb0d98588"
+}
+
+seal @evidence-intake-project.papercut.the-lean-linux-turboocr-tensorrt-build-found/2 {
     state verified
-    hash "sha256:fe9149cdf15a8c90a97dc0202d1287945a59f502ce177001b5590ca403694df3"
+    hash "sha256:b41f14b2a379d1ebd21556a1cb2723541efd3f0ec6af49f893474374034122e5"
 }
 
 seal @evidence-intake-project.papercut.the-mcp-papercut-call-was-rejected-by-the/1 {
@@ -1853,23 +2007,43 @@ seal @evidence-intake-project.papercut.the-mcp-papercut-call-was-rejected-by-the
 }
 
 seal @evidence-intake-project.papercut.the-nine-akr-r022-errors-on-collation-document/1 {
+    state superseded
+    hash "sha256:1974dc71a8390149935d715156306689307a8065923f8f1552287ae7236cb756"
+}
+
+seal @evidence-intake-project.papercut.the-nine-akr-r022-errors-on-collation-document/2 {
     state verified
-    hash "sha256:3d5523b4c8b0a07a9294f431ba6b47a1a8eae1bc1dab4ecc331377cd0565e862"
+    hash "sha256:8ce41566836087581273d894f84a818d7a4fc47340df54be04508179c7807253"
 }
 
 seal @evidence-intake-project.papercut.the-python-executable-on-path-resolved-to-an/1 {
+    state superseded
+    hash "sha256:e4c5dbde9e2f96177298faeb258fdf151a9e5cb0df0e35bd5594686c4ed5fbd9"
+}
+
+seal @evidence-intake-project.papercut.the-python-executable-on-path-resolved-to-an/2 {
     state verified
-    hash "sha256:25bc207e977058070eb0b3fb617c536772d19a201de270a0462cc8873e88e202"
+    hash "sha256:5d61037caf69823c9a8774a334db1eaedcb79ee99a10767777c675b8de4f8672"
 }
 
 seal @evidence-intake-project.papercut.the-readme-s-demo-view-commands-fail-against/1 {
+    state superseded
+    hash "sha256:73206308da27217e72414a1312719ab7540fd933db284e4248b07abbe67f0e55"
+}
+
+seal @evidence-intake-project.papercut.the-readme-s-demo-view-commands-fail-against/2 {
     state verified
-    hash "sha256:d584b17dd56bb4f3da6253f7a51d32651b59a11ad6550f3d38e5de0a417eb1b7"
+    hash "sha256:45b76598e99266dd6d6f08bc2554d3616c44347433f0f8b2c1329c7f2eac398d"
 }
 
 seal @evidence-intake-project.papercut.this-local-repo-has-no-git-remote-a-push-of-the/1 {
+    state superseded
+    hash "sha256:9f3c38f42488c3d42c8ca5703209143d1426050309fb2df55d6382b5f9461a5e"
+}
+
+seal @evidence-intake-project.papercut.this-local-repo-has-no-git-remote-a-push-of-the/2 {
     state verified
-    hash "sha256:62851b3824b5b799c66f5f94cf15d10d0af179deec6ad69af40e7c1a9712fb76"
+    hash "sha256:d09c465f18799a32ad1dd6147376436ff4da0ae80d70eb864f58d503f128588e"
 }
 
 seal @evidence-intake-project.papercut.video-transcriber-mcp-looks-like-a-reusable/1 {
@@ -1913,18 +2087,33 @@ seal @evidence-intake-project.papercut.while-starting-architecture-planning-know
 }
 
 seal @evidence-intake-project.papercut.windows-11-ships-an-old-c-windows-system32/1 {
+    state superseded
+    hash "sha256:1e957b6c5ea7077d966994fc556bb6e96d95dbc90178575fa953a1842e092781"
+}
+
+seal @evidence-intake-project.papercut.windows-11-ships-an-old-c-windows-system32/2 {
     state verified
-    hash "sha256:359cea7bd8d5d9c1b863c9e510729fe94b721b73c6ddf573e025cf7929511a6c"
+    hash "sha256:c436ca7a9891ffbfdc3c484866c52a05197df7eb52210b08a6d4b0fadd658032"
 }
 
 seal @evidence-intake-project.papercut.windows-checkout-with-core-autocrlf-true-wrote/1 {
+    state superseded
+    hash "sha256:578f0545f3a08d2000ec5a629a5e8051c23868fd8169986d6a1922a5e4eec476"
+}
+
+seal @evidence-intake-project.papercut.windows-checkout-with-core-autocrlf-true-wrote/2 {
     state verified
-    hash "sha256:73b3fc1bc89ac78a1afeb537101456317d624b39a76458af3cf17b4783efab5d"
+    hash "sha256:c64137e56a9624e5715038aa881f3a19ed54e533dac312920c75845572fcecd2"
 }
 
 seal @evidence-intake-project.papercut.workspace-strict-clippy-surfaced-the-new/1 {
+    state superseded
+    hash "sha256:d69f8fc1b1c4c14db362d77efde3d4d475259e2cbdb975014df94b4e4e8f5219"
+}
+
+seal @evidence-intake-project.papercut.workspace-strict-clippy-surfaced-the-new/2 {
     state verified
-    hash "sha256:06e561c412786c8ca2f3aee445da0e8a9e0635e697b9434aa647554ca6061a25"
+    hash "sha256:1a956064f5c02667c8a590cee6ce921e502eb79277fac1fc1aa6e0b5745a4168"
 }
 
 seal @evidence-intake-project.performance.read-path-optimization/1 {
