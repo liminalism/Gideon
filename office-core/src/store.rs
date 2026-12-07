@@ -34,10 +34,11 @@ use crate::model::{
 use crate::views::{
     AlertRow, AppearanceSummary, ChargeTemplateElementRow, ChargeTemplateView,
     ChecklistStageItemTemplateRow, ChecklistStageTemplateView, CitationRow, ClientContactRow,
-    ClientProfile, CountDispositionRow, CustodyCreditComparison, CustodyPeriodRow, DeadlineRow,
-    DocketDay, DocketEntry, DocketMatterLine, JudgmentView, LogEntry, MatterAssignmentRow,
-    MatterChecklistItemRow, MatterLinkRow, MatterProfile, MatterSummary, MentionTriageRow,
-    NoteEntry, NoteHistory, OfficeSearchHit, PossiblePerson, ResolutionResult, UpcomingDeadlines,
+    ClientProfile, CountDispositionRow, CrossDbOperation, CustodyCreditComparison,
+    CustodyPeriodRow, DeadlineRow, DocketDay, DocketEntry, DocketMatterLine, JudgmentView,
+    LogEntry, MatterAssignmentRow, MatterChecklistItemRow, MatterLinkRow, MatterProfile,
+    MatterSummary, MentionTriageRow, NoteEntry, NoteHistory, OfficeSearchHit, PossiblePerson,
+    ResolutionResult, UpcomingDeadlines,
 };
 
 /// Number of migrations applied by [`OfficeStore::migrate`].
@@ -47,7 +48,7 @@ use crate::views::{
 /// and re-runnable regardless: a database at any earlier version — including
 /// one written before this stamp existed, which reads as zero — runs all of
 /// them again.
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 11;
 
 /// Prepared statements held per connection.
 ///
@@ -70,6 +71,11 @@ impl OfficeStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let connection = Connection::open(path)?;
         Self::from_connection(connection)
+    }
+
+    /// Internal connection accessor for sibling store modules.
+    pub(crate) const fn connection(&self) -> &Connection {
+        &self.connection
     }
 
     /// Creates a temporary in-memory store, primarily for fixtures and tests.
@@ -139,6 +145,8 @@ impl OfficeStore {
         connection.execute_batch(include_str!(
             "../migrations/0009_templates_and_checklists.sql"
         ))?;
+        connection.execute_batch(include_str!("../migrations/0010_cross_db_journal.sql"))?;
+        connection.execute_batch(include_str!("../migrations/0011_case_documents.sql"))?;
         Ok(())
     }
 
@@ -3994,6 +4002,128 @@ fn days_held(began_on: &str, ended_on: Option<&str>, measuring: CivilDate) -> u3
     };
     let last = ended_on.and_then(CivilDate::parse).unwrap_or(measuring);
     u32::try_from(began.days_until(last) + 1).unwrap_or(0)
+}
+
+impl OfficeStore {
+    /// Persists a cross-database operation intent before executing it against
+    /// a sibling database.
+    pub fn record_cross_db_operation(
+        &self,
+        kind: &str,
+        payload_json: &str,
+    ) -> Result<CrossDbOperation> {
+        let kind = kind.trim();
+        if kind.is_empty() {
+            return Err(Error::InvalidRecord(
+                "cross-database operation kind cannot be empty".to_owned(),
+            ));
+        }
+        if payload_json.trim().is_empty() {
+            return Err(Error::InvalidRecord(
+                "cross-database operation payload cannot be empty".to_owned(),
+            ));
+        }
+        let id = format!("xdb-{}", Uuid::now_v7());
+        self.connection.execute(
+            "INSERT INTO cross_db_operations (id, kind, payload_json, status, attempts)
+             VALUES (?1, ?2, ?3, 'pending', 0)",
+            params![id, kind, payload_json],
+        )?;
+        self.cross_db_operation(&id)
+    }
+
+    /// Reads one persisted cross-database operation by identifier.
+    pub fn cross_db_operation(&self, id: &str) -> Result<CrossDbOperation> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT id, kind, payload_json, status, attempts, last_error, created_at, updated_at
+             FROM cross_db_operations
+             WHERE id = ?1",
+        )?;
+        statement
+            .query_row(params![id], |row| {
+                Ok(CrossDbOperation {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    payload_json: row.get(2)?,
+                    status: row.get(3)?,
+                    attempts: row.get(4)?,
+                    last_error: row.get(5)?,
+                    created_at: row.get(6)?,
+                    updated_at: row.get(7)?,
+                })
+            })
+            .optional()?
+            .ok_or_else(|| Error::NotFound {
+                kind: "cross_db_operation",
+                id: id.to_owned(),
+            })
+    }
+
+    /// Lists all unresolved (`pending` or `failed`) cross-database operations,
+    /// oldest first, so a coordinator can retry them in order.
+    pub fn unresolved_cross_db_operations(&self) -> Result<Vec<CrossDbOperation>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT id, kind, payload_json, status, attempts, last_error, created_at, updated_at
+             FROM cross_db_operations
+             WHERE status IN ('pending', 'failed')
+             ORDER BY created_at ASC, id ASC",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(CrossDbOperation {
+                id: row.get(0)?,
+                kind: row.get(1)?,
+                payload_json: row.get(2)?,
+                status: row.get(3)?,
+                attempts: row.get(4)?,
+                last_error: row.get(5)?,
+                created_at: row.get(6)?,
+                updated_at: row.get(7)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Error::from)
+    }
+
+    /// Marks one cross-database operation completed after both sides agree.
+    pub fn mark_cross_db_operation_completed(&self, id: &str) -> Result<()> {
+        let changed = self.connection.execute(
+            "UPDATE cross_db_operations
+             SET status = 'completed',
+                 attempts = attempts + 1,
+                 last_error = NULL,
+                 updated_at = datetime('now')
+             WHERE id = ?1",
+            params![id],
+        )?;
+        if changed == 0 {
+            return Err(Error::NotFound {
+                kind: "cross_db_operation",
+                id: id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Records a failed attempt on one cross-database operation so it remains
+    /// visible and retryable on restart.
+    pub fn mark_cross_db_operation_failed(&self, id: &str, error: &str) -> Result<()> {
+        let changed = self.connection.execute(
+            "UPDATE cross_db_operations
+             SET status = 'failed',
+                 attempts = attempts + 1,
+                 last_error = ?2,
+                 updated_at = datetime('now')
+             WHERE id = ?1",
+            params![id, error],
+        )?;
+        if changed == 0 {
+            return Err(Error::NotFound {
+                kind: "cross_db_operation",
+                id: id.to_owned(),
+            });
+        }
+        Ok(())
+    }
 }
 
 /// Every assignment role, for a chooser.

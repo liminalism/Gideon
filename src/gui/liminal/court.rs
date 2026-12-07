@@ -9,10 +9,10 @@
 use liminalkit::prelude::*;
 use liminalkit::text::TextStyle;
 use liminalkit::ui::{Cell, Column, Row};
-use office_core::{CustodyState, OfferState};
 
 use crate::gui::{CourtDetailView, Workspace};
 
+use super::dialogs::LegalStatePickerKind;
 use super::theme::{self, BadgeTone, DesktopLabels as _, MONO_FONT, UI_FONT, palette};
 
 /// Actions bubbled from the Court screen to the root shell.
@@ -37,6 +37,17 @@ pub enum CourtAction {
     NewClient,
     /// Seed demo docket and evidence fixtures.
     SeedDemo,
+    /// Open explicit selection dialog for Custody or Offer on a docket matter.
+    PickLegalState {
+        /// Matter identifier.
+        matter_id: String,
+        /// Matter display label.
+        matter_label: String,
+        /// Custody or Offer.
+        kind: LegalStatePickerKind,
+        /// Current stored enum value.
+        current: String,
+    },
     /// Show a status toast.
     Toast(String),
 }
@@ -81,8 +92,91 @@ impl CourtScreen {
             self.date_field.set_text(self.synced_date.clone());
         }
 
-        let rows = vstack(area, gap, &[Length::Px(ui.px(34)), Length::FILL]);
-        let (bar, split_area) = (rows[0], rows[1]);
+        let rows = vstack(
+            area,
+            gap,
+            &[Length::Px(ui.px(56)), Length::Px(ui.px(34)), Length::FILL],
+        );
+        let (summary_strip, bar, split_area) = (rows[0], rows[1], rows[2]);
+
+        // --- Live Operational Summary Cards ---
+        let appearances_count = workspace.docket_rows().len();
+        let overdue_count = workspace
+            .upcoming_deadlines()
+            .map_or(0, |d| d.overdue.len());
+        let upcoming_count = workspace
+            .upcoming_deadlines()
+            .map_or(0, |d| d.upcoming.len());
+        let attention_count = workspace
+            .docket_rows()
+            .iter()
+            .filter(|r| {
+                !r.alerts.is_empty()
+                    || r.custody.to_ascii_lowercase().contains("custody")
+                    || r.custody.to_ascii_lowercase().contains("detained")
+            })
+            .count();
+        let pending_sync_count = workspace
+            .unresolved_cross_db_operations()
+            .map_or(0, |v| v.len());
+        let cards = hstack(
+            summary_strip,
+            gap,
+            &[
+                Length::Flex(1.0),
+                Length::Flex(1.0),
+                Length::Flex(1.0),
+                Length::Flex(1.0),
+            ],
+        );
+        draw_today_card(
+            ui,
+            cards[0],
+            "Court Appearances",
+            &appearances_count.to_string(),
+            palette::ACCENT,
+        );
+        draw_today_card(
+            ui,
+            cards[1],
+            "Deadlines (Overdue / Soon)",
+            &format!("{overdue_count} / {upcoming_count}"),
+            if overdue_count > 0 {
+                palette::DANGER_TEXT
+            } else {
+                palette::OK_TEXT
+            },
+        );
+        draw_today_card(
+            ui,
+            cards[2],
+            "Custody & Alert Attention",
+            &attention_count.to_string(),
+            if attention_count > 0 {
+                palette::WARN_TEXT
+            } else {
+                palette::INK
+            },
+        );
+        draw_today_card(
+            ui,
+            cards[3],
+            if pending_sync_count > 0 {
+                "Pending DB Sync"
+            } else {
+                "Cases Linked"
+            },
+            &if pending_sync_count > 0 {
+                format!("{pending_sync_count} retry")
+            } else {
+                workspace.cases().len().to_string()
+            },
+            if pending_sync_count > 0 {
+                palette::DANGER_TEXT
+            } else {
+                palette::OK_TEXT
+            },
+        );
 
         // --- Date & quick-entry strip ---
         let bar_cols = hstack(
@@ -511,8 +605,7 @@ impl CourtScreen {
             })
             .collect();
 
-        let mut next_custody: Option<(String, CustodyState)> = None;
-        let mut next_offer: Option<(String, OfferState)> = None;
+        let mut pick_state: Option<(String, LegalStatePickerKind, String)> = None;
         let mut jump_matter: Option<String> = None;
         let mut copied_toast: Option<String> = None;
 
@@ -573,47 +666,37 @@ impl CourtScreen {
                     let cols = hstack(r, ui.px(6), &[Length::Flex(1.0), Length::Flex(1.0)]);
                     if ui.button(
                         cols[0],
-                        &format!("Custody: {}", theme::pretty_enum(custody)),
+                        &format!("Custody: {} v", theme::pretty_enum(custody)),
                     ) {
-                        let cur = CustodyState::ALL
-                            .iter()
-                            .position(|c| c.as_str() == custody)
-                            .unwrap_or(0);
-                        let next = CustodyState::ALL[(cur + 1) % CustodyState::ALL.len()];
-                        next_custody = Some((matter_id.clone(), next));
+                        pick_state = Some((
+                            matter_id.clone(),
+                            LegalStatePickerKind::Custody,
+                            custody.clone(),
+                        ));
                     }
-                    if ui.button(cols[1], &format!("Offer: {}", theme::pretty_enum(offer))) {
-                        let cur = OfferState::ALL
-                            .iter()
-                            .position(|o| o.as_str() == offer)
-                            .unwrap_or(0);
-                        let next = OfferState::ALL[(cur + 1) % OfferState::ALL.len()];
-                        next_offer = Some((matter_id.clone(), next));
+                    if ui.button(cols[1], &format!("Offer: {} v", theme::pretty_enum(offer))) {
+                        pick_state = Some((
+                            matter_id.clone(),
+                            LegalStatePickerKind::Offer,
+                            offer.clone(),
+                        ));
                     }
                 }
             },
         );
 
-        if let Some((mid, state)) = next_custody {
-            match workspace.update_custody_state(&mid, state) {
-                Ok(_) => {
-                    action = CourtAction::Toast(format!(
-                        "Custody updated to {}.",
-                        theme::pretty_enum(state.as_str())
-                    ));
-                }
-                Err(err) => action = CourtAction::Toast(err.to_string()),
-            }
-        } else if let Some((mid, state)) = next_offer {
-            match workspace.update_offer_state(&mid, state, None) {
-                Ok(_) => {
-                    action = CourtAction::Toast(format!(
-                        "Offer updated to {}.",
-                        theme::pretty_enum(state.as_str())
-                    ));
-                }
-                Err(err) => action = CourtAction::Toast(err.to_string()),
-            }
+        if let Some((mid, kind, current)) = pick_state {
+            let label = detail
+                .matters
+                .iter()
+                .find(|m| m.matter.id == mid)
+                .map_or_else(|| detail.client.display_name.clone(), |m| m.matter.caption.clone());
+            action = CourtAction::PickLegalState {
+                matter_id: mid,
+                matter_label: label,
+                kind,
+                current,
+            };
         } else if let Some(mid) = jump_matter {
             action = CourtAction::OpenMatter(mid);
         } else if let Some(msg) = copied_toast {
@@ -622,6 +705,18 @@ impl CourtScreen {
 
         action
     }
+}
+
+fn draw_today_card(ui: &mut Ui<'_>, area: Rect, label: &str, value: &str, value_color: u32) {
+    let panel = ui.flat_panel(area, palette::PANEL, palette::EDGE, false);
+    let mono = ui.text_style(TextStyle::new(MONO_FONT, 11.0));
+    let rows = vstack(
+        panel.inset(ui.px(6)),
+        ui.px(2),
+        &[Length::Px(ui.px(16)), Length::FILL],
+    );
+    ui.label_styled(rows[0], label, mono, palette::MUTED, Align::Left);
+    ui.desktop_label(rows[1], value, value_color, Align::Left);
 }
 
 enum DetailCardItem {

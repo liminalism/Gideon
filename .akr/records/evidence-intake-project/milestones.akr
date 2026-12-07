@@ -135,6 +135,52 @@ record evidence-intake-project.inference.universal-tensorrt-integration/1 : mile
     }
 }
 
+record evidence-intake-project.office.case-integrity-split-and-usability/1 : milestone {
+    title "Case integrity, optional office/intake split, PDF text search, and daily-driver usability"
+    state completed
+    intent """
+        Eliminate P0 cross-case and split-database integrity risks, split the workspace into three optionally buildable desktop binaries (gideon-office standalone zero-ML case management, gideon-intake standalone discovery companion, and gideon-desktop unified — with no cross-process interop when built apart), add rudimentary native PDF text search (in-viewer Ctrl+F plus ad-hoc folder search) and privileged ordinary case document management in office-core, and refine the daily-driver UI around a clean 4-tab symmetry (Case File, Documents, Discovery, Preparation), Client Overview, per-case session restore, plain-language labels, and low-friction security hygiene.
+        """
+    trace [
+        "Kept 4 symmetric tabs (Case File, Documents, Discovery, Preparation) instead of 5 so Client Sheet stays intact for courtroom use and maps 1:1 to gideon-office + gideon-intake."
+    ]
+    acceptance {
+        check authoritative-case-context {
+            statement """
+                Opening an unlinked or broken-link matter clears active evidence selection and binds discovery import explicitly to the visible matter with zero cross-case leakage.
+                """
+            method command
+            command "cargo test --features gui-liminal --test daily_workflow case_context_isolation"
+            passed_at git:bba6441ecb96a56d7f7fd124dd12705e0b8fc6d7
+        }
+        check cross-db-journal {
+            statement """
+                Cross-database writes between office.sqlite and evidence.sqlite (matter+case linking and judgment disposition sync) record persistent operation intent and reconcile cleanly on retry without silent failure.
+                """
+            method command
+            command "cargo test --features gui-liminal --test daily_workflow cross_db_reconciliation_journal"
+            passed_at git:bba6441ecb96a56d7f7fd124dd12705e0b8fc6d7
+        }
+        check pdf-search-and-ordinary-docs {
+            statement """
+                In-viewer PDF Ctrl+F, ad-hoc folder PDF native-text search with image-only page flagging, and privileged ordinary case documents with SHA-256 vault and FTS5 pass tests.
+                """
+            method command
+            command "cargo test -p office-core -p desktop-common"
+            passed_at git:bba6441ecb96a56d7f7fd124dd12705e0b8fc6d7
+        }
+        check three-independent-builds {
+            statement """
+                gideon-office (zero evidence/media deps), gideon-intake (zero office deps), and gideon-desktop (unified) all build cleanly and pass workspace tests.
+                """
+            method command
+            command "cargo test --workspace"
+            passed_at git:bba6441ecb96a56d7f7fd124dd12705e0b8fc6d7
+        }
+    }
+    author "dk"
+}
+
 record evidence-intake-project.office.client-sheet/1 : milestone {
     title "Client sheet: the office layer reoriented around how a public defender keeps a file"
     state completed
@@ -330,6 +376,23 @@ record evidence-intake-project.office.daily-driver-desktop/1 : milestone {
         }
     }
     after [ @evidence-intake-project.office.court-office-foundation/1 ]
+    author "dk"
+}
+
+record evidence-intake-project.office.universal-case-migration/1 : milestone {
+    title "Universal case migration engine (deferred pending defenderData export samples)"
+    state proposed
+    intent """
+        Introduce an offline, idempotent gideon-migration crate and wizard supporting defenderData, Clio Manage CSV/document exports, generic CSV/XLSX caseloads, local folder trees, and open-format portable exports once real/synthetic defenderData export schemas are obtained.
+        """
+    acceptance {
+        check idempotent-caseload-migration {
+            statement """
+                Importing a synthetic 150-matter caseload twice produces zero duplicate clients, matters, or notes and recovers cleanly from interruption.
+                """
+            method manual
+        }
+    }
     author "dk"
 }
 

@@ -34,11 +34,13 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use desktop_common::lock::InactivityLock;
+use desktop_common::pdf_folder_search::{PdfFolderSearchAction, PdfFolderSearchPane};
 use liminalkit::prelude::*;
 use liminalkit::text::TextStyle;
 use liminalkit::ui::Menu;
 use liminalkit::windowing::{Waker, WindowConfig, WindowIcon};
-use office_core::NoteScope;
+use office_core::{CaseDocumentCategory, DocumentStorageMode, NoteScope};
 
 use crate::gui::Workspace;
 use crate::{DemoFixture, ExportAudience, HardwareStatus, IntakeCoordinator};
@@ -50,11 +52,22 @@ use search_bar::{OpenCaseContext, SearchBar, SearchBarAction};
 use sweep::{SweepAction, SweepView};
 use theme::{DesktopLabels as _, MONO_FONT, UI_FONT, palette};
 
+/// Operating mode of the `liminalkit` desktop shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopMode {
+    /// Unified Case Management + Evidence Intake (`gideon-desktop`).
+    Unified,
+    /// Standalone Discovery Companion / Evidence Intake (`gideon-intake`),
+    /// never opening or creating `office.sqlite` and with zero interop with `gideon-office`.
+    IntakeOnly,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TopScreen {
     Today,
     Cases,
     Deadlines,
+    PdfSearch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +94,11 @@ enum ToolsCommand {
 enum PickerRequest {
     DiscoveryFiles,
     DiscoveryFolder,
+    CaseDocumentFile {
+        matter_id: String,
+        category: CaseDocumentCategory,
+    },
+    PdfSearchFolder,
     ReferenceBinderFolder,
     ChargePackJson,
     SaveJson(ExportAudience),
@@ -91,6 +109,12 @@ enum PickerRequest {
 
 enum PickerResult {
     DiscoveryPaths(Vec<PathBuf>),
+    CaseDocumentFile {
+        matter_id: String,
+        category: CaseDocumentCategory,
+        path: PathBuf,
+    },
+    PdfSearchFolder(PathBuf),
     ReferenceBinderFolder(PathBuf),
     ChargePackJson(PathBuf),
     SaveJsonPath(ExportAudience, PathBuf),
@@ -105,6 +129,7 @@ enum OcrCompileEvent {
 }
 
 struct GideonDesktop {
+    mode: DesktopMode,
     workspace: Workspace,
     coordinator: Option<IntakeCoordinator>,
     hardware: HardwareStatus,
@@ -112,8 +137,10 @@ struct GideonDesktop {
     ocr_compile_logs: Vec<String>,
     ocr_rx: Option<Receiver<OcrCompileEvent>>,
     active_screen: TopScreen,
+    lock: InactivityLock,
     court: CourtScreen,
     matter: MatterScreen,
+    pdf_folder_search: PdfFolderSearchPane,
     sweep: SweepView,
     search_bar: SearchBar,
     modals: ModalHost,
@@ -137,12 +164,17 @@ impl Drop for GideonDesktop {
 }
 
 impl GideonDesktop {
-    fn new(database: &Path) -> Self {
-        let mut workspace = Workspace::open(database)
-            .or_else(|_| Workspace::in_memory())
-            .expect("open workspace");
-        let _ = workspace.auto_select_single_user();
-        let _ = workspace.refresh_court();
+    fn new(database: &Path, mode: DesktopMode) -> Self {
+        let mut workspace = match mode {
+            DesktopMode::Unified => Workspace::open(database),
+            DesktopMode::IntakeOnly => Workspace::open_evidence_only(database),
+        }
+        .or_else(|_| Workspace::in_memory())
+        .expect("open workspace");
+        if mode == DesktopMode::Unified {
+            let _ = workspace.auto_select_single_user();
+            let _ = workspace.refresh_court();
+        }
         let coordinator = workspace
             .database()
             .and_then(|path| IntakeCoordinator::start(path).ok());
@@ -159,22 +191,39 @@ impl GideonDesktop {
 
         let court = CourtScreen::new(&workspace);
         let mut modals = ModalHost::new();
-        if workspace.acting_user().is_none()
+        if mode == DesktopMode::Unified
+            && workspace.acting_user().is_none()
             && workspace.office_users().unwrap_or_default().is_empty()
         {
             modals.open_first_run_welcome(&workspace);
         }
+        let mut matter = MatterScreen::new();
+        matter.set_intake_only(mode == DesktopMode::IntakeOnly);
+        let active_screen = if mode == DesktopMode::IntakeOnly {
+            TopScreen::Cases
+        } else {
+            TopScreen::Today
+        };
+        let initial_toast = if mode == DesktopMode::IntakeOnly {
+            "Gideon Evidence Intake — Discovery Companion (video, audio & document processing)."
+                .to_owned()
+        } else {
+            String::new()
+        };
 
         Self {
+            mode,
             workspace,
             coordinator,
             hardware,
             ocr_compile_running: false,
             ocr_compile_logs: Vec::new(),
             ocr_rx: None,
-            active_screen: TopScreen::Today,
+            active_screen,
+            lock: InactivityLock::new(),
             court,
-            matter: MatterScreen::new(),
+            matter,
+            pdf_folder_search: PdfFolderSearchPane::new(),
             sweep: SweepView::new(),
             search_bar: SearchBar::new(),
             modals,
@@ -184,7 +233,7 @@ impl GideonDesktop {
             picker_tx,
             picker_rx,
             waker_slot,
-            toast: String::new(),
+            toast: initial_toast,
             last_title: String::new(),
         }
     }
@@ -275,6 +324,35 @@ impl GideonDesktop {
             match res {
                 PickerResult::DiscoveryPaths(paths) if !paths.is_empty() => {
                     self.handle_incoming_discovery_paths(&paths);
+                }
+                PickerResult::CaseDocumentFile {
+                    matter_id,
+                    category,
+                    path,
+                } => {
+                    if self.require_user_or_prompt() {
+                        match self.workspace.attach_case_document(
+                            &matter_id,
+                            &path,
+                            None,
+                            category,
+                            true,
+                            DocumentStorageMode::Copy,
+                            None,
+                        ) {
+                            Ok(doc) => {
+                                self.matter.after_case_document_attached(&self.workspace, &doc);
+                                self.toast = format!(
+                                    "Attached `{}` (privileged, SHA-256 verified).",
+                                    doc.title
+                                );
+                            }
+                            Err(err) => self.toast = err.to_string(),
+                        }
+                    }
+                }
+                PickerResult::PdfSearchFolder(folder) => {
+                    self.pdf_folder_search.set_folder(folder);
                 }
                 PickerResult::SaveJsonPath(audience, path) => {
                     match self.workspace.save_export(&path, audience) {
@@ -564,19 +642,7 @@ impl GideonDesktop {
             }
             SearchBarAction::OpenClient(cid) => {
                 self.sweep.close();
-                if let Ok(matters) = self.workspace.office_matters_of_client(&cid)
-                    && let Some((mid, _)) = matters.first()
-                {
-                    self.matter.open_matter(&mut self.workspace, mid);
-                    self.matter.jump_to_client_sheet();
-                } else {
-                    let name = self
-                        .workspace
-                        .client_profile(&cid)
-                        .map_or_else(|_| "Client".to_owned(), |c| c.display_name);
-                    self.toast =
-                        format!("{name} has no matters yet - create one with + New Matter.");
-                }
+                self.matter.open_client_overview(&mut self.workspace, &cid);
                 self.active_screen = TopScreen::Cases;
             }
             SearchBarAction::OpenEvidenceCase(cid) => {
@@ -717,15 +783,15 @@ impl GideonDesktop {
 }
 
 const TOOLS_ITEMS: [&str; 16] = [
-    "Import Media Files...",
-    "Import Media Folder...",
+    "Import Discovery Files...",
+    "Import Discovery Folder...",
     "Reference Binder (Local PDFs)...",
-    "@Mentions Triage...",
+    "Follow-ups & Referrals...",
     "Import Charge Template Pack (JSON)...",
-    "Setup & Hardware...",
-    "Discovery Intake Queue...",
-    "Pause/Resume Intake Coordinator",
-    "Cycle Intake Concurrency",
+    "Setup & Processing...",
+    "Background Processing Queue...",
+    "Pause/Resume Background Processing",
+    "Change Processing Speed",
     "Back Up Workspace...",
     "Restore Workspace...",
     "Load Demo Caseload",
@@ -735,13 +801,29 @@ const TOOLS_ITEMS: [&str; 16] = [
     "Switch Acting User",
 ];
 
+const INTAKE_TOOLS_ITEMS: [&str; 9] = [
+    "Import Discovery Files...",
+    "Import Discovery Folder...",
+    "Reference Binder (Local PDFs)...",
+    "Setup & Processing...",
+    "Background Processing Queue...",
+    "Pause/Resume Background Processing",
+    "Change Processing Speed",
+    "Back Up Workspace...",
+    "Restore Workspace...",
+];
+
 impl Screen for GideonDesktop {
     fn title(&self) -> &'static str {
-        "Gideon"
+        match self.mode {
+            DesktopMode::Unified => "Gideon",
+            DesktopMode::IntakeOnly => "Gideon Evidence Intake",
+        }
     }
 
     fn attach(&mut self, waker: Waker) {
         self.matter.attach_waker(waker.clone());
+        self.pdf_folder_search.attach_waker(waker.clone());
         if let Ok(mut slot) = self.waker_slot.lock() {
             *slot = Some(waker);
         }
@@ -780,6 +862,11 @@ impl Screen for GideonDesktop {
     }
 
     fn before_frame(&mut self, input: &mut Input, bounds: Rect, ctx: &Context) {
+        let had_input = !input.keys().is_empty() || input.press_position().is_some();
+        self.lock.tick(had_input);
+        if self.lock.is_locked() {
+            return;
+        }
         let row_h = ctx.scale.px(theme::desktop_theme().row_height);
         self.tools_menu.handle_input(input, bounds, row_h);
         self.modals.handle_input(input, bounds, ctx.scale);
@@ -794,11 +881,17 @@ impl Screen for GideonDesktop {
         self.poll_file_dialogs();
         self.poll_ocr_compile();
 
-        let app_brand = if crate::is_dev_runtime() {
-            "Gideon [DEV]"
-        } else {
-            "Gideon"
+        let bounds = ui.painter.bounds();
+        let app_brand = match (self.mode, crate::is_dev_runtime()) {
+            (DesktopMode::Unified, true) => "Gideon [DEV]",
+            (DesktopMode::Unified, false) => "Gideon",
+            (DesktopMode::IntakeOnly, true) => "Gideon Evidence Intake [DEV]",
+            (DesktopMode::IntakeOnly, false) => "Gideon Evidence Intake",
         };
+        if self.lock.draw_if_locked(ui, bounds, app_brand) {
+            return;
+        }
+
         let title = match self.workspace.active_case() {
             Some((_, name)) => format!("{app_brand} - {name}"),
             None => app_brand.to_owned(),
@@ -809,7 +902,6 @@ impl Screen for GideonDesktop {
         }
 
         ui.painter.clear(palette::BG);
-        let bounds = ui.painter.bounds();
         let outer = Insets::uniform(10).scaled(ui.scale).apply(bounds);
         let gap = ui.px(8);
         let mono = ui.text_style(TextStyle::new(MONO_FONT, 11.0));
@@ -830,41 +922,71 @@ impl Screen for GideonDesktop {
             topbar,
             ui.px(6),
             &[
-                Length::Px(ui.px(260)),
+                Length::Px(ui.px(if self.mode == DesktopMode::IntakeOnly {
+                    210
+                } else {
+                    340
+                })),
                 Length::FILL,
                 Length::Px(ui.px(124)),
-                Length::Px(ui.px(140)),
-                Length::Px(ui.px(68)),
+                Length::Px(ui.px(126)),
+                Length::Px(ui.px(56)),
+                Length::Px(ui.px(64)),
             ],
         );
-        let mut screen_idx = match self.active_screen {
-            TopScreen::Today => 0,
-            TopScreen::Cases => 1,
-            TopScreen::Deadlines => 2,
-        };
-        if let Some(i) = ui.segmented(
-            tcols[0],
-            &["Today", "Cases", "Deadlines"],
-            screen_idx,
-            body,
-            neutral,
-            2,
-        ) {
-            screen_idx = i;
-            self.sweep.close();
-            self.search_bar.close();
-            ctx.reset_focus = true;
-            self.active_screen = match screen_idx {
-                0 => {
-                    let _ = self.workspace.refresh_court();
-                    TopScreen::Today
-                }
-                1 => TopScreen::Cases,
-                _ => {
-                    let _ = self.workspace.refresh_court();
-                    TopScreen::Deadlines
-                }
+        if self.mode == DesktopMode::IntakeOnly {
+            let screen_idx = match self.active_screen {
+                TopScreen::PdfSearch => 1,
+                _ => 0,
             };
+            if let Some(i) = ui.segmented(
+                tcols[0],
+                &["Discovery Cases", "PDF Search"],
+                screen_idx,
+                body,
+                neutral,
+                2,
+            ) {
+                self.sweep.close();
+                self.search_bar.close();
+                ctx.reset_focus = true;
+                self.active_screen = if i == 0 {
+                    TopScreen::Cases
+                } else {
+                    TopScreen::PdfSearch
+                };
+            }
+        } else {
+            let screen_idx = match self.active_screen {
+                TopScreen::Today => 0,
+                TopScreen::Cases => 1,
+                TopScreen::Deadlines => 2,
+                TopScreen::PdfSearch => 3,
+            };
+            if let Some(i) = ui.segmented(
+                tcols[0],
+                &["Today", "Cases", "Deadlines", "PDF Search"],
+                screen_idx,
+                body,
+                neutral,
+                2,
+            ) {
+                self.sweep.close();
+                self.search_bar.close();
+                ctx.reset_focus = true;
+                self.active_screen = match i {
+                    0 => {
+                        let _ = self.workspace.refresh_court();
+                        TopScreen::Today
+                    }
+                    1 => TopScreen::Cases,
+                    2 => {
+                        let _ = self.workspace.refresh_court();
+                        TopScreen::Deadlines
+                    }
+                    _ => TopScreen::PdfSearch,
+                };
+            }
         }
 
         let open_case = self.current_open_case_context();
@@ -875,21 +997,42 @@ impl Screen for GideonDesktop {
             self.modals.open_import_media(&self.workspace, None);
         }
 
-        let user_label = match self.workspace.acting_user() {
-            Some(u) => theme::truncate_chars(&u.display_name, 16),
-            None => "Acting As".to_owned(),
-        };
-        if theme::btn(ui, tcols[3], &user_label, body, neutral) {
-            self.search_bar.close();
-            self.modals.open_switch_user(&self.workspace);
+        if self.mode == DesktopMode::Unified {
+            let user_label = match self.workspace.acting_user() {
+                Some(u) => theme::truncate_chars(&u.display_name, 14),
+                None => "Acting As".to_owned(),
+            };
+            if theme::btn(ui, tcols[3], &user_label, body, neutral) {
+                self.search_bar.close();
+                self.modals.open_switch_user(&self.workspace);
+            }
+        } else {
+            ui.label_styled(
+                tcols[3],
+                "Standalone Intake",
+                mono,
+                palette::MUTED,
+                Align::Centre,
+            );
         }
 
-        if theme::btn(ui, tcols[4], "Tools", body, neutral) {
+        if theme::btn(ui, tcols[4], "Lock", body, neutral) {
             self.search_bar.close();
-            let w = ui.menu_width(&TOOLS_ITEMS);
-            let x = (tcols[4].right() - w).max(bounds.x);
-            self.tools_menu
-                .open_at(x, tcols[4].bottom(), w, &TOOLS_ITEMS);
+            self.tools_menu.close();
+            self.lock.lock_now();
+            return;
+        }
+
+        if theme::btn(ui, tcols[5], "Tools", body, neutral) {
+            self.search_bar.close();
+            let items: &[&str] = if self.mode == DesktopMode::IntakeOnly {
+                &INTAKE_TOOLS_ITEMS
+            } else {
+                &TOOLS_ITEMS
+            };
+            let w = ui.menu_width(items);
+            let x = (tcols[5].right() - w).max(bounds.x);
+            self.tools_menu.open_at(x, tcols[5].bottom(), w, items);
         }
 
         // --- Main Active Screen ---
@@ -938,6 +1081,27 @@ impl Screen for GideonDesktop {
                         }
                     }
                     CourtAction::SeedDemo => self.run_tools_command(ToolsCommand::SeedDemo),
+                    CourtAction::PickLegalState {
+                        matter_id,
+                        matter_label,
+                        kind,
+                        current,
+                    } => {
+                        if self.require_user_or_prompt() {
+                            let summary = self
+                                .workspace
+                                .matter_workspace(&matter_id)
+                                .ok()
+                                .and_then(|mv| mv.matter.offer_summary);
+                            self.modals.open_legal_state_picker(
+                                matter_id,
+                                matter_label,
+                                kind,
+                                &current,
+                                summary.as_deref(),
+                            );
+                        }
+                    }
                     CourtAction::Toast(msg) => self.toast = msg,
                 },
                 TopScreen::Cases => match self.matter.draw(ui, main_rect, &mut self.workspace) {
@@ -1124,8 +1288,47 @@ impl Screen for GideonDesktop {
                     MatterAction::SeedDemo => {
                         self.run_tools_command(ToolsCommand::SeedDemo);
                     }
+                    MatterAction::PickLegalState {
+                        matter_id,
+                        matter_label,
+                        kind,
+                        current,
+                        summary,
+                    } => {
+                        if self.require_user_or_prompt() {
+                            self.modals.open_legal_state_picker(
+                                matter_id,
+                                matter_label,
+                                kind,
+                                &current,
+                                summary.as_deref(),
+                            );
+                        }
+                    }
+                    MatterAction::PickCaseDocument {
+                        matter_id,
+                        category,
+                    } => {
+                        let _ = self
+                            .picker_tx
+                            .send(PickerRequest::CaseDocumentFile { matter_id, category });
+                    }
                 },
                 TopScreen::Deadlines => self.draw_deadlines_screen(ui, main_rect),
+                TopScreen::PdfSearch => match self.pdf_folder_search.draw(ui, main_rect) {
+                    PdfFolderSearchAction::None => {}
+                    PdfFolderSearchAction::PickFolder => {
+                        let _ = self.picker_tx.send(PickerRequest::PdfSearchFolder);
+                    }
+                    PdfFolderSearchAction::OpenExternal(path) => {
+                        let _ = theme::open_external(&path);
+                        self.toast = format!(
+                            "Opened `{}` in an external OS application (outside Gideon).",
+                            path.display()
+                        );
+                    }
+                    PdfFolderSearchAction::Toast(msg) => self.toast = msg,
+                },
             }
         }
 
@@ -1149,23 +1352,37 @@ impl Screen for GideonDesktop {
         }
 
         if let Some(picked) = self.tools_menu.draw(ui, bounds) {
-            match picked {
-                0 => self.run_tools_command(ToolsCommand::AddDiscoveryFiles),
-                1 => self.run_tools_command(ToolsCommand::AddDiscoveryFolder),
-                2 => self.run_tools_command(ToolsCommand::ReferenceBinder),
-                3 => self.run_tools_command(ToolsCommand::MentionTriage),
-                4 => self.run_tools_command(ToolsCommand::ImportChargePack),
-                5 => self.run_tools_command(ToolsCommand::HardwareSetup),
-                6 => self.run_tools_command(ToolsCommand::IntakeQueue),
-                7 => self.run_tools_command(ToolsCommand::ToggleCoordinator),
-                8 => self.run_tools_command(ToolsCommand::CycleConcurrency),
-                9 => self.run_tools_command(ToolsCommand::BackupWorkspace),
-                10 => self.run_tools_command(ToolsCommand::RestoreWorkspace),
-                11 => self.run_tools_command(ToolsCommand::SeedDemo),
-                12 => self.run_tools_command(ToolsCommand::NewClient),
-                13 => self.run_tools_command(ToolsCommand::NewMatter),
-                14 => self.run_tools_command(ToolsCommand::NewSetting),
-                _ => self.run_tools_command(ToolsCommand::SwitchUser),
+            if self.mode == DesktopMode::IntakeOnly {
+                match picked {
+                    0 => self.run_tools_command(ToolsCommand::AddDiscoveryFiles),
+                    1 => self.run_tools_command(ToolsCommand::AddDiscoveryFolder),
+                    2 => self.run_tools_command(ToolsCommand::ReferenceBinder),
+                    3 => self.run_tools_command(ToolsCommand::HardwareSetup),
+                    4 => self.run_tools_command(ToolsCommand::IntakeQueue),
+                    5 => self.run_tools_command(ToolsCommand::ToggleCoordinator),
+                    6 => self.run_tools_command(ToolsCommand::CycleConcurrency),
+                    7 => self.run_tools_command(ToolsCommand::BackupWorkspace),
+                    _ => self.run_tools_command(ToolsCommand::RestoreWorkspace),
+                }
+            } else {
+                match picked {
+                    0 => self.run_tools_command(ToolsCommand::AddDiscoveryFiles),
+                    1 => self.run_tools_command(ToolsCommand::AddDiscoveryFolder),
+                    2 => self.run_tools_command(ToolsCommand::ReferenceBinder),
+                    3 => self.run_tools_command(ToolsCommand::MentionTriage),
+                    4 => self.run_tools_command(ToolsCommand::ImportChargePack),
+                    5 => self.run_tools_command(ToolsCommand::HardwareSetup),
+                    6 => self.run_tools_command(ToolsCommand::IntakeQueue),
+                    7 => self.run_tools_command(ToolsCommand::ToggleCoordinator),
+                    8 => self.run_tools_command(ToolsCommand::CycleConcurrency),
+                    9 => self.run_tools_command(ToolsCommand::BackupWorkspace),
+                    10 => self.run_tools_command(ToolsCommand::RestoreWorkspace),
+                    11 => self.run_tools_command(ToolsCommand::SeedDemo),
+                    12 => self.run_tools_command(ToolsCommand::NewClient),
+                    13 => self.run_tools_command(ToolsCommand::NewMatter),
+                    14 => self.run_tools_command(ToolsCommand::NewSetting),
+                    _ => self.run_tools_command(ToolsCommand::SwitchUser),
+                }
             }
         }
 
@@ -1387,6 +1604,21 @@ fn file_dialog_worker(
                 .set_title("Choose Discovery Folder")
                 .pick_folder()
                 .map(|folder| PickerResult::DiscoveryPaths(vec![folder])),
+            PickerRequest::CaseDocumentFile {
+                matter_id,
+                category,
+            } => rfd::FileDialog::new()
+                .set_title("Attach Ordinary Case Document (Privileged by default)")
+                .pick_file()
+                .map(|path| PickerResult::CaseDocumentFile {
+                    matter_id,
+                    category,
+                    path,
+                }),
+            PickerRequest::PdfSearchFolder => rfd::FileDialog::new()
+                .set_title("Choose PDF Folder to Search")
+                .pick_folder()
+                .map(PickerResult::PdfSearchFolder),
             PickerRequest::ReferenceBinderFolder => rfd::FileDialog::new()
                 .set_title("Choose Local Reference Binder Folder (PDFs)")
                 .pick_folder()
@@ -1467,13 +1699,24 @@ fn window_icon() -> Option<WindowIcon> {
     }
 }
 
-/// Starts the cross-platform `liminalkit` desktop workspace for one database path.
+/// Starts the unified cross-platform `liminalkit` desktop workspace (`gideon-desktop`).
 pub fn run(database: &Path) {
-    let screen = GideonDesktop::new(database);
-    let initial_title = if crate::is_dev_runtime() {
-        "Gideon [DEV]"
-    } else {
-        "Gideon"
+    run_with_mode(database, DesktopMode::Unified);
+}
+
+/// Starts the standalone Discovery Companion / Evidence Intake desktop (`gideon-intake`),
+/// opening only `evidence.sqlite` with zero `office.sqlite` coupling.
+pub fn run_intake_only(database: &Path) {
+    run_with_mode(database, DesktopMode::IntakeOnly);
+}
+
+fn run_with_mode(database: &Path, mode: DesktopMode) {
+    let screen = GideonDesktop::new(database, mode);
+    let initial_title = match (mode, crate::is_dev_runtime()) {
+        (DesktopMode::Unified, true) => "Gideon [DEV]",
+        (DesktopMode::Unified, false) => "Gideon",
+        (DesktopMode::IntakeOnly, true) => "Gideon Evidence Intake [DEV]",
+        (DesktopMode::IntakeOnly, false) => "Gideon Evidence Intake",
     };
     let mut config = WindowConfig::new(initial_title, 1280.0, 820.0).corner_resize();
     // Names the window to Wayland and X11 so the taskbar groups it with the

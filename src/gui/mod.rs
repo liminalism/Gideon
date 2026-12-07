@@ -11,17 +11,21 @@ use std::path::{Path, PathBuf};
 
 use evidence_adapter_protocol::{AdapterJobRequest, AdapterResultManifest};
 use office_core::{
-    AppearanceType, COMMON_LANGUAGES, ChargeTemplatePack, ChargeTemplateView, ChecklistItemStatus,
-    ChecklistStageTemplateView, CivilDate, ClientField, ClientProfile, ContactKind,
-    CountDispositionManner, CustodyState, DeadlineOrigin, DeadlineRow, JudgmentView,
-    MatterChecklistItemRow, MatterField, MatterLinkRelation, MatterProfile, MatterResolutionDraft,
-    MatterStatus, MentionTag, MentionTriageRow, NoteEntry, NoteKind, NoteScope, OfferState,
-    OfficeFixture, OfficeSearchHit, PossiblePerson, ProposedAppearance, ProposedChargeTemplate,
-    ProposedChecklistItem, ProposedClient, ProposedClientContact, ProposedCourt, ProposedDeadline,
-    ProposedJudgment, ProposedMatter, ProposedNote, ResolutionResult, Sex, UpcomingDeadlines,
+    AppearanceType, COMMON_LANGUAGES, CaseDocumentCategory, CaseDocumentRevisionRow,
+    CaseDocumentSearchHit, CaseDocumentView, ChargeTemplatePack, ChargeTemplateView,
+    ChecklistItemStatus, ChecklistStageTemplateView, CivilDate, ClientField, ClientProfile,
+    ContactKind, CountDispositionManner, CrossDbOperation, CustodyState, DeadlineOrigin,
+    DeadlineRow, DocumentStorageMode, JudgmentView, MatterChecklistItemRow, MatterField,
+    MatterLinkRelation, MatterProfile, MatterResolutionDraft, MatterStatus, MentionTag,
+    MentionTriageRow, NoteEntry, NoteKind, NoteScope, OfferState, OfficeFixture, OfficeSearchHit,
+    PossiblePerson, ProposedAppearance, ProposedCaseDocument, ProposedCaseDocumentRevision,
+    ProposedChargeTemplate, ProposedChecklistItem, ProposedClient, ProposedClientContact,
+    ProposedCourt, ProposedDeadline, ProposedJudgment, ProposedMatter, ProposedNote,
+    ResolutionResult, Sex, UpcomingDeadlines, office_vault_root_beside,
 };
 use rusqlite::params;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::{
     AcousticEventCandidateRow, AcousticReadiness, AdvocacyKind, AuthoredCharge,
@@ -317,6 +321,62 @@ impl AuthorKind {
 
 /// Platform-neutral state and operations for one database-backed workspace.
 ///
+/// Single authoritative context for the currently open matter or standalone
+/// evidence case.
+///
+/// Every case-scoped viewer, search, citation, note, and discovery import
+/// binds explicitly to this context so switching to an unlinked matter can
+/// never expose or import into a previous matter's evidence case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaseContext {
+    /// Owning client identifier when an office matter is open.
+    pub client_id: Option<String>,
+    /// Open office matter identifier, if any.
+    pub matter_id: Option<String>,
+    /// Display caption of the open matter or standalone evidence case.
+    pub label: String,
+    /// Linked evidence case identifier when present and valid in `evidence.sqlite`.
+    pub evidence_case_id: Option<CaseId>,
+    /// Named `evidence_case_id` that `office.sqlite` references when that case
+    /// is missing from `evidence.sqlite`.
+    pub missing_evidence_case_id: Option<String>,
+}
+
+/// Summary returned by [`Workspace::reconcile_cross_db_operations`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReconciliationReport {
+    /// Number of pending/failed operations reconciled successfully.
+    pub completed: usize,
+    /// Operations that still could not be reconciled, with their latest error.
+    pub remaining_failures: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum CrossDbPayload {
+    EnsureEvidenceCase {
+        matter_id: String,
+        case_id: String,
+        name: String,
+        reference: Option<String>,
+        jurisdiction: Option<String>,
+    },
+    SyncJudgmentCounts {
+        matter_id: String,
+        entered_on: String,
+        counts: Vec<SyncedJudgmentCount>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SyncedJudgmentCount {
+    evidence_charge_id: String,
+    posture: String,
+    disposition: String,
+    amended_statute: Option<String>,
+    amended_grade: Option<String>,
+}
+
 /// A workspace holds both halves of the product: the evidence kernel, and the
 /// office beside it. They never share a transaction and there is no foreign key
 /// between them — this struct is simply the place that has both open, the same
@@ -326,6 +386,7 @@ pub struct Workspace {
     store: Store,
     cases: Vec<(CaseId, String)>,
     active_case: Option<usize>,
+    active_context: Option<CaseContext>,
     enrichment: Option<EnrichmentSession>,
     office: Option<OfficeDesk>,
     acting_user: Option<ActingUser>,
@@ -336,37 +397,50 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    /// Opens (and, when absent, initializes) a case database.
+    /// Opens (and, when absent, initializes) a case database with its sibling office store.
     pub fn open(path: impl AsRef<Path>) -> GuiResult<Self> {
         let path = path.as_ref();
         let store = Store::open(path)?;
-        Self::with_store(Some(path.to_path_buf()), store)
+        Self::with_store(Some(path.to_path_buf()), store, true)
     }
 
-    /// Creates an in-memory workspace, primarily for adapters and tests.
+    /// Opens ONLY the evidence database (used by standalone `gideon-intake`),
+    /// never opening or creating `office.sqlite`.
+    pub fn open_evidence_only(path: impl AsRef<Path>) -> GuiResult<Self> {
+        let path = path.as_ref();
+        let store = Store::open(path)?;
+        Self::with_store(Some(path.to_path_buf()), store, false)
+    }
+
+    /// Creates an in-memory workspace, primarily for fixtures and tests.
     pub fn in_memory() -> GuiResult<Self> {
-        Self::with_store(None, Store::in_memory()?)
+        Self::with_store(None, Store::in_memory()?, true)
     }
 
-    fn with_store(database: Option<PathBuf>, store: Store) -> GuiResult<Self> {
+    fn with_store(database: Option<PathBuf>, store: Store, open_office: bool) -> GuiResult<Self> {
         let cases = docket_pairs(&store)?;
         let active_case = (!cases.is_empty()).then_some(0);
         // The office is a separate file beside the case database, and its
         // absence is not fatal: every evidence surface still reads, and the
         // Court pane says why it is empty rather than refusing to open.
-        let office = match &database {
-            Some(path) => OfficeDesk::open(OfficeDesk::beside(path)).ok(),
-            None => OfficeDesk::in_memory().ok(),
+        let office = if !open_office {
+            None
+        } else {
+            match &database {
+                Some(path) => OfficeDesk::open(OfficeDesk::beside(path)).ok(),
+                None => OfficeDesk::in_memory().ok(),
+            }
         };
         let docket_date = office
             .as_ref()
             .and_then(|desk| desk.today().ok())
             .unwrap_or_default();
-        Ok(Self {
+        let mut workspace = Self {
             database,
             store,
             cases,
             active_case,
+            active_context: None,
             enrichment: None,
             office,
             acting_user: None,
@@ -374,7 +448,10 @@ impl Workspace {
             docket_date,
             docket: None,
             deadlines: None,
-        })
+        };
+        // Retry any interrupted cross-database operations automatically on open.
+        let _ = workspace.reconcile_cross_db_operations();
+        Ok(workspace)
     }
 
     /// Database path, absent only for an in-memory workspace.
@@ -397,6 +474,25 @@ impl Workspace {
         self.active_case.and_then(|index| self.cases.get(index))
     }
 
+    /// Authoritative context for the currently open matter or standalone case.
+    pub fn active_context(&self) -> Option<&CaseContext> {
+        self.active_context.as_ref()
+    }
+
+    /// Clears the active evidence case selection without discarding the open
+    /// office matter, preventing stale cross-case display or import leakage.
+    pub fn clear_active_case(&mut self) {
+        self.active_case = None;
+        self.enrichment = None;
+    }
+
+    /// Clears both the authoritative context and active evidence selection
+    /// (for example when returning to the caseload list or Today docket).
+    pub fn clear_context(&mut self) {
+        self.active_context = None;
+        self.clear_active_case();
+    }
+
     /// Selects a case by its index in [`Self::cases`].
     pub fn select_case(&mut self, index: usize) -> GuiResult<()> {
         if index >= self.cases.len() {
@@ -405,6 +501,28 @@ impl Workspace {
         self.active_case = Some(index);
         self.enrichment = None;
         Ok(())
+    }
+
+    /// Selects a standalone evidence case (no office matter) as the
+    /// authoritative workspace context.
+    pub fn select_standalone_case_context(&mut self, case_id: &CaseId) -> GuiResult<CaseContext> {
+        self.refresh_cases()?;
+        let index = self
+            .cases
+            .iter()
+            .position(|(id, _)| id == case_id)
+            .ok_or_else(|| GuiError::new(format!("evidence case `{}` does not exist", case_id.0)))?;
+        let label = self.cases[index].1.clone();
+        self.select_case(index)?;
+        let ctx = CaseContext {
+            client_id: None,
+            matter_id: None,
+            label,
+            evidence_case_id: Some(case_id.clone()),
+            missing_evidence_case_id: None,
+        };
+        self.active_context = Some(ctx.clone());
+        Ok(ctx)
     }
 
     /// Opens a new empty case from a JSON payload and selects it.
@@ -1391,30 +1509,60 @@ impl Workspace {
 
     /// Selects the evidence case a matter points at.
     ///
-    /// Fails loudly rather than silently doing nothing: a matter with no case
-    /// and a matter naming a case the kernel does not hold are different
-    /// problems, and both are worth saying out loud.
+    /// Fails loudly rather than silently doing nothing — AND always clears any
+    /// previous active evidence selection first so an unlinked or broken-link
+    /// matter can never expose or import into a previous matter's case.
     pub fn select_matter(&mut self, matter_id: &str) -> GuiResult<CaseId> {
+        let ctx = self.select_matter_context(matter_id)?;
+        if let Some(case_id) = ctx.evidence_case_id {
+            return Ok(case_id);
+        }
+        if let Some(missing) = ctx.missing_evidence_case_id {
+            return Err(GuiError::new(format!(
+                "{} names case {missing}, which this evidence database does not hold.",
+                ctx.label
+            )));
+        }
+        Err(GuiError::new(format!(
+            "{} has no evidence case linked. Link one before reading its discovery.",
+            ctx.label
+        )))
+    }
+
+    /// Establishes an authoritative [`CaseContext`] for `matter_id`.
+    ///
+    /// Unlike [`Self::select_matter`], opening an unlinked matter succeeds and
+    /// explicitly clears `active_case` so no prior matter's discovery can leak
+    /// into searches, viewers, or imports.
+    pub fn select_matter_context(&mut self, matter_id: &str) -> GuiResult<CaseContext> {
         let office = self.office.as_ref().ok_or_else(no_office)?;
         let matter = office.store().matter_profile(matter_id)?;
-        let case_id = matter.evidence_case_id.ok_or_else(|| {
-            GuiError::new(format!(
-                "{} has no evidence case linked. Link one before reading its discovery.",
-                matter.caption
-            ))
-        })?;
-        let index = self
-            .cases
-            .iter()
-            .position(|(id, _)| id.0 == case_id)
-            .ok_or_else(|| {
-                GuiError::new(format!(
-                    "{} names case {case_id}, which this evidence database does not hold.",
-                    matter.caption
-                ))
-            })?;
-        self.select_case(index)?;
-        Ok(CaseId(case_id))
+        let _ = self.refresh_cases();
+        let (evidence_case_id, missing_evidence_case_id) = match matter.evidence_case_id {
+            Some(cid) => {
+                if let Some(index) = self.cases.iter().position(|(id, _)| id.0 == cid) {
+                    self.active_case = Some(index);
+                    self.enrichment = None;
+                    (Some(CaseId(cid)), None)
+                } else {
+                    self.clear_active_case();
+                    (None, Some(cid))
+                }
+            }
+            None => {
+                self.clear_active_case();
+                (None, None)
+            }
+        };
+        let ctx = CaseContext {
+            client_id: Some(matter.client_id),
+            matter_id: Some(matter.id),
+            label: matter.caption,
+            evidence_case_id,
+            missing_evidence_case_id,
+        };
+        self.active_context = Some(ctx.clone());
+        Ok(ctx)
     }
 
     /// Seeds the office fixture, anchored on today so it is worth looking at.
@@ -1573,13 +1721,10 @@ impl Workspace {
         formatted(&profile)
     }
 
-    /// Opens a matter, and its evidence case in the same flow.
-    ///
-    /// The kernel case is opened first, prefilled from the matter itself —
-    /// caption as name, court number as reference, court as jurisdiction — so
-    /// nothing is typed twice. A failure between the two writes leaves a case
-    /// with no matter, which is visible on the case list and linkable by hand,
-    /// rather than a matter naming a case that was never opened.
+    /// Opens a matter, and its evidence case in the same flow, backed by the
+    /// persistent cross-database operation journal so a partial write between
+    /// `office.sqlite` and `evidence.sqlite` reconciles automatically rather
+    /// than leaving an orphaned case.
     pub fn open_matter(&mut self, draft: &MatterDraft) -> GuiResult<String> {
         let author = self.acting_user_id()?;
         if self.office.is_none() {
@@ -1597,62 +1742,52 @@ impl Workspace {
             }
             None => None,
         };
+        let planned_new_case_id = match &draft.evidence {
+            EvidenceLink::OpenNewCase => Some(format!("case-{}", Uuid::now_v7())),
+            _ => None,
+        };
         let evidence_case_id = match &draft.evidence {
             EvidenceLink::None => None,
             EvidenceLink::Existing(case) => Some(case.0.clone()),
-            EvidenceLink::OpenNewCase => Some(
-                self.store
-                    .open_case(&ProposedCase {
-                        id: None,
-                        name: draft.caption.clone(),
-                        reference: draft.court_number.clone(),
-                        jurisdiction: court_name.clone(),
-                        production: None,
-                    })?
-                    .id,
-            ),
+            EvidenceLink::OpenNewCase => planned_new_case_id.clone(),
         };
-        let opened_new_case = matches!(draft.evidence, EvidenceLink::OpenNewCase);
         let office = self.office.as_ref().ok_or_else(no_office)?;
         let today = office.today()?;
-        let matter_id = office
-            .store()
-            .open_matter(&ProposedMatter {
-                id: None,
-                client_id: draft.client_id.clone(),
-                caption: draft.caption.clone(),
-                court_number: draft.court_number.clone(),
-                court_id: draft.court_id.clone(),
-                status: Some(draft.status),
-                custody_state: Some(draft.custody_state),
-                offer_state: Some(draft.offer_state),
-                offer_summary: None,
-                charge_summary: draft.charge_summary.clone(),
-                opened_on: Some(today),
-                last_contact_on: None,
-                evidence_case_id: evidence_case_id.clone(),
-                author_user_id: author,
-            })
-            .map_err(|error| {
-                if opened_new_case {
-                    GuiError::new(format!(
-                        "The evidence case opened but the matter did not: {error}. \
-                         The case is on the case list; link it from a matter by hand."
-                    ))
-                } else {
-                    error.into()
-                }
-            })?;
-        let profile = office.store().matter_profile(&matter_id)?;
-        self.refresh_cases()?;
-        if let Some(case_id) = &evidence_case_id
-            && let Some(index) = self
-                .cases
-                .iter()
-                .position(|(candidate, _)| &candidate.0 == case_id)
-        {
-            self.select_case(index)?;
+        let matter_id = office.store().open_matter(&ProposedMatter {
+            id: None,
+            client_id: draft.client_id.clone(),
+            caption: draft.caption.clone(),
+            court_number: draft.court_number.clone(),
+            court_id: draft.court_id.clone(),
+            status: Some(draft.status),
+            custody_state: Some(draft.custody_state),
+            offer_state: Some(draft.offer_state),
+            offer_summary: None,
+            charge_summary: draft.charge_summary.clone(),
+            opened_on: Some(today),
+            last_contact_on: None,
+            evidence_case_id: evidence_case_id.clone(),
+            author_user_id: author,
+        })?;
+        if let Some(new_case_id) = planned_new_case_id {
+            let payload = CrossDbPayload::EnsureEvidenceCase {
+                matter_id: matter_id.clone(),
+                case_id: new_case_id,
+                name: draft.caption.clone(),
+                reference: draft.court_number.clone(),
+                jurisdiction: court_name,
+            };
+            let op_id = self.record_cross_db_op("ensure_evidence_case", &payload)?;
+            self.execute_cross_db_op(&op_id, &payload)?;
         }
+        let profile = self
+            .office
+            .as_ref()
+            .ok_or_else(no_office)?
+            .store()
+            .matter_profile(&matter_id)?;
+        self.refresh_cases()?;
+        let _ = self.select_matter_context(&matter_id);
         self.refresh_court().ok();
         formatted(&profile)
     }
@@ -2247,7 +2382,7 @@ impl Workspace {
     }
 
     /// Opens a fresh evidence case prefilled from a matter that has none yet,
-    /// links it, and selects it.
+    /// links it via the cross-DB journal, and selects it.
     pub fn open_and_link_case_for_matter(&mut self, matter_id: &str) -> GuiResult<CaseId> {
         let _author = self.acting_user_id()?;
         let office = self.office.as_ref().ok_or_else(no_office)?;
@@ -2257,20 +2392,22 @@ impl Workspace {
             self.select_matter(matter_id)?;
             return Ok(id);
         }
-        let opened = self.store.open_case(&ProposedCase {
-            id: None,
+        let new_case_id = format!("case-{}", Uuid::now_v7());
+        let payload = CrossDbPayload::EnsureEvidenceCase {
+            matter_id: matter_id.to_owned(),
+            case_id: new_case_id.clone(),
             name: matter.caption,
             reference: matter.court_number,
             jurisdiction: matter.court,
-            production: None,
-        })?;
-        let case_id = CaseId(opened.id);
-        let office = self.office.as_ref().ok_or_else(no_office)?;
-        office.store().link_evidence_case(matter_id, &case_id.0)?;
+        };
+        let op_id = self.record_cross_db_op("ensure_evidence_case", &payload)?;
+        self.execute_cross_db_op(&op_id, &payload)?;
         self.refresh_cases()?;
-        self.select_matter(matter_id)?;
+        let ctx = self.select_matter_context(matter_id)?;
         self.refresh_court().ok();
-        Ok(case_id)
+        ctx.evidence_case_id.ok_or_else(|| {
+            GuiError::new("Evidence case was created but could not be selected for the matter.")
+        })
     }
 
     /// Records what happened at a court setting, supports per-matter resolution
@@ -2455,8 +2592,11 @@ impl Workspace {
             .ok_or_else(no_office)?
             .store_mut()
             .resolve_matter(matter_id, &owned)?;
-        if let Some(judgment) = &owned.judgment {
-            self.sync_judgment_counts_to_evidence(matter_id, judgment);
+        if let Some(judgment) = &owned.judgment
+            && let Err(err) = self.journal_and_sync_judgment_counts(matter_id, judgment)
+        {
+            self.refresh_court().ok();
+            return Err(err);
         }
         self.refresh_court().ok();
         Ok(result)
@@ -2476,20 +2616,275 @@ impl Workspace {
             .ok_or_else(no_office)?
             .store_mut()
             .record_judgment(&owned)?;
-        self.sync_judgment_counts_to_evidence(&owned.matter_id, &owned);
+        if let Err(err) = self.journal_and_sync_judgment_counts(&owned.matter_id, &owned) {
+            self.refresh_court().ok();
+            return Err(err);
+        }
         self.refresh_court().ok();
         Ok(view)
     }
 
-    fn sync_judgment_counts_to_evidence(&mut self, matter_id: &str, judgment: &ProposedJudgment) {
-        let evidence_case_id = self
-            .office
-            .as_ref()
-            .and_then(|o| o.store().matter_profile(matter_id).ok())
-            .and_then(|m| m.evidence_case_id);
-        let Some(case_id) = evidence_case_id.map(CaseId) else {
-            return;
+    /// Lists any unresolved (`pending` or `failed`) cross-database operations
+    /// persisted in `office.sqlite`.
+    pub fn unresolved_cross_db_operations(&self) -> GuiResult<Vec<CrossDbOperation>> {
+        let Some(office) = self.office.as_ref() else {
+            return Ok(Vec::new());
         };
+        Ok(office.store().unresolved_cross_db_operations()?)
+    }
+
+    /// Managed office document vault directory sibling to `office.sqlite`.
+    fn office_vault_root(&self) -> Option<PathBuf> {
+        self.database
+            .as_deref()
+            .map(|db| office_vault_root_beside(&OfficeDesk::beside(db)))
+    }
+
+    /// Attaches an ordinary (non-evidence) case document to `matter_id`,
+    /// defaulting to privileged and automatically extracting native searchable
+    /// text when `gui-liminal` is enabled.
+    pub fn attach_case_document(
+        &mut self,
+        matter_id: &str,
+        source_path: &Path,
+        title: Option<&str>,
+        category: CaseDocumentCategory,
+        is_privileged: bool,
+        storage_mode: DocumentStorageMode,
+        notes: Option<&str>,
+    ) -> GuiResult<CaseDocumentView> {
+        let author = self.acting_user_id()?;
+        let vault = self.office_vault_root();
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        let mut proposal = ProposedCaseDocument::new_privileged(
+            matter_id,
+            source_path.to_path_buf(),
+            category,
+            author,
+        );
+        if let Some(custom) = title.map(str::trim).filter(|s| !s.is_empty()) {
+            proposal.title = custom.to_owned();
+        }
+        proposal.is_privileged = is_privileged;
+        proposal.storage_mode = storage_mode;
+        proposal.notes = notes
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        #[cfg(feature = "gui-liminal")]
+        {
+            let extracted = desktop_common::pdf_search::extract_document_text(source_path);
+            if extracted.has_text {
+                proposal.extracted_text = Some(extracted.text);
+            }
+            proposal.page_count = extracted.page_count;
+            proposal.image_only_pages = extracted.image_only_pages;
+        }
+        Ok(office
+            .store()
+            .attach_case_document(&proposal, vault.as_deref())?)
+    }
+
+    /// Appends a new versioned revision to an existing ordinary case document.
+    pub fn add_case_document_revision(
+        &mut self,
+        document_id: &str,
+        source_path: &Path,
+        storage_mode: DocumentStorageMode,
+    ) -> GuiResult<CaseDocumentView> {
+        let author = self.acting_user_id()?;
+        let vault = self.office_vault_root();
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        #[cfg(feature = "gui-liminal")]
+        let (extracted_text, page_count, image_only_pages) = {
+            let ext = desktop_common::pdf_search::extract_document_text(source_path);
+            (
+                ext.has_text.then_some(ext.text),
+                ext.page_count,
+                ext.image_only_pages,
+            )
+        };
+        #[cfg(not(feature = "gui-liminal"))]
+        let (extracted_text, page_count, image_only_pages) = (None, None, 0_u32);
+        Ok(office.store().add_case_document_revision(
+            &ProposedCaseDocumentRevision {
+                document_id: document_id.to_owned(),
+                source_path: source_path.to_path_buf(),
+                storage_mode,
+                extracted_text,
+                page_count,
+                image_only_pages,
+                author_user_id: author,
+            },
+            vault.as_deref(),
+        )?)
+    }
+
+    /// Lists every ordinary case document attached to `matter_id`.
+    pub fn matter_documents(&self, matter_id: &str) -> GuiResult<Vec<CaseDocumentView>> {
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        Ok(office.store().matter_documents(matter_id)?)
+    }
+
+    /// Lists all historical revisions for one ordinary case document.
+    pub fn case_document_revisions(
+        &self,
+        document_id: &str,
+    ) -> GuiResult<Vec<CaseDocumentRevisionRow>> {
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        Ok(office.store().case_document_revisions(document_id)?)
+    }
+
+    /// Searches ordinary case documents via FTS5 (scoped to `matter_id` when given).
+    pub fn search_case_documents(
+        &self,
+        matter_id: Option<&str>,
+        query: &str,
+        limit: u32,
+    ) -> GuiResult<Vec<CaseDocumentSearchHit>> {
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        Ok(office
+            .store()
+            .search_case_documents(matter_id, query, limit)?)
+    }
+
+    /// Updates the privilege classification of an ordinary case document.
+    pub fn update_case_document_privilege(
+        &mut self,
+        document_id: &str,
+        is_privileged: bool,
+    ) -> GuiResult<()> {
+        let _author = self.acting_user_id()?;
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        Ok(office
+            .store()
+            .update_case_document_privilege(document_id, is_privileged)?)
+    }
+
+    /// Updates the category of an ordinary case document.
+    pub fn update_case_document_category(
+        &mut self,
+        document_id: &str,
+        category: CaseDocumentCategory,
+    ) -> GuiResult<()> {
+        let _author = self.acting_user_id()?;
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        Ok(office
+            .store()
+            .update_case_document_category(document_id, category)?)
+    }
+
+    /// Verifies the stored SHA-256 hash of one case document revision on disk.
+    pub fn verify_case_document_hash(&self, revision_id: &str) -> GuiResult<bool> {
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        Ok(office.store().verify_case_document_hash(revision_id)?)
+    }
+
+    /// Retries all unresolved cross-database operations recorded in
+    /// `office.sqlite` against `evidence.sqlite`.
+    pub fn reconcile_cross_db_operations(&mut self) -> GuiResult<ReconciliationReport> {
+        let ops = self.unresolved_cross_db_operations()?;
+        let mut report = ReconciliationReport::default();
+        for op in ops {
+            match serde_json::from_str::<CrossDbPayload>(&op.payload_json) {
+                Ok(payload) => match self.execute_cross_db_op(&op.id, &payload) {
+                    Ok(()) => report.completed += 1,
+                    Err(err) => report.remaining_failures.push((op.id, err.to_string())),
+                },
+                Err(err) => {
+                    let message = format!("corrupt cross-db operation payload: {err}");
+                    if let Some(office) = self.office.as_ref() {
+                        let _ = office.store().mark_cross_db_operation_failed(&op.id, &message);
+                    }
+                    report.remaining_failures.push((op.id, message));
+                }
+            }
+        }
+        if report.completed > 0 {
+            let _ = self.refresh_cases();
+        }
+        Ok(report)
+    }
+
+    fn record_cross_db_op(&self, kind: &str, payload: &CrossDbPayload) -> GuiResult<String> {
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        let json = serde_json::to_string(payload)?;
+        Ok(office.store().record_cross_db_operation(kind, &json)?.id)
+    }
+
+    fn execute_cross_db_op(&mut self, op_id: &str, payload: &CrossDbPayload) -> GuiResult<()> {
+        let result = match payload {
+            CrossDbPayload::EnsureEvidenceCase {
+                matter_id,
+                case_id,
+                name,
+                reference,
+                jurisdiction,
+            } => self.apply_ensure_evidence_case(
+                matter_id,
+                case_id,
+                name,
+                reference.as_deref(),
+                jurisdiction.as_deref(),
+            ),
+            CrossDbPayload::SyncJudgmentCounts {
+                matter_id,
+                counts,
+                ..
+            } => self.apply_sync_judgment_counts(matter_id, counts),
+        };
+        match result {
+            Ok(()) => {
+                if let Some(office) = self.office.as_ref() {
+                    office.store().mark_cross_db_operation_completed(op_id)?;
+                }
+                Ok(())
+            }
+            Err(err) => {
+                if let Some(office) = self.office.as_ref() {
+                    let _ = office
+                        .store()
+                        .mark_cross_db_operation_failed(op_id, &err.to_string());
+                }
+                Err(err)
+            }
+        }
+    }
+
+    fn apply_ensure_evidence_case(
+        &mut self,
+        matter_id: &str,
+        case_id: &str,
+        name: &str,
+        reference: Option<&str>,
+        jurisdiction: Option<&str>,
+    ) -> GuiResult<()> {
+        self.refresh_cases()?;
+        let exists = self.cases.iter().any(|(id, _)| id.0 == case_id);
+        if !exists {
+            self.store.open_case(&ProposedCase {
+                id: Some(case_id.to_owned()),
+                name: name.to_owned(),
+                reference: reference.map(str::to_owned),
+                jurisdiction: jurisdiction.map(str::to_owned),
+                production: None,
+            })?;
+        }
+        let office = self.office.as_ref().ok_or_else(no_office)?;
+        let matter = office.store().matter_profile(matter_id)?;
+        if matter.evidence_case_id.as_deref() != Some(case_id) {
+            office.store().link_evidence_case(matter_id, case_id)?;
+        }
+        self.refresh_cases()?;
+        Ok(())
+    }
+
+    fn journal_and_sync_judgment_counts(
+        &mut self,
+        matter_id: &str,
+        judgment: &ProposedJudgment,
+    ) -> GuiResult<()> {
+        let mut counts = Vec::new();
         for count in &judgment.counts {
             let Some(charge_id) = count
                 .evidence_charge_id
@@ -2504,8 +2899,8 @@ impl Workspace {
                 | CountDispositionManner::NollePros
                 | CountDispositionManner::DiversionDeferred
                 | CountDispositionManner::BenchAcquittal
-                | CountDispositionManner::JuryAcquittal => crate::ChargePosture::Dismissed,
-                _ => crate::ChargePosture::Charged,
+                | CountDispositionManner::JuryAcquittal => "dismissed",
+                _ => "charged",
             };
             let mut disp = format!("{}: {}", judgment.entered_on, count.manner.label());
             if let Some(terms) = count
@@ -2517,15 +2912,67 @@ impl Workspace {
                 disp.push_str(" — ");
                 disp.push_str(terms);
             }
-            let _ = self.store.dispose_charge(
+            counts.push(SyncedJudgmentCount {
+                evidence_charge_id: charge_id.to_owned(),
+                posture: posture.to_owned(),
+                disposition: disp,
+                amended_statute: count.amended_statute.clone(),
+                amended_grade: count.amended_grade.clone(),
+            });
+        }
+        if counts.is_empty() {
+            return Ok(());
+        }
+        let payload = CrossDbPayload::SyncJudgmentCounts {
+            matter_id: matter_id.to_owned(),
+            entered_on: judgment.entered_on.clone(),
+            counts,
+        };
+        let op_id = self.record_cross_db_op("sync_judgment_counts", &payload)?;
+        self.execute_cross_db_op(&op_id, &payload)
+    }
+
+    fn apply_sync_judgment_counts(
+        &mut self,
+        matter_id: &str,
+        counts: &[SyncedJudgmentCount],
+    ) -> GuiResult<()> {
+        let evidence_case_id = self
+            .office
+            .as_ref()
+            .ok_or_else(no_office)?
+            .store()
+            .matter_profile(matter_id)?
+            .evidence_case_id;
+        let Some(case_id) = evidence_case_id.map(CaseId) else {
+            return Ok(());
+        };
+        let mut failures = Vec::new();
+        for count in counts {
+            let posture = if count.posture == "dismissed" {
+                crate::ChargePosture::Dismissed
+            } else {
+                crate::ChargePosture::Charged
+            };
+            if let Err(err) = self.store.dispose_charge(
                 &case_id,
-                charge_id,
+                &count.evidence_charge_id,
                 posture,
-                Some(&disp),
+                Some(&count.disposition),
                 count.amended_statute.as_deref(),
                 count.amended_grade.as_deref(),
-            );
+            ) {
+                failures.push(format!("{}: {err}", count.evidence_charge_id));
+            }
         }
+        if !failures.is_empty() {
+            return Err(GuiError::new(format!(
+                "Judgment saved in office.sqlite, but syncing {} charge disposition(s) to evidence.sqlite failed (queued for retry): {}",
+                failures.len(),
+                failures.join("; ")
+            )));
+        }
+        Ok(())
     }
 
     /// Links two matters of the same client with a typed relation and optional

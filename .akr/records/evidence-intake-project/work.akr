@@ -1387,6 +1387,25 @@ record evidence-intake-project.office.calendar-and-docket/1 : work {
     part_of [ @evidence-intake-project.office.court-office-foundation ]
 }
 
+record evidence-intake-project.office.case-integrity-and-split-impl/1 : work {
+    title "Implement CaseContext isolation, cross-DB journal, 3-target office/intake split, PDF search, and ordinary case docs"
+    state completed
+    intent """
+        Fix P0 cross-case leakage, silent cross-database judgment/case sync failures, and single-click legal state cycling; extract desktop-common with in-viewer PDF Ctrl+F, ad-hoc folder PDF search, geometric multi-column clustering, and inactivity lock; add privileged ordinary case document management to office-core; split standalone gideon-office and gideon-intake binaries alongside unified gideon-desktop; and upgrade daily-driver UX to 4 symmetric tabs with Client Overview, per-case session restore, Today summary cards, and plain-language labels.
+        """
+    acceptance {
+        check workspace-tests-and-builds {
+            statement """
+                All three desktop binaries build cleanly and the full workspace test suite passes.
+                """
+            method command
+            command "cargo test --workspace"
+            passed_at git:bba6441ecb96a56d7f7fd124dd12705e0b8fc6d7
+        }
+    }
+    author "dk"
+}
+
 record evidence-intake-project.office.client-sheet-bridge/1 : work {
     title "ClientSheet read model and the evidence bridge: resolved citations, derived discovery line, privileged issue flags"
     state completed

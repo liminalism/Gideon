@@ -1,0 +1,37 @@
+[package]
+name = "desktop-common"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+description = "Shared lightweight desktop UI primitives, embedded PDF viewer with Ctrl+F, and native PDF/document text search"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "desktop_common"
+path = "src/lib.rs"
+
+[dependencies]
+exprim = { git = "https://github.com/liminalism/exprim", rev = "3657aaa799dc454e80cff7712664a278f6d5887f" }
+liminalkit = { git = "https://github.com/liminalism/liminalkit", rev = "2ae1bc6f9e016c9f036957ed9a3802701b185c6c" }
+quick-xml = "0.41.0"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+must_use_candidate = "allow"
+too_many_lines = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+doc_markdown = "allow"

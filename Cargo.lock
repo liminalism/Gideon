@@ -1066,6 +1066,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "desktop-common"
+version = "0.1.0"
+dependencies = [
+ "exprim",
+ "liminalkit",
+ "quick-xml",
+ "tempfile",
+ "zip",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1661,6 +1672,7 @@ name = "gideon"
 version = "0.4.1"
 dependencies = [
  "clap",
+ "desktop-common",
  "evidence-adapter-protocol",
  "exprim",
  "hex",
@@ -3125,12 +3137,24 @@ dependencies = [
 name = "office-core"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.21",
  "uuid",
+]
+
+[[package]]
+name = "office-desktop"
+version = "0.1.0"
+dependencies = [
+ "desktop-common",
+ "liminalkit",
+ "office-core",
+ "rfd",
 ]
 
 [[package]]

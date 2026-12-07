@@ -1309,3 +1309,223 @@ fn charges_can_be_amended_and_disposed_in_kernel_views() {
     assert_eq!(disposed.citation.as_deref(), Some("46.2-896"));
     assert_eq!(disposed.grade.as_deref(), Some("M1"));
 }
+
+#[test]
+fn case_context_isolation() {
+    let mut ws = workspace_with_user();
+    ws.create_client(&ClientDraft {
+        display_name: "Miller, Jordan".to_owned(),
+        ..ClientDraft::default()
+    })
+    .expect("create client");
+    let client_id = ws.office_clients().expect("clients")[0].0.clone();
+
+    // Matter A has a linked evidence case.
+    ws.open_matter(&MatterDraft {
+        client_id: client_id.clone(),
+        caption: "State v. Miller (Linked)".to_owned(),
+        court_number: Some("26-CR-1001".to_owned()),
+        court_id: None,
+        status: MatterStatus::Open,
+        custody_state: CustodyState::Out,
+        offer_state: OfferState::None,
+        charge_summary: None,
+        evidence: EvidenceLink::OpenNewCase,
+    })
+    .expect("open matter A");
+
+    // Matter B has NO linked evidence case.
+    ws.open_matter(&MatterDraft {
+        client_id: client_id.clone(),
+        caption: "State v. Miller (Unlinked)".to_owned(),
+        court_number: Some("26-CR-1002".to_owned()),
+        court_id: None,
+        status: MatterStatus::Open,
+        custody_state: CustodyState::Out,
+        offer_state: OfferState::None,
+        charge_summary: None,
+        evidence: EvidenceLink::None,
+    })
+    .expect("open matter B");
+
+    let matters = ws.office_matters_of_client(&client_id).expect("matters");
+    let matter_a = matters
+        .iter()
+        .find(|(_, label)| label.contains("26-CR-1001"))
+        .expect("matter A")
+        .0
+        .clone();
+    let matter_b = matters
+        .iter()
+        .find(|(_, label)| label.contains("26-CR-1002"))
+        .expect("matter B")
+        .0
+        .clone();
+    let case_a = ws
+        .matter_workspace(&matter_a)
+        .expect("matter A workspace")
+        .matter
+        .evidence_case_id
+        .expect("case A id");
+
+    // Opening Matter A selects Case A.
+    let ctx_a = ws.select_matter_context(&matter_a).expect("select A");
+    assert_eq!(
+        ctx_a.evidence_case_id.as_ref().map(|c| c.0.as_str()),
+        Some(case_a.as_str())
+    );
+    assert_eq!(
+        ws.active_case().map(|(c, _)| c.0.as_str()),
+        Some(case_a.as_str())
+    );
+
+    // Switching to unlinked Matter B MUST clear active_case so Case A cannot leak.
+    let ctx_b = ws.select_matter_context(&matter_b).expect("select B");
+    assert_eq!(ctx_b.matter_id.as_deref(), Some(matter_b.as_str()));
+    assert_eq!(ctx_b.evidence_case_id, None);
+    assert_eq!(
+        ws.active_case(),
+        None,
+        "switching to an unlinked matter must clear the previous matter's active_case"
+    );
+
+    // Even legacy select_matter() on an unlinked matter clears prior active_case.
+    ws.select_matter(&matter_a).expect("re-select A");
+    assert!(ws.active_case().is_some());
+    assert!(ws.select_matter(&matter_b).is_err());
+    assert_eq!(
+        ws.active_case(),
+        None,
+        "failed select_matter must never leave the previous case selected"
+    );
+
+    // Creating & linking discovery on Matter B allocates a brand-new CaseId distinct from Case A.
+    let case_b = ws
+        .open_and_link_case_for_matter(&matter_b)
+        .expect("link discovery on B");
+    assert_ne!(case_b.0, case_a);
+    assert_eq!(
+        ws.active_case().map(|(c, _)| c.0.as_str()),
+        Some(case_b.0.as_str())
+    );
+}
+
+#[test]
+fn cross_db_reconciliation_journal() {
+    use office_core::{
+        CountDispositionManner, ProposedCountDisposition, ProposedJudgment, SentenceConcurrency,
+    };
+
+    let mut ws = workspace_with_user();
+    ws.create_client(&ClientDraft {
+        display_name: "Wilson, Alex".to_owned(),
+        ..ClientDraft::default()
+    })
+    .expect("create client");
+    let client_id = ws.office_clients().expect("clients")[0].0.clone();
+
+    ws.open_matter(&MatterDraft {
+        client_id: client_id.clone(),
+        caption: "State v. Wilson".to_owned(),
+        court_number: Some("26-CR-2001".to_owned()),
+        court_id: None,
+        status: MatterStatus::Open,
+        custody_state: CustodyState::Out,
+        offer_state: OfferState::None,
+        charge_summary: None,
+        evidence: EvidenceLink::OpenNewCase,
+    })
+    .expect("open matter with new case");
+    let matter_id = ws
+        .office_matters_of_client(&client_id)
+        .expect("matters")[0]
+        .0
+        .clone();
+
+    // Journaled matter+case creation should finish with zero unresolved ops.
+    assert!(
+        ws.unresolved_cross_db_operations()
+            .expect("unresolved ops")
+            .is_empty()
+    );
+
+    // Recording a judgment naming a charge that does not yet exist in evidence.sqlite
+    // MUST NOT silently discard the failure: it errors and persists a failed journal op.
+    let missing_charge_id = "charge-delayed-sync-001".to_owned();
+    let judgment = ProposedJudgment {
+        id: None,
+        matter_id: matter_id.clone(),
+        entered_on: "2026-12-01".to_owned(),
+        summary: Some("Dismissed on motion".to_owned()),
+        incarceration_imposed: None,
+        incarceration_suspended: None,
+        sentence_concurrency: SentenceConcurrency::NotApplicable,
+        concurrent_with_matter_id: None,
+        credit_granted_days: None,
+        supervision_term: None,
+        supervision_ends_on: None,
+        fines_and_costs: None,
+        restitution: None,
+        diversion_review_on: None,
+        collateral_terms: None,
+        appeal_rights_advised_on: None,
+        appeal_client_election: None,
+        appeal_advice_notes: None,
+        counts: vec![ProposedCountDisposition {
+            count_ordinal: 1,
+            count_label: "Count 1 — Trespass".to_owned(),
+            original_statute: Some("18.2-119".to_owned()),
+            original_grade: Some("M1".to_owned()),
+            amended_statute: Some("18.2-119".to_owned()),
+            amended_grade: Some("M1".to_owned()),
+            manner: CountDispositionManner::DismissedPreTrial,
+            sentence_terms: Some("Dismissed on motion".to_owned()),
+            notes: None,
+            evidence_charge_id: Some(missing_charge_id.clone()),
+        }],
+        author_user_id: String::new(),
+    };
+    let err = ws
+        .record_judgment(&judgment)
+        .expect_err("syncing against missing evidence charge must surface error");
+    assert!(
+        err.to_string().contains("queued for retry"),
+        "unexpected error: {err}"
+    );
+    let unresolved = ws.unresolved_cross_db_operations().expect("unresolved");
+    assert_eq!(unresolved.len(), 1);
+    assert_eq!(unresolved[0].kind, "sync_judgment_counts");
+    assert_eq!(unresolved[0].status, "failed");
+
+    // Once the charge exists in evidence.sqlite, reconciliation retries and clears the journal.
+    ws.select_matter(&matter_id).expect("select matter");
+    let charge_payload = serde_json::json!({
+        "id": missing_charge_id,
+        "label": "Trespass",
+        "citation": "18.2-119",
+        "posture": "charged",
+        "grade": "M1",
+        "elements": [{ "text": "Unlawful entry" }]
+    })
+    .to_string();
+    ws.author_json(gideon::gui::AuthorKind::Charge, &charge_payload)
+        .expect("author charge");
+
+    let report = ws
+        .reconcile_cross_db_operations()
+        .expect("reconcile pending cross-db ops");
+    assert_eq!(report.completed, 1);
+    assert!(report.remaining_failures.is_empty());
+    assert!(
+        ws.unresolved_cross_db_operations()
+            .expect("unresolved after reconcile")
+            .is_empty()
+    );
+    let standing = ws.case_standing_data().expect("standing");
+    let synced = standing
+        .charges
+        .iter()
+        .find(|c| c.id == "charge-delayed-sync-001")
+        .expect("synced charge");
+    assert_eq!(synced.posture, "dismissed");
+}

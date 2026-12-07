@@ -95,6 +95,18 @@ pub struct ModalHost {
 }
 
 #[allow(clippy::large_enum_variant, clippy::type_complexity)]
+/// Substantive legal status field edited through an explicit chooser modal
+/// rather than accidental single-click cycling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LegalStatePickerKind {
+    /// Client custody status on a matter.
+    Custody,
+    /// Plea offer status (with optional offer summary) on a matter.
+    Offer,
+    /// Overall matter posture / status.
+    MatterStatus,
+}
+
 enum ActiveModal {
     SwitchUser {
         users: Vec<(String, String, String)>,
@@ -193,6 +205,13 @@ enum ActiveModal {
         body: TextAreaState,
     },
     DropDiscovery {
+        /// When an office matter is currently visible, binds the import
+        /// explicitly to `(matter_id, display_label)` so files can never land
+        /// in another matter's evidence case.
+        bound_matter: Option<(String, String)>,
+        /// Explicit evidence case already linked to `bound_matter` (or
+        /// standalone open case), if any.
+        bound_case_id: Option<CaseId>,
         cases: Vec<(CaseId, String)>,
         case_idx: usize,
         new_case_name: TextFieldState,
@@ -200,6 +219,13 @@ enum ActiveModal {
         production_label: TextFieldState,
         storage_mode: crate::StorageMode,
         file_scroll: ScrollState,
+    },
+    LegalStatePicker {
+        matter_id: String,
+        matter_label: String,
+        kind: LegalStatePickerKind,
+        selected_idx: usize,
+        summary: TextFieldState,
     },
     LinkEvidence {
         content_id: String,
@@ -698,11 +724,63 @@ impl ModalHost {
         self.overlay.open_dialog((520, 340));
     }
 
+    /// Opens an explicit selection dialog for a substantive legal status
+    /// (`CustodyState`, `OfferState`, or `MatterStatus`) so an accidental click
+    /// can never silently mutate a legal record.
+    pub fn open_legal_state_picker(
+        &mut self,
+        matter_id: String,
+        matter_label: String,
+        kind: LegalStatePickerKind,
+        current_value: &str,
+        current_summary: Option<&str>,
+    ) {
+        let selected_idx = match kind {
+            LegalStatePickerKind::Custody => CustodyState::ALL
+                .iter()
+                .position(|c| c.as_str() == current_value)
+                .unwrap_or(0),
+            LegalStatePickerKind::Offer => OfferState::ALL
+                .iter()
+                .position(|o| o.as_str() == current_value)
+                .unwrap_or(0),
+            LegalStatePickerKind::MatterStatus => MatterStatus::ALL
+                .iter()
+                .position(|s| s.as_str() == current_value)
+                .unwrap_or(0),
+        };
+        self.active = Some(ActiveModal::LegalStatePicker {
+            matter_id,
+            matter_label,
+            kind,
+            selected_idx,
+            summary: TextFieldState::with_text(current_summary.unwrap_or_default()),
+        });
+        self.error = None;
+        self.focused_once = false;
+        let h = match kind {
+            LegalStatePickerKind::MatterStatus => 390,
+            LegalStatePickerKind::Offer => 380,
+            LegalStatePickerKind::Custody => 320,
+        };
+        self.overlay.open_dialog((440, h));
+    }
+
     /// Opens the Media / Discovery Importer modal (optionally pre-populated
-    /// with dropped or picked files).
+    /// with dropped or picked files), explicitly bound to the visible
+    /// [`crate::gui::CaseContext`] when a matter or case is open.
     pub fn open_import_media(&mut self, workspace: &Workspace, plan: Option<DiscoveryDropPlan>) {
         let cases = workspace.cases().to_vec();
-        let active_id = workspace.active_case().map(|(id, _)| id.clone());
+        let active_ctx = workspace.active_context().cloned();
+        let bound_matter = active_ctx
+            .as_ref()
+            .and_then(|ctx| ctx.matter_id.clone().map(|mid| (mid, ctx.label.clone())));
+        let bound_case_id = active_ctx
+            .as_ref()
+            .and_then(|ctx| ctx.evidence_case_id.clone());
+        let active_id = bound_case_id
+            .clone()
+            .or_else(|| workspace.active_case().map(|(id, _)| id.clone()));
         let case_idx = active_id
             .as_ref()
             .and_then(|aid| cases.iter().position(|(id, _)| id == aid))
@@ -714,6 +792,8 @@ impl ModalHost {
         });
         let label = plan.suggested_production_label.clone();
         self.active = Some(ActiveModal::DropDiscovery {
+            bound_matter,
+            bound_case_id,
             cases,
             case_idx,
             new_case_name: TextFieldState::with_text(if label.is_empty() {
@@ -1225,6 +1305,11 @@ impl ModalHost {
             Some(ActiveModal::LogOutcome { .. }) => "Log Outcome",
             Some(ActiveModal::QuickNote { .. }) => "Note",
             Some(ActiveModal::DropDiscovery { .. }) => "Import Media & Discovery",
+            Some(ActiveModal::LegalStatePicker { kind, .. }) => match kind {
+                LegalStatePickerKind::Custody => "Update Custody Status",
+                LegalStatePickerKind::Offer => "Update Plea Offer Status",
+                LegalStatePickerKind::MatterStatus => "Update Case Status",
+            },
             Some(ActiveModal::LinkEvidence { .. }) => "Link Evidence",
             Some(ActiveModal::NewCharge { .. }) => "Add Charge & Office Templates",
             Some(ActiveModal::NewPropositionForElement { .. }) => "Add Proposition to Element",
@@ -2636,6 +2721,8 @@ impl ModalHost {
                 }
 
                 ActiveModal::DropDiscovery {
+                    bound_matter,
+                    bound_case_id,
                     cases,
                     case_idx,
                     new_case_name,
@@ -2665,8 +2752,22 @@ impl ModalHost {
                         ],
                     );
 
-                    // Target Case row (existing case selector or new case name)
-                    if cases.is_empty() {
+                    // Target Case row: explicitly locked when an office matter is visible.
+                    if let Some((_, matter_label)) = bound_matter {
+                        let crow = hstack(rows[0], gap, &[Length::Px(ui.px(96)), Length::FILL]);
+                        ui.desktop_label(crow[0], "Destination", palette::MUTED, Align::Left);
+                        let target_desc = if bound_case_id.is_some() {
+                            format!("{matter_label} (linked discovery)")
+                        } else {
+                            format!("{matter_label} (will create & link discovery)")
+                        };
+                        ui.desktop_label(
+                            crow[1],
+                            &theme::truncate_chars(&target_desc, 64),
+                            palette::ACCENT,
+                            Align::Left,
+                        );
+                    } else if cases.is_empty() {
                         let crow = hstack(rows[0], gap, &[Length::Px(ui.px(96)), Length::FILL]);
                         ui.desktop_label(crow[0], "New Case *", palette::MUTED, Align::Left);
                         ui.text_field(new_case_name, crow[1], "Case name", false, false);
@@ -2819,7 +2920,15 @@ impl ModalHost {
                             error_out = Some("Pick or drop at least one discovery file.".to_owned());
                             return;
                         }
-                        let target_case_id = if cases.is_empty() {
+                        let target_case_id = if let Some((mid, _)) = bound_matter.as_ref() {
+                            match workspace.open_and_link_case_for_matter(mid) {
+                                Ok(cid) => Some(cid),
+                                Err(err) => {
+                                    error_out = Some(err.to_string());
+                                    return;
+                                }
+                            }
+                        } else if cases.is_empty() {
                             let cname = new_case_name.text().trim();
                             let cname = if cname.is_empty() { "New Case" } else { cname };
                             let json = serde_json::json!({ "name": cname }).to_string();
@@ -5660,6 +5769,131 @@ impl ModalHost {
                             },
                             Align::Left,
                         );
+                    }
+                }
+                ActiveModal::LegalStatePicker {
+                    matter_id,
+                    matter_label,
+                    kind,
+                    selected_idx,
+                    summary,
+                } => {
+                    let labels: Vec<&'static str> = match kind {
+                        LegalStatePickerKind::Custody => {
+                            CustodyState::ALL.iter().map(|v| v.as_str()).collect()
+                        }
+                        LegalStatePickerKind::Offer => {
+                            OfferState::ALL.iter().map(|v| v.as_str()).collect()
+                        }
+                        LegalStatePickerKind::MatterStatus => {
+                            MatterStatus::ALL.iter().map(|v| v.as_str()).collect()
+                        }
+                    };
+                    let has_summary = matches!(kind, LegalStatePickerKind::Offer);
+                    let mut lengths = vec![Length::Px(ui.px(22))];
+                    for _ in &labels {
+                        lengths.push(Length::Px(ui.px(28)));
+                    }
+                    if has_summary {
+                        lengths.push(Length::Px(ui.px(28)));
+                    }
+                    lengths.push(Length::FILL);
+                    lengths.push(Length::Px(ui.px(20)));
+                    lengths.push(Length::Px(ui.px(32)));
+                    let rows = vstack(inner, ui.px(5), &lengths);
+
+                    ui.desktop_label(
+                        rows[0],
+                        &theme::truncate_chars(matter_label, 52),
+                        palette::MUTED,
+                        Align::Left,
+                    );
+                    for (idx, raw) in labels.iter().enumerate() {
+                        let style = if *selected_idx == idx {
+                            primary
+                        } else {
+                            neutral
+                        };
+                        let label = if *selected_idx == idx {
+                            format!("[x] {}", theme::pretty_enum(raw))
+                        } else {
+                            format!("[ ] {}", theme::pretty_enum(raw))
+                        };
+                        if theme::btn(ui, rows[1 + idx], &label, body_style, style) {
+                            *selected_idx = idx;
+                        }
+                    }
+                    let next_row = 1 + labels.len();
+                    if has_summary {
+                        let srow =
+                            hstack(rows[next_row], gap, &[Length::Px(ui.px(74)), Length::FILL]);
+                        ui.desktop_label(srow[0], "Summary", palette::MUTED, Align::Left);
+                        ui.text_field(
+                            summary,
+                            srow[1],
+                            "Optional offer terms / expiration...",
+                            false,
+                            false,
+                        );
+                    }
+                    let err_row = rows.len() - 2;
+                    let btn_row = rows.len() - 1;
+                    if let Some(err) = &error_out {
+                        ui.desktop_label(rows[err_row], err, palette::DANGER_TEXT, Align::Left);
+                    }
+                    let btns = hstack(
+                        rows[btn_row],
+                        gap,
+                        &[Length::FILL, Length::Px(ui.px(92)), Length::Px(ui.px(124))],
+                    );
+                    if theme::btn(ui, btns[1], "Cancel", body_style, neutral) {
+                        close_now = true;
+                    }
+                    if theme::btn(ui, btns[2], "Save Change", body_style, primary) {
+                        let save_res = match kind {
+                            LegalStatePickerKind::Custody => {
+                                let chosen =
+                                    CustodyState::ALL[*selected_idx % CustodyState::ALL.len()];
+                                workspace.update_custody_state(matter_id, chosen).map(|_| {
+                                    format!(
+                                        "Custody updated to {}.",
+                                        theme::pretty_enum(chosen.as_str())
+                                    )
+                                })
+                            }
+                            LegalStatePickerKind::Offer => {
+                                let chosen = OfferState::ALL[*selected_idx % OfferState::ALL.len()];
+                                workspace
+                                    .update_offer_state(
+                                        matter_id,
+                                        chosen,
+                                        opt(summary.text()).as_deref(),
+                                    )
+                                    .map(|_| {
+                                        format!(
+                                            "Offer updated to {}.",
+                                            theme::pretty_enum(chosen.as_str())
+                                        )
+                                    })
+                            }
+                            LegalStatePickerKind::MatterStatus => {
+                                let chosen =
+                                    MatterStatus::ALL[*selected_idx % MatterStatus::ALL.len()];
+                                workspace.update_matter_status(matter_id, chosen).map(|_| {
+                                    format!(
+                                        "Case status updated to {}.",
+                                        theme::pretty_enum(chosen.as_str())
+                                    )
+                                })
+                            }
+                        };
+                        match save_res {
+                            Ok(msg) => {
+                                action = ModalAction::Toast(msg);
+                                close_now = true;
+                            }
+                            Err(err) => error_out = Some(err.to_string()),
+                        }
                     }
                 }
             }

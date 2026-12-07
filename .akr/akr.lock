@@ -2,10 +2,10 @@ akr-lock 0.1
 project evidence-intake-project
 
 build {
-    tool "akr 0.8.2"
+    tool "akr 0.8.5"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:eb6190ff9aac6d5d4814c23a21fcd2b405341029cac0718fe28a53fdfa33046b"
+    source_graph "sha256:09fd0d714bc63449300c6a27dd1a9a4aedf15efb7a3676b56736bd1166da93f0"
 }
 
 source ".akr/project.akr" {
@@ -34,8 +34,8 @@ source ".akr/records/evidence-intake-project/evidence.akr" {
 }
 
 source ".akr/records/evidence-intake-project/milestones.akr" {
-    hash "sha256:5206280c61bcdd540b0a48dc1d764f2dce0e821fe2767a0b089d66f758a68f94"
-    records 6
+    hash "sha256:9c01209f404b1dcff2ce08854c33a7c564638cf51b3e6ff07aa2b5567ae1262f"
+    records 8
 }
 
 source ".akr/records/evidence-intake-project/observations.akr" {
@@ -54,8 +54,8 @@ source ".akr/records/evidence-intake-project/questions.akr" {
 }
 
 source ".akr/records/evidence-intake-project/work.akr" {
-    hash "sha256:47d5ab7542572740cda1b5a40d6fe9c1462fdc0cf7b258130f24ada5516731cc"
-    records 65
+    hash "sha256:c8e99386e4b055a4886effec85c13548c3e78b7f95c5d365eecc6609716a8c88"
+    records 66
 }
 
 resolution @evidence-intake-project.assembly.candidate-rules/1 {
@@ -1574,6 +1574,16 @@ seal @evidence-intake-project.mutation-api.versioned-work-product/1 {
 seal @evidence-intake-project.office.calendar-and-docket/1 {
     state completed
     hash "sha256:55aa74547993b0f37bf12a3304f32771e599b41159efcefecc83279c695c8179"
+}
+
+seal @evidence-intake-project.office.case-integrity-and-split-impl/1 {
+    state completed
+    hash "sha256:980dc7f536a8ebf95146ed1984e4f3c3d0b77ecfa2a076f95c1061d275ea4489"
+}
+
+seal @evidence-intake-project.office.case-integrity-split-and-usability/1 {
+    state completed
+    hash "sha256:0786a158f86ac832d7559b1ac5dd4576fba045dad7a29109fa8106b8ee585f31"
 }
 
 seal @evidence-intake-project.office.client-sheet/1 {

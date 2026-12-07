@@ -1,0 +1,34 @@
+[package]
+name = "office-desktop"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+description = "Standalone zero-ML public defender case management desktop (gideon-office)"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "gideon-office"
+path = "src/main.rs"
+
+[dependencies]
+desktop-common = { path = "../desktop-common" }
+liminalkit = { git = "https://github.com/liminalism/liminalkit", rev = "2ae1bc6f9e016c9f036957ed9a3802701b185c6c" }
+office-core = { path = "../office-core" }
+rfd = { git = "https://github.com/liminalism/Lege", rev = "aefe957c6fe0c178d288680ac88820ae2eeaaec8" }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+must_use_candidate = "allow"
+too_many_lines = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+doc_markdown = "allow"

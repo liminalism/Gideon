@@ -11,7 +11,7 @@
 //! one layer up, by the application layer that can see both databases, and it
 //! obeys the same rule.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Every court setting on one day, in the order they are called.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -700,6 +700,32 @@ pub struct MentionTriageRow {
     pub body: String,
     /// Author display name.
     pub author: String,
+}
+
+/// One persisted cross-database coordination operation recorded in `office.sqlite`.
+///
+/// The office layer never opens or knows the schema of a sibling database; it
+/// simply stores durable intent so the unified workspace layer can execute,
+/// verify, and retry cross-database reconciliations on startup without
+/// silently dropping failures.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossDbOperation {
+    /// Unique operation identifier (UUID v7).
+    pub id: String,
+    /// Stable operation kind token (e.g. `sync_judgment_counts`).
+    pub kind: String,
+    /// Opaque JSON payload owned by the coordinating application layer.
+    pub payload_json: String,
+    /// Current status: `pending`, `completed`, or `failed`.
+    pub status: String,
+    /// Number of execution attempts recorded so far.
+    pub attempts: i64,
+    /// Last error reported by the coordinator, if any.
+    pub last_error: Option<String>,
+    /// UTC creation timestamp.
+    pub created_at: String,
+    /// UTC last-updated timestamp.
+    pub updated_at: String,
 }
 
 impl MatterProfile {

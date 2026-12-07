@@ -1788,7 +1788,10 @@ pub fn extract_safe_zip_members(
             std::fs::create_dir_all(parent)?;
         }
         let mut output = File::create(&target)?;
-        let written = std::io::copy(&mut entry, &mut output)?;
+        // Cap the streaming read directly so a zip bomb with a forged header
+        // size cannot exhaust disk space before the limit check fires.
+        let mut bounded = (&mut entry).take(MAX_ARCHIVE_ENTRY_BYTES.saturating_add(1));
+        let written = std::io::copy(&mut bounded, &mut output)?;
         if written > MAX_ARCHIVE_ENTRY_BYTES {
             let _ = std::fs::remove_file(&target);
             return Err(Error::InvalidIntake(format!(
@@ -2567,70 +2570,7 @@ fn cluster_page_blocks(
     page_text: &str,
     words: &[exprim::NativeTextWord],
 ) -> Vec<(String, Option<[f64; 4]>)> {
-    // Compute one normalized `[x, y, w, h]` box over all words when paragraph
-    // splitting uses blank lines, or group words by vertical bands so clicking
-    // a block highlights the right region on the rendered PDF page.
-    let raw_paragraphs: Vec<String> = page_text
-        .split("\n\n")
-        .map(|chunk| chunk.split_whitespace().collect::<Vec<_>>().join(" "))
-        .filter(|chunk| !chunk.is_empty())
-        .collect();
-
-    if raw_paragraphs.is_empty() {
-        let cleaned = page_text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if cleaned.is_empty() {
-            return Vec::new();
-        }
-        return vec![(cleaned, union_word_bbox(words))];
-    }
-
-    if words.is_empty() {
-        return raw_paragraphs.into_iter().map(|p| (p, None)).collect();
-    }
-
-    // Walk words sequentially to pair each paragraph with its approximate word
-    // span bounding box in normalized `[0.0..1.0]` page coordinates.
-    let mut cursor = 0_usize;
-    let mut out = Vec::with_capacity(raw_paragraphs.len());
-    for paragraph in raw_paragraphs {
-        let word_count = paragraph.split_whitespace().count().max(1);
-        let end = (cursor + word_count).min(words.len());
-        let bbox = if cursor < end {
-            union_word_bbox(&words[cursor..end])
-        } else {
-            union_word_bbox(words)
-        };
-        cursor = end;
-        out.push((paragraph, bbox));
-    }
-    out
-}
-
-#[cfg(feature = "gui-liminal")]
-fn union_word_bbox(words: &[exprim::NativeTextWord]) -> Option<[f64; 4]> {
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    for word in words {
-        let [l, t, r, b] = word.bbox;
-        if r <= l || b <= t {
-            continue;
-        }
-        min_x = min_x.min(f64::from(l) / 1000.0);
-        min_y = min_y.min(f64::from(t) / 1000.0);
-        max_x = max_x.max(f64::from(r) / 1000.0);
-        max_y = max_y.max(f64::from(b) / 1000.0);
-    }
-    if !min_x.is_finite() || max_x <= min_x || max_y <= min_y {
-        return None;
-    }
-    Some([
-        min_x.clamp(0.0, 1.0),
-        min_y.clamp(0.0, 1.0),
-        (max_x - min_x).clamp(0.0, 1.0),
-        (max_y - min_y).clamp(0.0, 1.0),
-    ])
+    desktop_common::pdf_search::cluster_native_words(page_text, words)
 }
 
 #[allow(dead_code)]

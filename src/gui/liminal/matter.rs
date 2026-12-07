@@ -15,12 +15,16 @@
 //! 4. **Brief & Export** — deterministic Case Digest, printable HTML exports
 //!    (Disclosable vs. Privileged Work File), and canonical JSON export.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
+use desktop_common::pdf_search::extract_plain_text;
 use liminalkit::prelude::*;
 use liminalkit::raster::{Bitmap, Fit, PreparedImage};
 use liminalkit::text::TextStyle;
-use office_core::{ClientField, CustodyState, MatterField, MatterStatus, NoteKind, OfferState};
+use office_core::{
+    CaseDocumentCategory, CaseDocumentView, ClientField, MatterField, NoteKind,
+};
 
 use crate::gui::{LogDraft, SheetField, Workspace, parse_log_line};
 use crate::{
@@ -30,6 +34,7 @@ use crate::{
 };
 
 use super::audio_player::{AudioPlayerAction, EmbeddedAudioPlayer, format_ms};
+use super::dialogs::LegalStatePickerKind;
 use super::pdf_viewer::{EmbeddedPdfViewer, PdfViewerAction};
 use super::search_bar::OpenCaseContext;
 use super::theme::{self, BadgeTone, DesktopLabels as _, MONO_FONT, UI_FONT, palette};
@@ -140,16 +145,74 @@ pub enum MatterAction {
     OpenIntakeQueue,
     /// Load the demo docket and discovery fixtures from an empty caseload.
     SeedDemo,
+    /// Open the explicit selection dialog for Custody, Offer, or Case Status.
+    PickLegalState {
+        /// Owning matter identifier.
+        matter_id: String,
+        /// Human caption shown in the dialog header.
+        matter_label: String,
+        /// Which substantive legal status is being changed.
+        kind: LegalStatePickerKind,
+        /// Current stored enum value.
+        current: String,
+        /// Current optional offer summary (only populated for `Offer`).
+        summary: Option<String>,
+    },
+    /// Open `rfd` file picker to attach an ordinary (non-evidence) case document.
+    PickCaseDocument {
+        /// Target matter identifier.
+        matter_id: String,
+        /// Selected default category.
+        category: CaseDocumentCategory,
+    },
+}
+
+/// Saved per-case UI working position restored cleanly when reopening a case.
+#[derive(Debug, Clone)]
+struct MatterSession {
+    active_tab: usize,
+    selected_doc_id: Option<String>,
+    selected_source_id: Option<String>,
+    selected_content_id: Option<String>,
+    pdf_page: u32,
+    pdf_scroll_y: i32,
+    search_query: String,
+    analysis_subtab: usize,
+}
+
+/// Navigation history entry for Back / Forward switching between cases.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NavTarget {
+    Client(String),
+    Matter(String),
+    StandaloneCase(CaseId),
 }
 
 /// Persistent state for the Clients & Cases / Matter Workspace screen.
 pub struct MatterScreen {
+    /// When true (`gideon-intake` standalone), hides Office Case File & Documents tabs.
+    intake_only: bool,
+    selected_client_id: Option<String>,
     selected_matter_id: Option<String>,
     /// Standalone evidence case opened directly (e.g., seeded demo case with no office matter).
     standalone_case_id: Option<CaseId>,
     active_tab: usize,
     caseload_filter: TextFieldState,
     caseload_scroll: ScrollState,
+    client_overview_scroll: ScrollState,
+
+    // Per-case working session memory & navigation history
+    sessions: HashMap<String, MatterSession>,
+    nav_history: Vec<NavTarget>,
+    nav_cursor: Option<usize>,
+
+    // Ordinary Case Documents tab
+    doc_search_field: TextFieldState,
+    doc_category_idx: usize,
+    selected_doc_id: Option<String>,
+    doc_list_scroll: ScrollState,
+    doc_text_preview: Option<String>,
+    doc_pdf_viewer: EmbeddedPdfViewer,
 
     // Client Sheet tab
     log_line: TextFieldState,
@@ -206,11 +269,23 @@ impl MatterScreen {
     /// Creates the screen with its embedded PDF worker and audio player.
     pub fn new() -> Self {
         Self {
+            intake_only: false,
+            selected_client_id: None,
             selected_matter_id: None,
             standalone_case_id: None,
             active_tab: 0,
             caseload_filter: TextFieldState::new(),
             caseload_scroll: ScrollState::default(),
+            client_overview_scroll: ScrollState::default(),
+            sessions: HashMap::new(),
+            nav_history: Vec::new(),
+            nav_cursor: None,
+            doc_search_field: TextFieldState::new(),
+            doc_category_idx: 5, // AttorneyWorkProduct default
+            selected_doc_id: None,
+            doc_list_scroll: ScrollState::default(),
+            doc_text_preview: None,
+            doc_pdf_viewer: EmbeddedPdfViewer::new(),
             log_line: TextFieldState::new(),
             log_long: TextAreaState::new(),
             log_is_long: false,
@@ -248,9 +323,15 @@ impl MatterScreen {
         }
     }
 
-    /// Attaches the window waker to the embedded PDF raster worker.
+    /// Configures whether the screen runs in standalone `gideon-intake` mode.
+    pub fn set_intake_only(&mut self, intake_only: bool) {
+        self.intake_only = intake_only;
+    }
+
+    /// Attaches the window waker to the embedded PDF raster workers.
     pub fn attach_waker(&self, waker: liminalkit::windowing::Waker) {
-        self.pdf_viewer.attach_waker(waker);
+        self.pdf_viewer.attach_waker(waker.clone());
+        self.doc_pdf_viewer.attach_waker(waker);
     }
 
     /// Whether the embedded audio player is currently playing.
@@ -258,13 +339,117 @@ impl MatterScreen {
         self.audio_player.is_playing()
     }
 
-    /// Mutable access to both embedded viewers for the Enrichment Sweep.
+    /// Mutable access to both embedded viewers for evidence review sweep.
     pub fn viewers_mut(&mut self) -> (&mut EmbeddedPdfViewer, &mut EmbeddedAudioPlayer) {
         (&mut self.pdf_viewer, &mut self.audio_player)
     }
 
-    /// Opens a specific office matter (and selects its linked evidence case when present).
+    const fn discovery_tab_idx(&self) -> usize {
+        if self.intake_only { 0 } else { 2 }
+    }
+
+    const fn preparation_tab_idx(&self) -> usize {
+        if self.intake_only { 1 } else { 3 }
+    }
+
+    fn current_session_key(&self) -> Option<String> {
+        if let Some(mid) = &self.selected_matter_id {
+            Some(format!("matter:{mid}"))
+        } else {
+            self.standalone_case_id
+                .as_ref()
+                .map(|cid| format!("case:{}", cid.0))
+        }
+    }
+
+    fn save_current_session(&mut self) {
+        let Some(key) = self.current_session_key() else {
+            return;
+        };
+        let session = MatterSession {
+            active_tab: self.active_tab,
+            selected_doc_id: self.selected_doc_id.clone(),
+            selected_source_id: self.selected_source_id.clone(),
+            selected_content_id: self.selected_content_id.clone(),
+            pdf_page: self.pdf_viewer.page(),
+            pdf_scroll_y: self.pdf_viewer.scroll_y(),
+            search_query: self.search_field.text().to_owned(),
+            analysis_subtab: self.analysis_subtab,
+        };
+        self.sessions.insert(key, session);
+    }
+
+    fn push_nav(&mut self, target: NavTarget) {
+        if let Some(cur) = self.nav_cursor {
+            if self.nav_history.get(cur) == Some(&target) {
+                return;
+            }
+            self.nav_history.truncate(cur + 1);
+        }
+        self.nav_history.push(target);
+        if self.nav_history.len() > 32 {
+            self.nav_history.remove(0);
+        }
+        self.nav_cursor = Some(self.nav_history.len() - 1);
+    }
+
+    fn navigate_step(&mut self, workspace: &mut Workspace, delta: isize) {
+        let Some(cur) = self.nav_cursor else {
+            return;
+        };
+        let next = cur as isize + delta;
+        if next < 0 || (next as usize) >= self.nav_history.len() {
+            return;
+        }
+        let target = self.nav_history[next as usize].clone();
+        self.nav_cursor = Some(next as usize);
+        match target {
+            NavTarget::Client(cid) => self.open_client_overview_inner(workspace, &cid, false),
+            NavTarget::Matter(mid) => self.open_matter_inner(workspace, &mid, false),
+            NavTarget::StandaloneCase(cid) => self.open_evidence_case_inner(workspace, cid, false),
+        }
+    }
+
+    /// Opens the dedicated Client Overview screen showing the client's details,
+    /// contacts, alerts, and every matter instead of jumping to an arbitrary first matter.
+    pub fn open_client_overview(&mut self, workspace: &mut Workspace, client_id: &str) {
+        self.open_client_overview_inner(workspace, client_id, true);
+    }
+
+    fn open_client_overview_inner(
+        &mut self,
+        workspace: &mut Workspace,
+        client_id: &str,
+        record_history: bool,
+    ) {
+        self.save_current_session();
+        self.selected_client_id = Some(client_id.to_owned());
+        self.selected_matter_id = None;
+        self.standalone_case_id = None;
+        self.pdf_viewer.clear();
+        self.doc_pdf_viewer.clear();
+        self.audio_player.stop();
+        workspace.clear_context();
+        if record_history {
+            self.push_nav(NavTarget::Client(client_id.to_owned()));
+        }
+    }
+
+    /// Opens a specific office matter, establishes an authoritative
+    /// [`crate::gui::CaseContext`], clears all prior preview state, and restores
+    /// any previously saved working position after validating ownership.
     pub fn open_matter(&mut self, workspace: &mut Workspace, matter_id: &str) {
+        self.open_matter_inner(workspace, matter_id, true);
+    }
+
+    fn open_matter_inner(
+        &mut self,
+        workspace: &mut Workspace,
+        matter_id: &str,
+        record_history: bool,
+    ) {
+        self.save_current_session();
+        self.selected_client_id = None;
         self.selected_matter_id = Some(matter_id.to_owned());
         self.standalone_case_id = None;
         self.search_results = None;
@@ -273,31 +458,125 @@ impl MatterScreen {
         self.search_offset = 0;
         self.selected_source_id = None;
         self.selected_content_id = None;
+        self.selected_doc_id = None;
+        self.doc_text_preview = None;
         self.current_preview = None;
         self.still_preview_cache = None;
         self.pdf_viewer.clear();
+        self.doc_pdf_viewer.clear();
         self.audio_player.stop();
-        let _ = workspace.select_matter(matter_id);
+        let ctx = workspace.select_matter_context(matter_id).ok();
+        if ctx.is_none() {
+            workspace.clear_active_case();
+        }
+        if record_history {
+            self.push_nav(NavTarget::Matter(matter_id.to_owned()));
+        }
+        // Restore per-case session only after validating that objects belong to this matter.
+        let key = format!("matter:{matter_id}");
+        if let Some(saved) = self.sessions.get(&key).cloned() {
+            self.active_tab = saved.active_tab.min(3);
+            self.analysis_subtab = saved.analysis_subtab.min(5);
+            self.search_field.set_text(saved.search_query);
+            if let Some(doc_id) = saved.selected_doc_id
+                && let Ok(docs) = workspace.matter_documents(matter_id)
+                && let Some(doc) = docs.iter().find(|d| d.id == doc_id)
+            {
+                self.select_case_document(workspace, doc);
+            }
+            if workspace.active_case().is_some()
+                && let Some(src_id) = saved.selected_source_id
+                && let Ok(sources) = workspace.enrichment_sources()
+                && let Some(src) = sources.iter().find(|s| s.source_id == src_id)
+            {
+                self.selected_source_id = Some(src.source_id.clone());
+                self.selected_content_id = saved.selected_content_id;
+                self.sync_preview_for_source(workspace, &src.source_id, &src.kind);
+                if saved.pdf_page > 1
+                    && let Some(path) = self.pdf_viewer.path().map(Path::to_path_buf)
+                {
+                    let sha = workspace
+                        .source_sha256(&src.source_id)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+                    self.pdf_viewer
+                        .show_identified(&src.source_id, &sha, path, saved.pdf_page, None, true);
+                    self.pdf_viewer.set_scroll_y(saved.pdf_scroll_y);
+                }
+            }
+        } else {
+            self.active_tab = 0;
+            self.search_field.set_text("");
+        }
     }
 
     /// Opens a standalone evidence case directly on the Discovery tab.
     pub fn open_evidence_case(&mut self, workspace: &mut Workspace, case_id: CaseId) {
-        if let Some(idx) = workspace.cases().iter().position(|(id, _)| id == &case_id) {
-            let _ = workspace.select_case(idx);
+        self.open_evidence_case_inner(workspace, case_id, true);
+    }
+
+    fn open_evidence_case_inner(
+        &mut self,
+        workspace: &mut Workspace,
+        case_id: CaseId,
+        record_history: bool,
+    ) {
+        self.save_current_session();
+        if workspace.select_standalone_case_context(&case_id).is_err() {
+            workspace.clear_active_case();
         }
+        self.selected_client_id = None;
         self.selected_matter_id = None;
-        self.standalone_case_id = Some(case_id);
-        self.active_tab = 1; // Discovery & Viewer
+        self.standalone_case_id = Some(case_id.clone());
+        self.active_tab = if self.intake_only { 0 } else { 2 }; // Discovery
         self.search_results = None;
         self.visual_results = None;
         self.search_page = None;
         self.search_offset = 0;
         self.selected_source_id = None;
         self.selected_content_id = None;
+        self.selected_doc_id = None;
+        self.doc_text_preview = None;
         self.current_preview = None;
         self.still_preview_cache = None;
         self.pdf_viewer.clear();
+        self.doc_pdf_viewer.clear();
         self.audio_player.stop();
+        if record_history {
+            self.push_nav(NavTarget::StandaloneCase(case_id));
+        }
+    }
+
+    /// Selects and previews an ordinary case document in the `DOCUMENTS` tab.
+    pub fn select_case_document(&mut self, workspace: &Workspace, doc: &CaseDocumentView) {
+        self.selected_doc_id = Some(doc.id.clone());
+        let path = PathBuf::from(&doc.stored_path);
+        if doc.mime_type == "application/pdf" {
+            self.doc_text_preview = None;
+            let verified = workspace
+                .verify_case_document_hash(&doc.latest_revision_id)
+                .unwrap_or(false);
+            self.doc_pdf_viewer
+                .show_identified(&doc.id, &doc.sha256, path, 1, None, verified);
+        } else {
+            self.doc_pdf_viewer.clear();
+            self.doc_text_preview = extract_plain_text(&path).ok().map(|s| {
+                if s.chars().count() > 6000 {
+                    format!("{}...", s.chars().take(6000).collect::<String>())
+                } else {
+                    s
+                }
+            });
+        }
+    }
+
+    /// Switches to the `DOCUMENTS` tab and selects a newly attached document.
+    pub fn after_case_document_attached(&mut self, workspace: &Workspace, doc: &CaseDocumentView) {
+        if !self.intake_only {
+            self.active_tab = 1;
+        }
+        self.select_case_document(workspace, doc);
     }
 
     /// Whether the caseload browser (rather than an open matter/case) is shown.
@@ -347,9 +626,9 @@ impl MatterScreen {
         }
     }
 
-    /// Jumps straight to one discovery source in `Discovery & Viewer`.
+    /// Jumps straight to one discovery source in `Discovery`.
     pub fn jump_to_source(&mut self, workspace: &Workspace, source_id: &str) {
-        self.active_tab = 1;
+        self.active_tab = self.discovery_tab_idx();
         self.visual_search_mode = false;
         self.visual_results = None;
         self.search_results = None;
@@ -382,7 +661,7 @@ impl MatterScreen {
         source_name: &str,
         query: &str,
     ) {
-        self.active_tab = 1;
+        self.active_tab = self.discovery_tab_idx();
         self.visual_search_mode = false;
         self.visual_results = None;
         self.selected_content_id = Some(content_id.to_owned());
@@ -417,7 +696,7 @@ impl MatterScreen {
     /// Jumps to `Discovery & Viewer` pre-searched for a person/entity name so
     /// every passage mentioning them in this case is immediately listed.
     pub fn jump_to_person_search(&mut self, workspace: &Workspace, name: &str) {
-        self.active_tab = 1;
+        self.active_tab = self.discovery_tab_idx();
         self.visual_search_mode = false;
         self.visual_results = None;
         self.search_field.set_text(name.trim());
@@ -446,21 +725,21 @@ impl MatterScreen {
         }
     }
 
-    /// Jumps to the `Client Sheet` tab of the open matter.
+    /// Jumps to the `Case File` tab of the open matter.
     pub fn jump_to_client_sheet(&mut self) {
         self.active_tab = 0;
     }
 
-    /// Jumps to `Case Analysis` on a specific subtab (`0`=Standing,
-    /// `1`=Timeline, `2`=Charges & Packets, `3`=Privileged Issues).
+    /// Jumps to `Preparation` on a specific subtab (`0`=Proof Outline,
+    /// `1`=Evidence & Gaps, `2`=Timeline, `3`=Witnesses & Cross, `4`=Privileged Issues, `5`=Digest & Export).
     pub fn jump_to_analysis(&mut self, subtab: usize) {
-        self.active_tab = 2;
-        self.analysis_subtab = subtab.min(3);
+        self.active_tab = self.preparation_tab_idx();
+        self.analysis_subtab = subtab.min(5);
     }
 
     /// Refreshes discovery state after a drop-folder ingestion.
     pub fn after_discovery_ingested(&mut self) {
-        self.active_tab = 1;
+        self.active_tab = self.discovery_tab_idx();
         self.search_results = None;
         self.search_page = None;
         self.search_offset = 0;
@@ -468,12 +747,192 @@ impl MatterScreen {
         self.selected_content_id = None;
     }
 
-    /// Draws either the Caseload Browser or the open Matter/Case Workspace.
+    /// Draws the Caseload Browser, dedicated Client Overview, or open Matter/Case Workspace.
     pub fn draw(&mut self, ui: &mut Ui<'_>, area: Rect, workspace: &mut Workspace) -> MatterAction {
         if self.selected_matter_id.is_none() && self.standalone_case_id.is_none() {
+            if let Some(cid) = self.selected_client_id.clone() {
+                return self.draw_client_overview(ui, area, workspace, &cid);
+            }
             return self.draw_caseload(ui, area, workspace);
         }
         self.draw_workspace(ui, area, workspace)
+    }
+
+    fn draw_client_overview(
+        &mut self,
+        ui: &mut Ui<'_>,
+        area: Rect,
+        workspace: &mut Workspace,
+        client_id: &str,
+    ) -> MatterAction {
+        let mut action = MatterAction::None;
+        let gap = ui.px(8);
+        let body = ui.text_style(TextStyle::new(UI_FONT, 13.0));
+        let mono = ui.text_style(TextStyle::new(MONO_FONT, 11.0));
+        let neutral = theme::neutral_button();
+        let primary = theme::primary_button();
+
+        let Ok(profile) = workspace.client_profile(client_id) else {
+            self.selected_client_id = None;
+            return MatterAction::None;
+        };
+
+        let rows = vstack(area, gap, &[Length::Px(ui.px(40)), Length::FILL]);
+        let header = ui.flat_panel(rows[0], palette::PANEL, palette::EDGE, false);
+        let hcols = hstack(
+            header,
+            ui.px(6),
+            &[
+                Length::Px(ui.px(88)),
+                Length::Px(ui.px(28)),
+                Length::Px(ui.px(28)),
+                Length::FILL,
+                Length::Px(ui.px(116)),
+                Length::Px(ui.px(116)),
+            ],
+        );
+        if theme::btn(ui, hcols[0], "< Caseload", body, neutral) {
+            self.selected_client_id = None;
+            return MatterAction::None;
+        }
+        if ui.button(hcols[1], "<") {
+            self.navigate_step(workspace, -1);
+            return MatterAction::None;
+        }
+        if ui.button(hcols[2], ">") {
+            self.navigate_step(workspace, 1);
+            return MatterAction::None;
+        }
+        ui.desktop_label(
+            hcols[3],
+            &format!("Client Overview — {}", profile.display_name),
+            palette::INK,
+            Align::Left,
+        );
+        if theme::btn(ui, hcols[4], "+ Contact", body, neutral) {
+            action = MatterAction::AddContact {
+                client_id: profile.id.clone(),
+                client_name: profile.display_name.clone(),
+            };
+        }
+        if theme::btn(ui, hcols[5], "+ New Matter", body, primary) {
+            action = MatterAction::NewMatter;
+        }
+
+        let cols = hstack(rows[1], gap, &[Length::Flex(2.0), Length::Flex(3.0)]);
+        let left = ui.flat_panel(cols[0], palette::PANEL, palette::EDGE, false);
+        let lrows = vstack(
+            left.inset(ui.px(12)),
+            ui.px(6),
+            &[
+                Length::Px(ui.px(22)),
+                Length::Px(ui.px(22)),
+                Length::Px(ui.px(22)),
+                Length::Px(ui.px(22)),
+                Length::FILL,
+            ],
+        );
+        ui.desktop_label(lrows[0], "CLIENT PROFILE", palette::ACCENT, Align::Left);
+        ui.label_styled(
+            lrows[1],
+            &format!(
+                "Date of birth: {}",
+                profile.date_of_birth.as_deref().unwrap_or("Not recorded")
+            ),
+            mono,
+            palette::INK,
+            Align::Left,
+        );
+        ui.label_styled(
+            lrows[2],
+            &format!(
+                "Language: {}",
+                profile
+                    .preferred_language
+                    .as_deref()
+                    .unwrap_or("Not recorded")
+            ),
+            mono,
+            palette::INK,
+            Align::Left,
+        );
+        ui.label_styled(
+            lrows[3],
+            &format!("Contacts: {}", profile.contacts.len()),
+            mono,
+            palette::MUTED,
+            Align::Left,
+        );
+        let contact_summary = profile
+            .contacts
+            .iter()
+            .map(|c| format!("{}: {}", theme::pretty_enum(&c.kind), c.value))
+            .collect::<Vec<_>>()
+            .join("  |  ");
+        ui.desktop_label(
+            lrows[4],
+            if contact_summary.is_empty() {
+                "No contacts recorded yet."
+            } else {
+                &contact_summary
+            },
+            palette::INK,
+            Align::Left,
+        );
+
+        let right = ui.flat_panel(cols[1], palette::PANEL, palette::EDGE, false);
+        let rrows = vstack(
+            right.inset(ui.px(10)),
+            ui.px(6),
+            &[Length::Px(ui.px(24)), Length::FILL],
+        );
+        ui.desktop_label(
+            rrows[0],
+            &format!("MATTERS ({})", profile.matters.len()),
+            palette::ACCENT,
+            Align::Left,
+        );
+        if profile.matters.is_empty() {
+            ui.desktop_label(
+                rrows[1].inset(ui.px(10)),
+                "No matters open for this client yet. Use + New Matter above to open one.",
+                palette::MUTED,
+                Align::Left,
+            );
+        } else {
+            let heights = vec![ui.px(52); profile.matters.len()];
+            let mut open_mid = None;
+            ui.scroll_list(
+                &mut self.client_overview_scroll,
+                rrows[1],
+                &heights,
+                |ui, i, r| {
+                    let m = &profile.matters[i];
+                    let card = ui.flat_panel(r.inset(ui.px(2)), 0xf8f7f3, palette::EDGE, false);
+                    let mc = hstack(
+                        card.inset(ui.px(6)),
+                        gap,
+                        &[Length::FILL, Length::Px(ui.px(88))],
+                    );
+                    let ml = vstack(mc[0], ui.px(2), &[Length::Px(ui.px(18)), Length::FILL]);
+                    ui.desktop_label(ml[0], &m.caption, palette::INK, Align::Left);
+                    let sub = format!(
+                        "{}  |  {}  |  {}",
+                        m.court_number.as_deref().unwrap_or("No docket #"),
+                        theme::pretty_enum(&m.status),
+                        theme::pretty_enum(&m.custody_state)
+                    );
+                    ui.label_styled(ml[1], &sub, mono, palette::MUTED, Align::Left);
+                    if theme::btn(ui, mc[1], "Open", body, primary) {
+                        open_mid = Some(m.id.clone());
+                    }
+                },
+            );
+            if let Some(mid) = open_mid {
+                self.open_matter(workspace, &mid);
+            }
+        }
+        action
     }
 
     fn draw_caseload(
@@ -608,25 +1067,39 @@ impl MatterScreen {
         );
         let (header_rect, tabs_rect, content_rect) = (rows[0], rows[1], rows[2]);
 
-        // --- Persistent Matter Header ---
+        // --- Persistent Matter Header with Back / Forward navigation ---
         let header = ui.flat_panel(header_rect, palette::PANEL, palette::EDGE, false);
         let hcols = hstack(
             header,
             ui.px(6),
             &[
                 Length::Px(ui.px(88)),
+                Length::Px(ui.px(26)),
+                Length::Px(ui.px(26)),
                 Length::FILL,
-                Length::Px(ui.px(110)),
-                Length::Px(ui.px(110)),
                 Length::Px(ui.px(112)),
-                Length::Px(ui.px(116)),
+                Length::Px(ui.px(112)),
+                Length::Px(ui.px(108)),
+                Length::Px(ui.px(112)),
             ],
         );
         if theme::btn(ui, hcols[0], "< Caseload", body, neutral) {
+            self.save_current_session();
             self.selected_matter_id = None;
             self.standalone_case_id = None;
+            self.selected_client_id = None;
             self.pdf_viewer.clear();
+            self.doc_pdf_viewer.clear();
             self.audio_player.stop();
+            workspace.clear_context();
+            return MatterAction::None;
+        }
+        if ui.button(hcols[1], "<") {
+            self.navigate_step(workspace, -1);
+            return MatterAction::None;
+        }
+        if ui.button(hcols[2], ">") {
+            self.navigate_step(workspace, 1);
             return MatterAction::None;
         }
 
@@ -637,88 +1110,338 @@ impl MatterScreen {
                 mv.client.display_name, mv.matter.caption, num
             );
             ui.desktop_label(
-                hcols[1],
-                &theme::truncate_chars(&title, 66),
+                hcols[3],
+                &theme::truncate_chars(&title, 60),
                 palette::INK,
                 Align::Left,
             );
-            if ui.button(hcols[2], &theme::pretty_enum(&mv.matter.custody_state)) {
-                let cur = CustodyState::ALL
-                    .iter()
-                    .position(|c| c.as_str() == mv.matter.custody_state)
-                    .unwrap_or(0);
-                let next = CustodyState::ALL[(cur + 1) % CustodyState::ALL.len()];
-                if workspace.update_custody_state(&mv.matter.id, next).is_ok() {
-                    action = MatterAction::Toast(format!(
-                        "Custody set to {}.",
-                        theme::pretty_enum(next.as_str())
-                    ));
-                }
+            if ui.button(
+                hcols[4],
+                &format!("{} v", theme::pretty_enum(&mv.matter.custody_state)),
+            ) {
+                action = MatterAction::PickLegalState {
+                    matter_id: mv.matter.id.clone(),
+                    matter_label: title.clone(),
+                    kind: LegalStatePickerKind::Custody,
+                    current: mv.matter.custody_state.clone(),
+                    summary: None,
+                };
             }
-            if ui.button(hcols[3], &theme::pretty_enum(&mv.matter.offer_state)) {
-                let cur = OfferState::ALL
-                    .iter()
-                    .position(|o| o.as_str() == mv.matter.offer_state)
-                    .unwrap_or(0);
-                let next = OfferState::ALL[(cur + 1) % OfferState::ALL.len()];
-                if workspace
-                    .update_offer_state(&mv.matter.id, next, None)
-                    .is_ok()
-                {
-                    action = MatterAction::Toast(format!(
-                        "Offer set to {}.",
-                        theme::pretty_enum(next.as_str())
-                    ));
-                }
+            if ui.button(
+                hcols[5],
+                &format!("{} v", theme::pretty_enum(&mv.matter.offer_state)),
+            ) {
+                action = MatterAction::PickLegalState {
+                    matter_id: mv.matter.id.clone(),
+                    matter_label: title,
+                    kind: LegalStatePickerKind::Offer,
+                    current: mv.matter.offer_state.clone(),
+                    summary: mv.matter.offer_summary.clone(),
+                };
             }
         } else if let Some((_, case_name)) = workspace.active_case() {
             ui.desktop_label(
-                hcols[1],
-                &format!("Evidence Case: {case_name}"),
+                hcols[3],
+                &format!("Discovery Case: {case_name}"),
                 palette::INK,
                 Align::Left,
             );
         }
 
-        if theme::btn(ui, hcols[4], "+ Add Files", body, neutral) {
+        if theme::btn(ui, hcols[6], "+ Add Files", body, neutral) {
             action = MatterAction::PickDiscoveryFiles;
         }
-        if theme::btn(ui, hcols[5], "+ Add Folder", body, primary) {
+        if theme::btn(ui, hcols[7], "+ Add Folder", body, primary) {
             action = MatterAction::PickDiscoveryFolder;
         }
 
-        // --- 4 Clean Tabs ---
-        let tab_labels = [
-            "CLIENT SHEET",
-            "DISCOVERY & VIEWER",
-            "CASE ANALYSIS",
-            "BRIEF & EXPORT",
-        ];
-        ui.underline_tabs(
-            &mut self.active_tab,
-            tabs_rect,
-            &tab_labels,
-            mono,
-            palette::INK,
-            palette::MUTED,
-            palette::ACCENT,
-            3,
-        );
-
-        let sub_action = match self.active_tab {
-            0 => self.draw_client_sheet_tab(ui, content_rect, workspace, matter_view.as_ref()),
-            1 => self.draw_discovery_and_viewer_tab(
-                ui,
-                content_rect,
-                workspace,
-                matter_view.as_ref(),
-            ),
-            2 => self.draw_analysis_tab(ui, content_rect, workspace),
-            _ => self.draw_brief_and_export_tab(ui, content_rect, workspace),
+        // --- Symmetric Tabs (4 in Unified, 2 in standalone IntakeOnly) ---
+        let sub_action = if self.intake_only {
+            let tab_labels = ["DISCOVERY", "PREPARATION"];
+            self.active_tab = self.active_tab.min(1);
+            ui.underline_tabs(
+                &mut self.active_tab,
+                tabs_rect,
+                &tab_labels,
+                mono,
+                palette::INK,
+                palette::MUTED,
+                palette::ACCENT,
+                3,
+            );
+            match self.active_tab {
+                0 => self.draw_discovery_and_viewer_tab(
+                    ui,
+                    content_rect,
+                    workspace,
+                    matter_view.as_ref(),
+                ),
+                _ => self.draw_analysis_tab(ui, content_rect, workspace),
+            }
+        } else {
+            let tab_labels = ["CASE FILE", "DOCUMENTS", "DISCOVERY", "PREPARATION"];
+            self.active_tab = self.active_tab.min(3);
+            ui.underline_tabs(
+                &mut self.active_tab,
+                tabs_rect,
+                &tab_labels,
+                mono,
+                palette::INK,
+                palette::MUTED,
+                palette::ACCENT,
+                3,
+            );
+            match self.active_tab {
+                0 => self.draw_client_sheet_tab(ui, content_rect, workspace, matter_view.as_ref()),
+                1 => self.draw_documents_tab(ui, content_rect, workspace, matter_view.as_ref()),
+                2 => self.draw_discovery_and_viewer_tab(
+                    ui,
+                    content_rect,
+                    workspace,
+                    matter_view.as_ref(),
+                ),
+                _ => self.draw_analysis_tab(ui, content_rect, workspace),
+            }
         };
         if !matches!(sub_action, MatterAction::None) {
             action = sub_action;
         }
+        action
+    }
+
+    /// Tab 2: Ordinary non-evidence case documents (motions, court orders,
+    /// correspondence, memos, attorney work product) — privileged by default,
+    /// SHA-256 vaulted, FTS5 searchable, and structurally separate from discovery.
+    fn draw_documents_tab(
+        &mut self,
+        ui: &mut Ui<'_>,
+        area: Rect,
+        workspace: &mut Workspace,
+        matter_view: Option<&crate::gui::MatterWorkspaceView>,
+    ) -> MatterAction {
+        let mut action = MatterAction::None;
+        let gap = ui.px(8);
+        let body = ui.text_style(TextStyle::new(UI_FONT, 13.0));
+        let mono = ui.text_style(TextStyle::new(MONO_FONT, 11.0));
+        let neutral = theme::neutral_button();
+        let primary = theme::primary_button();
+
+        let Some(mv) = matter_view else {
+            let panel = ui.flat_panel(area, palette::PANEL, palette::EDGE, false);
+            ui.desktop_label(
+                panel.inset(ui.px(16)),
+                "Standalone discovery case (no linked office matter for case documents).",
+                palette::MUTED,
+                Align::Left,
+            );
+            return MatterAction::None;
+        };
+        let matter_id = mv.matter.id.clone();
+
+        let rows = vstack(area, gap, &[Length::Px(ui.px(34)), Length::FILL]);
+        let toolbar = hstack(
+            rows[0],
+            ui.px(6),
+            &[
+                Length::FILL,
+                Length::Px(ui.px(184)),
+                Length::Px(ui.px(148)),
+            ],
+        );
+        ui.text_field(
+            &mut self.doc_search_field,
+            toolbar[0],
+            "Search case documents (motions, orders, correspondence, notes)...",
+            false,
+            false,
+        );
+        let cat = CaseDocumentCategory::ALL[self.doc_category_idx % CaseDocumentCategory::ALL.len()];
+        if theme::btn(ui, toolbar[1], &format!("Type: {}", cat.label()), body, neutral) {
+            self.doc_category_idx = (self.doc_category_idx + 1) % CaseDocumentCategory::ALL.len();
+        }
+        if theme::btn(ui, toolbar[2], "+ Attach Document", body, primary) {
+            return MatterAction::PickCaseDocument {
+                matter_id,
+                category: cat,
+            };
+        }
+
+        let docs = workspace.matter_documents(&matter_id).unwrap_or_default();
+        let query = self.doc_search_field.text().trim().to_owned();
+        let matched_ids: Option<Vec<String>> = if query.is_empty() {
+            None
+        } else {
+            workspace
+                .search_case_documents(Some(&matter_id), &query, 100)
+                .ok()
+                .map(|hits| hits.into_iter().map(|h| h.document_id).collect())
+        };
+        let filtered: Vec<CaseDocumentView> = docs
+            .into_iter()
+            .filter(|d| {
+                matched_ids
+                    .as_ref()
+                    .is_none_or(|ids| ids.iter().any(|id| id == &d.id))
+            })
+            .collect();
+
+        let panes = if self.doc_pdf_viewer.is_maximized() {
+            vec![Rect::new(0, 0, 0, 0), rows[1]]
+        } else {
+            hstack(rows[1], gap, &[Length::Flex(2.0), Length::Flex(3.0)])
+        };
+
+        if panes[0].w > 0 {
+            let left = ui.flat_panel(panes[0], palette::PANEL, palette::EDGE, false);
+            if filtered.is_empty() {
+                ui.desktop_label(
+                    left.inset(ui.px(14)),
+                    "No ordinary case documents attached yet. Motions, court orders, correspondence, and memos default to Privileged (excluded from disclosable exports).",
+                    palette::MUTED,
+                    Align::Left,
+                );
+            } else {
+                let heights = vec![ui.px(58); filtered.len()];
+                let selected_id = self.selected_doc_id.clone();
+                let mut picked_idx = None;
+                let mut toggle_priv: Option<(String, bool)> = None;
+                ui.scroll_list(
+                    &mut self.doc_list_scroll,
+                    left.inset(ui.px(6)),
+                    &heights,
+                    |ui, i, r| {
+                        let doc = &filtered[i];
+                        let card = r.inset(ui.px(2));
+                        if selected_id.as_deref() == Some(doc.id.as_str()) {
+                            ui.painter.fill_rect(card, palette::SELECTION);
+                        } else if ui.input.hovering(card) {
+                            ui.painter.fill_rect(card, palette::HOVER);
+                        }
+                        let dlines = vstack(
+                            card.inset(ui.px(4)),
+                            ui.px(2),
+                            &[Length::Px(ui.px(20)), Length::FILL],
+                        );
+                        let dhead = hstack(
+                            dlines[0],
+                            ui.px(4),
+                            &[Length::FILL, Length::Px(ui.px(88)), Length::Px(ui.px(74))],
+                        );
+                        if ui.input.take_click(dhead[0]) || ui.input.take_click(dlines[1]) {
+                            picked_idx = Some(i);
+                        }
+                        ui.desktop_label(
+                            dhead[0],
+                            &theme::truncate_chars(&doc.title, 34),
+                            palette::INK,
+                            Align::Left,
+                        );
+                        theme::status_badge(
+                            ui,
+                            dhead[1],
+                            if doc.is_privileged {
+                                "Privileged"
+                            } else {
+                                "Non-priv."
+                            },
+                            if doc.is_privileged {
+                                BadgeTone::Danger
+                            } else {
+                                BadgeTone::Ok
+                            },
+                        );
+                        if ui.button(
+                            dhead[2],
+                            if doc.is_privileged {
+                                "Mark File"
+                            } else {
+                                "Restrict"
+                            },
+                        ) {
+                            toggle_priv = Some((doc.id.clone(), !doc.is_privileged));
+                        }
+                        let scan_note = if doc.image_only_pages > 0 {
+                            format!(" | {} scan pg", doc.image_only_pages)
+                        } else if doc.has_searchable_text {
+                            " | searchable".to_owned()
+                        } else {
+                            String::new()
+                        };
+                        let meta = format!(
+                            "{} | rev {}{scan_note}",
+                            CaseDocumentCategory::parse(&doc.category).label(),
+                            doc.revision_number
+                        );
+                        ui.label_styled(dlines[1], &meta, mono, palette::MUTED, Align::Left);
+                    },
+                );
+                if let Some((doc_id, next_priv)) = toggle_priv {
+                    match workspace.update_case_document_privilege(&doc_id, next_priv) {
+                        Ok(()) => {
+                            action = MatterAction::Toast(if next_priv {
+                                "Marked privileged (excluded from disclosable exports).".to_owned()
+                            } else {
+                                "Marked non-privileged.".to_owned()
+                            });
+                        }
+                        Err(err) => action = MatterAction::Toast(err.to_string()),
+                    }
+                } else if let Some(idx) = picked_idx {
+                    self.select_case_document(workspace, &filtered[idx]);
+                }
+            }
+        }
+
+        let right = ui.flat_panel(panes[1], palette::PANEL, palette::EDGE, false);
+        let active_doc = self
+            .selected_doc_id
+            .as_deref()
+            .and_then(|id| filtered.iter().find(|d| d.id == id));
+        if let Some(doc) = active_doc {
+            if doc.mime_type == "application/pdf" {
+                match self.doc_pdf_viewer.draw(ui, right) {
+                    PdfViewerAction::OpenExternal | PdfViewerAction::OpenExternalAtPage(_) => {
+                        let _ = theme::open_external(Path::new(&doc.stored_path));
+                        action = MatterAction::Toast(format!(
+                            "Opened `{}` in an external OS application (outside Gideon).",
+                            doc.original_filename
+                        ));
+                    }
+                    PdfViewerAction::CopyPageText => {
+                        theme::copy_text(&doc.stored_path);
+                        action = MatterAction::Toast("Copied document path.".to_owned());
+                    }
+                    PdfViewerAction::None | PdfViewerAction::ToggleMaximize => {}
+                }
+            } else {
+                let vrows = vstack(
+                    right.inset(ui.px(10)),
+                    gap,
+                    &[Length::Px(ui.px(30)), Length::FILL],
+                );
+                let top = hstack(vrows[0], gap, &[Length::FILL, Length::Px(ui.px(196))]);
+                ui.desktop_label(top[0], &doc.original_filename, palette::INK, Align::Left);
+                if theme::btn(ui, top[1], "Open in External App", body, neutral) {
+                    let _ = theme::open_external(Path::new(&doc.stored_path));
+                    action = MatterAction::Toast(format!(
+                        "Opened `{}` in an external OS application (outside Gideon).",
+                        doc.original_filename
+                    ));
+                }
+                let text = self.doc_text_preview.as_deref().unwrap_or(
+                    "External document format — click 'Open in External App' to open in your default editor.",
+                );
+                ui.desktop_label(vrows[1], text, palette::MUTED, Align::Left);
+            }
+        } else {
+            ui.desktop_label(
+                right.inset(ui.px(16)),
+                "Select a case document to preview (PDFs support Ctrl+F search).",
+                palette::MUTED,
+                Align::Centre,
+            );
+        }
+
         action
     }
 
@@ -838,10 +1561,15 @@ impl MatterScreen {
                 self.open_matter(workspace, &matter_id);
                 MatterAction::None
             }
-            SheetCommand::CycleStatus(matter_id, next) => done(
-                workspace.update_matter_status(&matter_id, next).map(|_| ()),
-                &format!("Status set to {}.", theme::pretty_enum(next.as_str())),
-            ),
+            SheetCommand::PickStatus(matter_id, matter_label, current) => {
+                MatterAction::PickLegalState {
+                    matter_id,
+                    matter_label,
+                    kind: LegalStatePickerKind::MatterStatus,
+                    current,
+                    summary: None,
+                }
+            }
             SheetCommand::Custody(matter_id, open_period) => MatterAction::CustodyPeriod {
                 matter_id,
                 open_period,
@@ -896,7 +1624,7 @@ impl MatterScreen {
             self.selected_source_id = Some(source.source_id.clone());
             self.selected_content_id = None;
             self.search_results = None;
-            self.active_tab = 1;
+            self.active_tab = self.discovery_tab_idx();
             return Ok(());
         }
         for source in &sources {
@@ -913,7 +1641,7 @@ impl MatterScreen {
             self.selected_content_id = Some(passage.content_id.clone());
             self.search_results = None;
             self.sync_preview_for_passage(workspace, &passage);
-            self.active_tab = 1;
+            self.active_tab = self.discovery_tab_idx();
             return Ok(());
         }
         Err("That passage is not in this case.".to_owned())
@@ -1162,22 +1890,53 @@ impl MatterScreen {
             let stack = vstack(
                 panel.inset(ui.px(20)),
                 gap,
-                &[Length::Px(ui.px(26)), Length::Px(ui.px(32)), Length::FILL],
+                &[
+                    Length::Px(ui.px(26)),
+                    Length::Px(ui.px(24)),
+                    Length::Px(ui.px(32)),
+                    Length::FILL,
+                ],
             );
+            let missing_msg = workspace
+                .active_context()
+                .and_then(|ctx| ctx.missing_evidence_case_id.as_deref())
+                .map(|cid| {
+                    format!(
+                        "Linked discovery case ({cid}) is not present in this evidence database."
+                    )
+                });
             ui.desktop_label(
                 stack[0],
-                "No discovery linked.",
+                missing_msg
+                    .as_deref()
+                    .unwrap_or("No discovery has been added to this case."),
+                palette::INK,
+                Align::Left,
+            );
+            ui.desktop_label(
+                stack[1],
+                "Add files or drop a discovery folder to begin.",
                 palette::MUTED,
                 Align::Left,
             );
+            let btns = hstack(
+                stack[2],
+                gap,
+                &[
+                    Length::Px(ui.px(140)),
+                    Length::Px(ui.px(150)),
+                    Length::Px(ui.px(180)),
+                    Length::FILL,
+                ],
+            );
+            if theme::btn(ui, btns[0], "+ Add Files", body, primary) {
+                return MatterAction::PickDiscoveryFiles;
+            }
+            if theme::btn(ui, btns[1], "+ Add Folder", body, neutral) {
+                return MatterAction::PickDiscoveryFolder;
+            }
             if let Some(mv) = matter_view
-                && theme::btn(
-                    ui,
-                    Rect::new(stack[1].x, stack[1].y, ui.px(200), stack[1].h),
-                    "Link Discovery Case",
-                    body,
-                    primary,
-                )
+                && theme::btn(ui, btns[2], "Create Empty Discovery", body, neutral)
             {
                 match workspace.open_and_link_case_for_matter(&mv.matter.id) {
                     Ok(_) => {
@@ -2442,13 +3201,14 @@ impl MatterScreen {
             );
             let btns = hstack(
                 arows[1],
-                ui.px(6),
+                ui.px(5),
                 &[
-                    Length::Px(ui.px(84)),
-                    Length::Px(ui.px(84)),
-                    Length::Px(ui.px(68)),
-                    Length::Px(ui.px(126)),
-                    Length::Px(ui.px(110)),
+                    Length::Px(ui.px(74)),
+                    Length::Px(ui.px(66)),
+                    Length::Px(ui.px(62)),
+                    Length::Px(ui.px(108)),
+                    Length::Px(ui.px(98)),
+                    Length::Px(ui.px(96)),
                     Length::FILL,
                 ],
             );
@@ -2499,13 +3259,13 @@ impl MatterScreen {
                     Err(err) => action = MatterAction::Toast(err.to_string()),
                 }
             }
-            if theme::btn(ui, btns[3], "Link to Prop.", body, neutral) {
+            if theme::btn(ui, btns[3], "Link to Fact", body, neutral) {
                 action = MatterAction::LinkPassage {
                     content_id: p.content_id.clone(),
                     preview: p.text.clone(),
                 };
             }
-            if theme::btn(ui, btns[5], "+ Priv. Note", body, neutral) {
+            if theme::btn(ui, btns[5], "+ Note", body, neutral) {
                 match workspace.annotate_typed(
                     NodeRef::new(NodeKind::Content, &p.content_id),
                     &format!("Flagged for defense follow-up ({})", p.locator),
@@ -2515,6 +3275,9 @@ impl MatterScreen {
                     }
                     Err(err) => action = MatterAction::Toast(err.to_string()),
                 }
+            }
+            if theme::btn(ui, btns[6], "+ Issue", body, neutral) {
+                action = MatterAction::NewIssue;
             }
         } else {
             ui.desktop_label(
@@ -2888,10 +3651,11 @@ impl MatterScreen {
         );
         let sub_labels = [
             "Proof Outline",
-            "Standing & Gaps",
+            "Evidence & Gaps",
             "Timeline",
             "Witnesses & Cross",
             "Privileged Issues",
+            "Digest & Export",
         ];
         if let Some(i) = ui.segmented(bar[0], &sub_labels, self.analysis_subtab, mono, neutral, 2) {
             self.analysis_subtab = i;
@@ -2918,6 +3682,10 @@ impl MatterScreen {
                 }
                 Err(err) => action = MatterAction::Toast(err.to_string()),
             }
+        }
+
+        if self.analysis_subtab == 5 {
+            return self.draw_brief_and_export_tab(ui, rows[1], workspace);
         }
 
         let panel = ui.flat_panel(rows[1], palette::PANEL, palette::EDGE, false);
@@ -3558,7 +4326,7 @@ enum SheetCommand {
     AddContact,
     Copy(String),
     OpenMatter(String),
-    CycleStatus(String, MatterStatus),
+    PickStatus(String, String, String),
     Custody(String, Option<(String, String)>),
     OpenCitation(String, String),
     RemoveCitation(String),
@@ -3945,13 +4713,12 @@ fn draw_sheet_row(ui: &mut Ui<'_>, r: Rect, row: &SheetRow, wrap: usize) -> Opti
             if ui.button(cols[2], "Judgment") {
                 return Some(SheetCommand::RecordJudgment(matter_id.clone()));
             }
-            if ui.button(cols[3], &format!("Status: {}", theme::pretty_enum(status))) {
-                let at = MatterStatus::ALL
-                    .iter()
-                    .position(|known| known.as_str() == status)
-                    .unwrap_or(0);
-                let next = MatterStatus::ALL[(at + 1) % MatterStatus::ALL.len()];
-                return Some(SheetCommand::CycleStatus(matter_id.clone(), next));
+            if ui.button(cols[3], &format!("Status: {} v", theme::pretty_enum(status))) {
+                return Some(SheetCommand::PickStatus(
+                    matter_id.clone(),
+                    title.clone(),
+                    status.clone(),
+                ));
             }
             if *selected {
                 theme::status_badge(ui, cols[4], "Current", BadgeTone::Ok);

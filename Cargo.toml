@@ -1,11 +1,12 @@
 [workspace]
-members = [".", "adapters/audio", "adapters/document", "adapters/protocol", "adapters/video", "installer", "office-core", "runtime/tensorrt"]
+members = [".", "adapters/audio", "adapters/document", "adapters/protocol", "adapters/video", "desktop-common", "installer", "office-core", "office-desktop", "runtime/tensorrt"]
 resolver = "2"
 # What a bare `cargo build --release` at the root builds: every program Gideon
-# runs, the CLI, the desktop shell, the intake adapters and the inference broker
-# with its workers. The installer is left out because it embeds a staged payload
-# of those binaries; `scripts/build_windows_installer.ps1` builds it after them.
-default-members = [".", "adapters/audio", "adapters/document", "adapters/protocol", "adapters/video", "office-core", "runtime/tensorrt"]
+# runs, the CLI, the desktop shell, the standalone office and intake binaries,
+# the intake adapters and the inference broker with its workers. The installer
+# is left out because it embeds a staged payload of those binaries;
+# `scripts/build_windows_installer.ps1` builds it after them.
+default-members = [".", "adapters/audio", "adapters/document", "adapters/protocol", "adapters/video", "desktop-common", "office-core", "office-desktop", "runtime/tensorrt"]
 
 [package]
 name = "gideon"
@@ -23,7 +24,7 @@ default-run = "gideon"
 default = ["gui-liminal"]
 # Cross-platform software-rendered desktop shell (liminalkit + exprim PDF viewer
 # + rodio audio player + vendored rfd file dialogs).
-gui-liminal = ["dep:exprim", "dep:image", "dep:liminalkit", "dep:rfd", "dep:rodio"]
+gui-liminal = ["dep:desktop-common", "dep:exprim", "dep:image", "dep:liminalkit", "dep:rfd", "dep:rodio"]
 # Isolated developer runtime: keeps default databases, intake artifacts, and the
 # local inference broker endpoint separate from the end-user Gideon install and
 # tags the desktop window title with `[DEV]`.
@@ -42,8 +43,14 @@ name = "gideon-desktop"
 path = "src/bin/gideon_desktop.rs"
 required-features = ["gui-liminal"]
 
+[[bin]]
+name = "gideon-intake"
+path = "src/bin/gideon_intake.rs"
+required-features = ["gui-liminal"]
+
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
+desktop-common = { path = "desktop-common", optional = true }
 evidence-adapter-protocol = { path = "adapters/protocol" }
 # Sibling projects come from GitHub, each pinned by a full rev, so a fresh clone
 # of Gideon builds with nothing checked out beside it. To work against a local

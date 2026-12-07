@@ -49,6 +49,7 @@
 
 mod authoring;
 pub mod civil_date;
+mod documents;
 mod error;
 mod fixture;
 mod model;
@@ -64,6 +65,11 @@ pub use authoring::{
     ProposedUser,
 };
 pub use civil_date::{CivilDate, Weekday};
+pub use documents::{
+    CaseDocumentCategory, CaseDocumentRevisionRow, CaseDocumentSearchHit, CaseDocumentView,
+    DocumentStorageMode, ProposedCaseDocument, ProposedCaseDocumentRevision,
+    office_vault_root_beside,
+};
 pub use error::{Error, Result};
 pub use fixture::OfficeFixture;
 pub use model::{
@@ -78,8 +84,9 @@ pub use store::{
 pub use views::{
     AlertRow, AppearanceSummary, ChargeTemplateElementRow, ChargeTemplateView,
     ChecklistStageItemTemplateRow, ChecklistStageTemplateView, CitationRow, ClientContactRow,
-    ClientProfile, CountDispositionRow, CustodyCreditComparison, CustodyPeriodRow, DeadlineRow,
-    DocketDay, DocketEntry, DocketMatterLine, JudgmentView, LogEntry, MatterAssignmentRow,
-    MatterChecklistItemRow, MatterLinkRow, MatterProfile, MatterSummary, MentionTriageRow,
-    NoteEntry, NoteHistory, OfficeSearchHit, PossiblePerson, ResolutionResult, UpcomingDeadlines,
+    ClientProfile, CountDispositionRow, CrossDbOperation, CustodyCreditComparison,
+    CustodyPeriodRow, DeadlineRow, DocketDay, DocketEntry, DocketMatterLine, JudgmentView,
+    LogEntry, MatterAssignmentRow, MatterChecklistItemRow, MatterLinkRow, MatterProfile,
+    MatterSummary, MentionTriageRow, NoteEntry, NoteHistory, OfficeSearchHit, PossiblePerson,
+    ResolutionResult, UpcomingDeadlines,
 };
